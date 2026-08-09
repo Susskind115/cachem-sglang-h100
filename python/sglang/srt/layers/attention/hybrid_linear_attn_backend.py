@@ -8,6 +8,7 @@ import torch
 from sglang.kernels.ops.mamba.causal_conv1d_triton import PAD_SLOT_ID
 from sglang.kernels.ops.mamba.mamba_state_indices_triton import (
     fused_replay_state_indices,
+    fused_replayssm_replay_metadata,
 )
 from sglang.kernels.ops.mamba.mamba_state_scatter_triton import (
     scatter_mamba_states_after_mtp_verify,
@@ -55,6 +56,9 @@ class MambaAttnBackendBase(AttentionBackend):
             and type(self.req_to_token_pool).translate_mamba_indices
             is HybridReqToTokenPool.translate_mamba_indices
         )
+        self._fused_replayssm_metadata_requested = (
+            model_runner.server_args.linear_replayssm_metadata_mode == "fused"
+        )
         self.forward_metadata: ForwardMetadata = None
         self.state_indices_list = []
         # Static (max_bs,) track-dest buffer captured by pointer, refreshed in-place
@@ -64,6 +68,7 @@ class MambaAttnBackendBase(AttentionBackend):
         # unless --enable-linear-replayssm is set.
         self.replayssm_write_pos_list = None
         self.replayssm_force_flush_list = None
+        self.replayssm_factor_page_indices_list = None
         self.query_start_loc_list = []
         self.retrieve_next_token_list = []
         self.retrieve_next_sibling_list = []
@@ -109,6 +114,19 @@ class MambaAttnBackendBase(AttentionBackend):
         if _real_bs is not None and _real_bs < mamba_cache_indices.shape[0]:
             mamba_cache_indices = mamba_cache_indices.clone()
             mamba_cache_indices[_real_bs:] = -1
+
+        replayssm_factor_page_indices = (
+            self.req_to_token_pool.get_replayssm_factor_page_indices(
+                forward_batch.req_pool_indices, mamba_cache_indices
+            )
+        )
+        if (
+            replayssm_factor_page_indices is not None
+            and _real_bs is not None
+            and _real_bs < replayssm_factor_page_indices.shape[0]
+        ):
+            replayssm_factor_page_indices = replayssm_factor_page_indices.clone()
+            replayssm_factor_page_indices[_real_bs:] = -1
 
         replayssm_write_pos = None
         replayssm_force_flush = None
@@ -240,6 +258,7 @@ class MambaAttnBackendBase(AttentionBackend):
             has_mamba_track_mask=has_mamba_track_mask,
             replayssm_write_pos=replayssm_write_pos,
             replayssm_force_flush=replayssm_force_flush,
+            replayssm_factor_page_indices=replayssm_factor_page_indices,
         )
 
     def init_forward_metadata_out_graph(
@@ -389,6 +408,15 @@ class MambaAttnBackendBase(AttentionBackend):
             return False
         return bool(mamba_pool.enable_linear_replayssm)
 
+    def _replayssm_uses_factor_pages(self) -> bool:
+        if not self._replayssm_enabled():
+            return False
+        mamba_pool = getattr(self.req_to_token_pool, "mamba_pool", None)
+        return (
+            getattr(mamba_pool, "linear_replayssm_factor_pool_mode", "fixed")
+            != "fixed"
+        )
+
     def _replayssm_track_flush_mask(
         self, seq_lens_cpu: torch.Tensor, bs: int
     ) -> torch.Tensor:
@@ -414,6 +442,9 @@ class MambaAttnBackendBase(AttentionBackend):
         # refreshed in-place each replay; sized like state_indices_list. None when off.
         self.replayssm_write_pos_list = [] if self._replayssm_enabled() else None
         self.replayssm_force_flush_list = [] if self._replayssm_enabled() else None
+        self.replayssm_factor_page_indices_list = (
+            [] if self._replayssm_uses_factor_pages() else None
+        )
         # int64 to match DecodeInputBuffers.mamba_track_indices + the track-save
         # kernel's int64 index load. Refreshed in-place by _replay_metadata.
         self.mamba_track_indices_buf = torch.zeros(
@@ -431,6 +462,10 @@ class MambaAttnBackendBase(AttentionBackend):
                 )
             if self.replayssm_force_flush_list is not None:
                 self.replayssm_force_flush_list.append(
+                    torch.zeros((i + 1,), dtype=torch.int32, device=self.device)
+                )
+            if self.replayssm_factor_page_indices_list is not None:
+                self.replayssm_factor_page_indices_list.append(
                     torch.zeros((i + 1,), dtype=torch.int32, device=self.device)
                 )
             self.query_start_loc_list.append(
@@ -509,6 +544,20 @@ class MambaAttnBackendBase(AttentionBackend):
         mamba_indices = self._translate_mamba_indices(mamba_indices)
         self.state_indices_list[bs - 1][: len(mamba_indices)].copy_(mamba_indices)
 
+        replayssm_factor_page_indices = None
+        if self.replayssm_factor_page_indices_list is not None:
+            factor_page_indices = (
+                self.req_to_token_pool.get_replayssm_factor_page_indices(
+                    req_pool_indices, mamba_indices
+                )
+            )
+            replayssm_factor_page_indices = self.replayssm_factor_page_indices_list[
+                bs - 1
+            ]
+            replayssm_factor_page_indices[: len(factor_page_indices)].copy_(
+                factor_page_indices
+            )
+
         # Capture records the pointer to the static per-bs buffers; their zeros are
         # overwritten in-place by _replay_metadata before each replay. None when off.
         replayssm_write_pos = (
@@ -532,6 +581,7 @@ class MambaAttnBackendBase(AttentionBackend):
                 retrieve_parent_token=self.retrieve_parent_token_list[bs - 1],
                 replayssm_write_pos=replayssm_write_pos,
                 replayssm_force_flush=replayssm_force_flush,
+                replayssm_factor_page_indices=replayssm_factor_page_indices,
             )
         else:
             return ForwardMetadata(
@@ -539,6 +589,7 @@ class MambaAttnBackendBase(AttentionBackend):
                 mamba_cache_indices=self.state_indices_list[bs - 1],
                 replayssm_write_pos=replayssm_write_pos,
                 replayssm_force_flush=replayssm_force_flush,
+                replayssm_factor_page_indices=replayssm_factor_page_indices,
             )
 
     def _replay_metadata(
@@ -559,7 +610,62 @@ class MambaAttnBackendBase(AttentionBackend):
                 num_padding = torch.count_nonzero(
                     seq_lens_cpu == self.get_cuda_graph_seq_len_fill_value()
                 )
-        if self._fused_state_indices_ok and self.replayssm_write_pos_list is None:
+
+        mamba_pool = getattr(self.req_to_token_pool, "mamba_pool", None)
+        write_pos_buf = (
+            getattr(mamba_pool, "replayssm_write_pos", None)
+            if mamba_pool is not None
+            else None
+        )
+        use_fused_replayssm_metadata = (
+            self._fused_replayssm_metadata_requested
+            and self._fused_state_indices_ok
+            and self.replayssm_write_pos_list is not None
+            and write_pos_buf is not None
+            and forward_mode.is_decode_or_idle()
+        )
+
+        replayssm_write_pos = None
+        replayssm_force_flush = None
+        replayssm_factor_page_indices = None
+        if use_fused_replayssm_metadata:
+            static_wp = self.replayssm_write_pos_list[bs - 1]
+            static_ff = self.replayssm_force_flush_list[bs - 1]
+            force_flush_dev = None
+            is_kda = getattr(mamba_pool, "replayssm_is_kda", False)
+            if not is_kda and not in_capture and seq_lens_cpu is not None:
+                force_flush_dev = self._replayssm_track_flush_mask(
+                    seq_lens_cpu, bs
+                ).to(device=self.device, dtype=torch.int32)
+            factor_pool_mode = mamba_pool.linear_replayssm_factor_pool_mode
+            factor_page_mapping = (
+                self.req_to_token_pool.req_index_to_replayssm_factor_page_mapping
+                if factor_pool_mode == "dynamic"
+                else None
+            )
+            if self.replayssm_factor_page_indices_list is not None:
+                replayssm_factor_page_indices = (
+                    self.replayssm_factor_page_indices_list[bs - 1]
+                )
+            mamba_indices = fused_replayssm_replay_metadata(
+                req_pool_indices=req_pool_indices,
+                mamba_index_mapping=self.req_to_token_pool.req_index_to_mamba_index_mapping,
+                write_pos=write_pos_buf,
+                force_flush=force_flush_dev,
+                factor_page_mapping=factor_page_mapping,
+                out_state_indices=self.state_indices_list[bs - 1],
+                out_write_pos=static_wp,
+                out_force_flush=static_ff,
+                out_factor_page_indices=replayssm_factor_page_indices,
+                valid_bs=bs - int(num_padding),
+                total_bs=bs,
+                cache_len=mamba_pool.linear_replayssm_cache_len,
+                advance_cursor=not in_capture,
+                factor_pool_mode=factor_pool_mode,
+            )
+            replayssm_write_pos = static_wp
+            replayssm_force_flush = static_ff
+        elif self._fused_state_indices_ok and self.replayssm_write_pos_list is None:
             # Single-launch fast path: mapping gather + padding sentinel + store
             # into the static buffer, plus zeroing padded req_pool_indices rows —
             # bit-identical to the reference chain below.
@@ -579,6 +685,22 @@ class MambaAttnBackendBase(AttentionBackend):
             mamba_indices = self._translate_mamba_indices(mamba_indices)
             mamba_indices[bs - num_padding :] = -1
             self.state_indices_list[bs - 1][: len(mamba_indices)].copy_(mamba_indices)
+
+        if (
+            self.replayssm_factor_page_indices_list is not None
+            and not use_fused_replayssm_metadata
+        ):
+            factor_page_indices = (
+                self.req_to_token_pool.get_replayssm_factor_page_indices(
+                    req_pool_indices, mamba_indices
+                )
+            )
+            replayssm_factor_page_indices = self.replayssm_factor_page_indices_list[
+                bs - 1
+            ]
+            replayssm_factor_page_indices[: len(factor_page_indices)].copy_(
+                factor_page_indices
+            )
         # Refresh the static track-dest buffer in-place (translated); the captured
         # track-save reads it, leaving the handed-in InputBuffer slot read-only.
         # Hand out only the refreshed [:bs] prefix — Mamba2's track-save slices
@@ -593,11 +715,10 @@ class MambaAttnBackendBase(AttentionBackend):
         # Refresh the static write cursor in-place (mirrors the eager
         # snapshot-then-advance). Skip the advance during capture: dummy slots
         # would corrupt real ring positions.
-        replayssm_write_pos = None
-        replayssm_force_flush = None
-        if self.replayssm_write_pos_list is not None:
-            mamba_pool = self.req_to_token_pool.mamba_pool
-            write_pos_buf = mamba_pool.replayssm_write_pos
+        if (
+            self.replayssm_write_pos_list is not None
+            and not use_fused_replayssm_metadata
+        ):
             static_wp = self.replayssm_write_pos_list[bs - 1]
             static_ff = self.replayssm_force_flush_list[bs - 1]
             # Hand the full captured per-bs buffers to the kernel; it indexes per row.
@@ -714,6 +835,7 @@ class MambaAttnBackendBase(AttentionBackend):
                 retrieve_parent_token=self.retrieve_parent_token_list[bs - 1],
                 replayssm_write_pos=replayssm_write_pos,
                 replayssm_force_flush=replayssm_force_flush,
+                replayssm_factor_page_indices=replayssm_factor_page_indices,
             )
         else:
             return ForwardMetadata(
@@ -722,6 +844,7 @@ class MambaAttnBackendBase(AttentionBackend):
                 mamba_track_indices=track_buf,
                 replayssm_write_pos=replayssm_write_pos,
                 replayssm_force_flush=replayssm_force_flush,
+                replayssm_factor_page_indices=replayssm_factor_page_indices,
             )
 
     def get_cuda_graph_seq_len_fill_value(self):

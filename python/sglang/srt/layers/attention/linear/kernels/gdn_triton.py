@@ -93,6 +93,9 @@ class TritonGDNKernel(LinearAttnKernelBase):
         # boundary). None when radix tracking is off / flag off; the kernel
         # treats None as "no forced flush" (byte-identical to slice 1a/1b).
         replayssm_force_flush = kwargs.get("replayssm_force_flush")
+        replayssm_factor_page_indices = kwargs.get(
+            "replayssm_factor_page_indices"
+        )
         if (
             replayssm_d is not None
             and replayssm_k is not None
@@ -114,6 +117,7 @@ class TritonGDNKernel(LinearAttnKernelBase):
                 ssm_state_indices=cache_indices,
                 write_pos=replayssm_write_pos,
                 force_flush=replayssm_force_flush,
+                factor_page_indices=replayssm_factor_page_indices,
                 use_qk_l2norm_in_kernel=True,
             )
             return out.transpose(0, 1)

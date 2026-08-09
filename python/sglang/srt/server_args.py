@@ -2585,6 +2585,22 @@ class ServerArgs:
         "Ring-buffer length L for ReplaySSM linear-attn decode. The full recurrent state is flushed to HBM every L decode steps.",
         NS("exec.mamba"),
     ] = 16
+    linear_replayssm_factor_pool_mode: A[
+        str,
+        Arg(
+            help="ReplaySSM factor-ring addressing mode: fixed reuses the state slot; static passes an independent factor-page index equal to the state slot; dynamic allocates factor pages independently per active request.",
+            choices=["fixed", "static", "dynamic"],
+        ),
+        NS("exec.mamba"),
+    ] = "fixed"
+    linear_replayssm_metadata_mode: A[
+        str,
+        Arg(
+            help="ReplaySSM CUDA Graph replay metadata implementation. reference uses the PyTorch operation chain; fused uses one Triton kernel for normal decode.",
+            choices=["reference", "fused"],
+        ),
+        NS("exec.mamba"),
+    ] = "reference"
     # ReplaySSM spec-verify (Part B of RFC #28511): linear-attn target-verify via
     # fold-every-commit instead of per-draft full-state snapshots -- the verify
     # stores each draft step's raw inputs into a per-slot window and the commit
@@ -6176,6 +6192,30 @@ class ServerArgs:
                 raise ValueError(
                     "--linear-replayssm-cache-len must be >= 1, got "
                     f"{self.linear_replayssm_cache_len}."
+                )
+
+        if self.linear_replayssm_factor_pool_mode != "fixed":
+            if not self.enable_linear_replayssm:
+                raise ValueError(
+                    "--linear-replayssm-factor-pool-mode=static/dynamic requires "
+                    "--enable-linear-replayssm."
+                )
+            if self.speculative_algorithm is not None:
+                raise ValueError(
+                    "--linear-replayssm-factor-pool-mode=static/dynamic is an AR "
+                    "decode prototype and does not support speculative decoding."
+                )
+
+        if self.linear_replayssm_metadata_mode == "fused":
+            if not self.enable_linear_replayssm:
+                raise ValueError(
+                    "--linear-replayssm-metadata-mode=fused requires "
+                    "--enable-linear-replayssm."
+                )
+            if self.speculative_algorithm is not None:
+                raise ValueError(
+                    "--linear-replayssm-metadata-mode=fused does not support "
+                    "speculative decoding."
                 )
 
         # ReplaySSM spec-verify (Part B of #28511): linear-chain target verify via

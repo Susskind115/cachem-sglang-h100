@@ -72,6 +72,7 @@ def fused_recurrent_linear_replayssm_decode_kernel(
     k_cache,  # [num_slots, H,  L, K] ring: (normed/scaled) keys
     g_cache,  # GDN: [num_slots, HV, L] ; KDA: [num_slots, HV, L, K] log-decay gates (fp32)
     ssm_state_indices,  # [B] physical state slot per decode row
+    factor_page_indices,  # [B] physical d/k/g page per row; may alias state indices
     write_pos,  # [B] int32 per-row ring cursor (0..L-1)
     force_flush,  # [B] int32: !=0 forces a flush this step (radix track boundary)
     scale,
@@ -81,6 +82,7 @@ def fused_recurrent_linear_replayssm_decode_kernel(
     stride_init_state_token: tl.constexpr,
     stride_final_state_token: tl.constexpr,
     stride_indices_seq: tl.constexpr,
+    stride_factor_indices_seq: tl.constexpr,
     H: tl.constexpr,
     HV: tl.constexpr,
     K: tl.constexpr,
@@ -94,6 +96,7 @@ def fused_recurrent_linear_replayssm_decode_kernel(
     SOFTPLUS_THRESHOLD: tl.constexpr,
     USE_QK_L2NORM_IN_KERNEL: tl.constexpr,
     HAS_FORCE_FLUSH: tl.constexpr,
+    USE_SEPARATE_FACTOR_PAGES: tl.constexpr,
     IS_KDA: tl.constexpr,
 ):
     i_v = tl.program_id(0)
@@ -115,6 +118,11 @@ def fused_recurrent_linear_replayssm_decode_kernel(
             mask=mask_v,
         )
         return
+    factor_page_idx = state_idx
+    if USE_SEPARATE_FACTOR_PAGES:
+        factor_page_idx = tl.load(
+            factor_page_indices + i_n * stride_factor_indices_seq
+        ).to(tl.int64)
 
     # Per-row buffer cursor and flush flag (device-side branch, no host branch),
     # plus the set of valid (already committed) cache positions.
@@ -146,7 +154,7 @@ def fused_recurrent_linear_replayssm_decode_kernel(
 
         # Replay decay over the committed cache, from the cached per-step gates.
         # b_replay_decay[j] = exp(sum_i g_i - cumsum_inclusive_j) = prod_{i>j} alpha_i
-        p_g_main = g_cache + (state_idx * HV + i_hv) * MAX_CACHE_LEN + o_c
+        p_g_main = g_cache + (factor_page_idx * HV + i_hv) * MAX_CACHE_LEN + o_c
         b_g_all = tl.load(p_g_main, mask=cache_valid, other=0.0).to(tl.float32)
         b_g_prefix = tl.cumsum(b_g_all, axis=0)
         b_g_total = tl.sum(b_g_all, axis=0)
@@ -156,7 +164,8 @@ def fused_recurrent_linear_replayssm_decode_kernel(
     # Cached corrected-delta vectors d (K-independent).  Layout
     # d_cache[slot, hv, L, V] -> index [V, BC] tile.
     p_d_main = d_cache + (
-        ((state_idx * HV + i_hv) * MAX_CACHE_LEN + o_c[None, :]) * V + o_v[:, None]
+        ((factor_page_idx * HV + i_hv) * MAX_CACHE_LEN + o_c[None, :]) * V
+        + o_v[:, None]
     )
     b_d_all = tl.load(
         p_d_main, mask=mask_v[:, None] & cache_valid[None, :], other=0
@@ -241,7 +250,7 @@ def fused_recurrent_linear_replayssm_decode_kernel(
         )
         p_k_c = (
             k_cache
-            + ((state_idx * H + i_h) * MAX_CACHE_LEN + o_c[:, None]) * K
+            + ((factor_page_idx * H + i_h) * MAX_CACHE_LEN + o_c[:, None]) * K
             + o_kt[None, :]
         )
 
@@ -259,7 +268,8 @@ def fused_recurrent_linear_replayssm_decode_kernel(
             # keys and the total decay onto S0.
             p_g_c = (
                 g_cache
-                + ((state_idx * HV + i_hv) * MAX_CACHE_LEN + o_c[:, None]) * K
+                + ((factor_page_idx * HV + i_hv) * MAX_CACHE_LEN + o_c[:, None])
+                * K
                 + o_kt[None, :]
             )
             b_g_all_c = tl.load(
@@ -298,7 +308,8 @@ def fused_recurrent_linear_replayssm_decode_kernel(
             if write_g_kda:
                 p_cur_g = (
                     g_cache
-                    + ((state_idx * HV + i_hv) * MAX_CACHE_LEN + b_write_pos) * K
+                    + ((factor_page_idx * HV + i_hv) * MAX_CACHE_LEN + b_write_pos)
+                    * K
                     + o_kt
                 )
                 tl.store(p_cur_g, g_cur_c, mask=mask_kt & (b_write_pos < MAX_CACHE_LEN))
@@ -310,7 +321,7 @@ def fused_recurrent_linear_replayssm_decode_kernel(
         if write_k:
             p_cur_k = (
                 k_cache
-                + ((state_idx * H + i_h) * MAX_CACHE_LEN + b_write_pos) * K
+                + ((factor_page_idx * H + i_h) * MAX_CACHE_LEN + b_write_pos) * K
                 + o_kt
             )
             tl.store(
@@ -357,7 +368,7 @@ def fused_recurrent_linear_replayssm_decode_kernel(
             ).to(tl.float32)
             p_k_c = (
                 k_cache
-                + ((state_idx * H + i_h) * MAX_CACHE_LEN + o_c[:, None]) * K
+                + ((factor_page_idx * H + i_h) * MAX_CACHE_LEN + o_c[:, None]) * K
                 + o_kt[None, :]
             )
             if not IS_KDA:
@@ -371,7 +382,8 @@ def fused_recurrent_linear_replayssm_decode_kernel(
             else:
                 p_g_c = (
                     g_cache
-                    + ((state_idx * HV + i_hv) * MAX_CACHE_LEN + o_c[:, None]) * K
+                    + ((factor_page_idx * HV + i_hv) * MAX_CACHE_LEN + o_c[:, None])
+                    * K
                     + o_kt[None, :]
                 )
                 b_g_all_c = tl.load(
@@ -421,7 +433,9 @@ def fused_recurrent_linear_replayssm_decode_kernel(
         # (k chunks were written inside the loop; KDA's g chunks too).  GDN's
         # scalar g is appended here.
         p_cur_d = (
-            d_cache + ((state_idx * HV + i_hv) * MAX_CACHE_LEN + b_write_pos) * V + o_v
+            d_cache
+            + ((factor_page_idx * HV + i_hv) * MAX_CACHE_LEN + b_write_pos) * V
+            + o_v
         )
         tl.store(
             p_cur_d,
@@ -429,7 +443,11 @@ def fused_recurrent_linear_replayssm_decode_kernel(
             mask=mask_v & (b_write_pos < MAX_CACHE_LEN),
         )
         if (not IS_KDA) and (i_v == 0):
-            p_cur_g = g_cache + (state_idx * HV + i_hv) * MAX_CACHE_LEN + b_write_pos
+            p_cur_g = (
+                g_cache
+                + (factor_page_idx * HV + i_hv) * MAX_CACHE_LEN
+                + b_write_pos
+            )
             tl.store(p_cur_g, g_val, mask=b_write_pos < MAX_CACHE_LEN)
 
 
@@ -448,6 +466,7 @@ def fused_recurrent_linear_replayssm_decode(
     ssm_state_indices: torch.Tensor,
     write_pos: torch.Tensor,
     force_flush: torch.Tensor | None = None,
+    factor_page_indices: torch.Tensor | None = None,
     use_qk_l2norm_in_kernel: bool = False,
     is_kda: bool = False,
     block_v: int | None = None,
@@ -466,8 +485,10 @@ def fused_recurrent_linear_replayssm_decode(
 
     Same call surface as the packed decode plus the three ring caches
     (``d_cache`` / ``k_cache`` / ``g_cache``) and the per-decode-row
-    ``write_pos`` cursor.  ``initial_state`` is both the checkpoint read (h0)
-    and the (flush-only) checkpoint write (ht), in place.
+    ``write_pos`` cursor. ``factor_page_indices`` optionally decouples the d/k/g
+    page from the state slot; None preserves fixed-ring addressing. ``initial_state``
+    is both the checkpoint read (h0) and the (flush-only) checkpoint write (ht),
+    in place.
 
     Allocates nothing persistent: the caller owns the ring tensors and is
     responsible for advancing / resetting ``write_pos`` (e.g. ``(write_pos+1) %
@@ -492,9 +513,13 @@ def fused_recurrent_linear_replayssm_decode(
         force_flush.ndim != 1 or force_flush.dtype != torch.int32
     ):
         raise ValueError("`force_flush` must be a 1D int32 tensor or None.")
+    if factor_page_indices is not None and (
+        factor_page_indices.ndim != 1 or factor_page_indices.dtype != torch.int32
+    ):
+        raise ValueError("`factor_page_indices` must be a 1D int32 tensor or None.")
 
     B = mixed_qkv.shape[0]
-    num_state_slots, HV, V, K = initial_state.shape
+    _num_state_slots, HV, V, K = initial_state.shape
     qkv_dim = mixed_qkv.shape[1]
     q_dim = (qkv_dim - HV * V) // 2
     if q_dim <= 0 or q_dim % K != 0:
@@ -532,7 +557,7 @@ def fused_recurrent_linear_replayssm_decode(
             )
         g_expect = (HV, max_cache_len)
 
-    # Cache shape sanity (per state slot): d=(HV, L, V), k=(H, L, K).
+    # Cache shape sanity (per factor page): d=(HV, L, V), k=(H, L, K).
     if tuple(d_cache.shape[1:]) != (HV, max_cache_len, V):
         raise ValueError(
             f"`d_cache` per-slot shape must be {(HV, max_cache_len, V)} "
@@ -559,6 +584,11 @@ def fused_recurrent_linear_replayssm_decode(
             "`write_pos` and `ssm_state_indices` must both have length B="
             f"{B} (got {write_pos.shape[0]}, {ssm_state_indices.shape[0]})."
         )
+    if factor_page_indices is not None and factor_page_indices.shape[0] != B:
+        raise ValueError(
+            "`factor_page_indices` must have length B="
+            f"{B} (got {factor_page_indices.shape[0]})."
+        )
 
     BK = triton.next_power_of_2(K)
     if triton.cdiv(K, BK) != 1:
@@ -577,6 +607,9 @@ def fused_recurrent_linear_replayssm_decode(
     BC = max(16, triton.next_power_of_2(max_cache_len))
 
     grid = (triton.cdiv(V, BV), B, HV)
+    factor_indices_arg = (
+        factor_page_indices if factor_page_indices is not None else ssm_state_indices
+    )
     fused_recurrent_linear_replayssm_decode_kernel[grid](
         mixed_qkv=mixed_qkv,
         a=a,
@@ -590,6 +623,7 @@ def fused_recurrent_linear_replayssm_decode(
         k_cache=k_cache,
         g_cache=g_cache,
         ssm_state_indices=ssm_state_indices,
+        factor_page_indices=factor_indices_arg,
         write_pos=write_pos,
         force_flush=force_flush if force_flush is not None else write_pos,
         scale=scale,
@@ -599,6 +633,7 @@ def fused_recurrent_linear_replayssm_decode(
         stride_init_state_token=initial_state.stride(0),
         stride_final_state_token=initial_state.stride(0),
         stride_indices_seq=ssm_state_indices.stride(0),
+        stride_factor_indices_seq=factor_indices_arg.stride(0),
         H=H,
         HV=HV,
         K=K,
@@ -612,6 +647,7 @@ def fused_recurrent_linear_replayssm_decode(
         SOFTPLUS_THRESHOLD=20.0,
         USE_QK_L2NORM_IN_KERNEL=use_qk_l2norm_in_kernel,
         HAS_FORCE_FLUSH=force_flush is not None,
+        USE_SEPARATE_FACTOR_PAGES=factor_page_indices is not None,
         IS_KDA=is_kda,
         num_warps=num_warps,
         num_stages=num_stages,

@@ -339,6 +339,102 @@ class TestLinearReplaySSMDecode(CustomTestCase):
         exercises the ``write_pos == L-1`` flush boundary on every step."""
         self._run_one(dict(B=4, H=4, HV=8, K=128, V=128), L=1, dtype=torch.float32)
 
+    def test_separate_factor_pages_match_fixed_ring_bitwise(self):
+        """Changing only the physical factor page must not change arithmetic."""
+        from sglang.kernels.ops.attention.fla.fused_recurrent_linear_replayssm import (
+            fused_recurrent_linear_replayssm_decode,
+        )
+
+        B, H, HV, K, V, L = 4, 4, 8, 128, 128, 16
+        device = "cuda"
+        dtype = torch.float32
+        scale = K**-0.5
+
+        state_gen = torch.Generator(device=device).manual_seed(2025)
+        fixed_state = torch.randn(
+            B, HV, V, K, generator=state_gen, device=device, dtype=torch.float32
+        )
+        paged_state = fixed_state.clone()
+        state_indices = torch.arange(B, device=device, dtype=torch.int32)
+        # Page 0 is the padding sentinel. Reverse real page IDs so state and factor
+        # addresses differ for every row, matching the independent LIFO allocator.
+        factor_page_indices = torch.arange(B, 0, -1, device=device, dtype=torch.int32)
+
+        fixed_d = torch.zeros(B, HV, L, V, device=device, dtype=dtype)
+        fixed_k = torch.zeros(B, H, L, K, device=device, dtype=dtype)
+        fixed_g = torch.zeros(B, HV, L, device=device, dtype=torch.float32)
+        paged_d = torch.zeros(B + 1, HV, L, V, device=device, dtype=dtype)
+        paged_k = torch.zeros(B + 1, H, L, K, device=device, dtype=dtype)
+        paged_g = torch.zeros(B + 1, HV, L, device=device, dtype=torch.float32)
+        write_pos = torch.zeros(B, device=device, dtype=torch.int32)
+
+        A_log = (
+            torch.randn(HV, generator=state_gen, device=device, dtype=torch.float32)
+            * 0.3
+        ).contiguous()
+        dt_bias = (
+            torch.randn(HV, generator=state_gen, device=device, dtype=torch.float32)
+            * 0.1
+        ).contiguous()
+
+        for step in range(2 * L + 1):
+            mixed_qkv, a, b = _build_inputs(
+                B, H, HV, K, V, dtype, device, seed=3000 + step
+            )
+            fixed_out = mixed_qkv.new_empty(B, 1, HV, V)
+            paged_out = mixed_qkv.new_empty(B, 1, HV, V)
+
+            common = dict(
+                mixed_qkv=mixed_qkv,
+                a=a,
+                b=b,
+                A_log=A_log,
+                dt_bias=dt_bias,
+                scale=scale,
+                write_pos=write_pos,
+                use_qk_l2norm_in_kernel=True,
+            )
+            fused_recurrent_linear_replayssm_decode(
+                **common,
+                initial_state=fixed_state,
+                d_cache=fixed_d,
+                k_cache=fixed_k,
+                g_cache=fixed_g,
+                out=fixed_out,
+                ssm_state_indices=state_indices,
+            )
+            fused_recurrent_linear_replayssm_decode(
+                **common,
+                initial_state=paged_state,
+                d_cache=paged_d,
+                k_cache=paged_k,
+                g_cache=paged_g,
+                out=paged_out,
+                ssm_state_indices=state_indices,
+                factor_page_indices=factor_page_indices,
+            )
+
+            self.assertTrue(torch.equal(paged_out, fixed_out), f"step={step} output")
+            self.assertTrue(torch.equal(paged_state, fixed_state), f"step={step} state")
+            self.assertTrue(
+                torch.equal(paged_d[factor_page_indices.long()], fixed_d),
+                f"step={step} d cache",
+            )
+            self.assertTrue(
+                torch.equal(paged_k[factor_page_indices.long()], fixed_k),
+                f"step={step} k cache",
+            )
+            self.assertTrue(
+                torch.equal(paged_g[factor_page_indices.long()], fixed_g),
+                f"step={step} g cache",
+            )
+
+            write_pos = torch.where(
+                write_pos == L - 1,
+                torch.zeros_like(write_pos),
+                write_pos + 1,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

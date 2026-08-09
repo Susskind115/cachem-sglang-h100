@@ -45,6 +45,10 @@ class ForwardMetadata:
     # state. Fires on EXACTLY the rows the radix track snapshots, i.e. the same
     # condition the track uses: seq_lens_cpu % mamba_track_interval == 0.
     replayssm_force_flush: Optional[torch.Tensor] = None
+    # Per-decode-row physical factor page. None keeps the fixed-ring path where
+    # d/k/g use mamba_cache_indices. CUDA Graph captures a backend-owned static
+    # buffer and refreshes only its contents before replay.
+    replayssm_factor_page_indices: Optional[torch.Tensor] = None
     # For topk > 1 eagle
     retrieve_next_token: Optional[torch.Tensor] = None
     retrieve_next_sibling: Optional[torch.Tensor] = None

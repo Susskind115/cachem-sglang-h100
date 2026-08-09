@@ -22,7 +22,7 @@ free-slot bookkeeping.
 
 from __future__ import annotations
 
-from typing import Iterator, Optional
+from typing import Iterable, Iterator, Optional
 
 import torch
 
@@ -95,3 +95,45 @@ class MambaSlotAllocator:
         self.free_slots = torch.arange(
             1, self.size + 1, dtype=torch.int64, device=self.device
         )
+
+
+class ReplaySSMFactorPageAllocator:
+    """Host-side allocator for fixed-size ReplaySSM factor pages.
+
+    Page 0 is reserved for padded CUDA Graph rows. Real pages use a LIFO free
+    list so their allocation order is independent from the state-slot allocator.
+    """
+
+    def __init__(self, size: int):
+        if size < 1:
+            raise ValueError(f"factor page pool size must be >= 1, got {size}")
+        self.size = size
+        self.clear()
+
+    def available_size(self) -> int:
+        return len(self._free_pages)
+
+    def alloc(self, need_size: int) -> Optional[list[int]]:
+        if need_size < 0:
+            raise ValueError(f"need_size must be >= 0, got {need_size}")
+        if need_size > len(self._free_pages):
+            return None
+        pages = [self._free_pages.pop() for _ in range(need_size)]
+        self._free_set.difference_update(pages)
+        return pages
+
+    def free(self, pages: Iterable[int]):
+        for page in pages:
+            page = int(page)
+            if not 1 <= page <= self.size:
+                raise ValueError(
+                    f"factor page must be in [1, {self.size}], got {page}"
+                )
+            if page in self._free_set:
+                raise ValueError(f"factor page {page} was freed twice")
+            self._free_pages.append(page)
+            self._free_set.add(page)
+
+    def clear(self):
+        self._free_pages = list(range(1, self.size + 1))
+        self._free_set = set(self._free_pages)

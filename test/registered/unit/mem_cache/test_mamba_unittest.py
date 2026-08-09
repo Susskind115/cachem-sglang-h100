@@ -157,6 +157,78 @@ class TestMamba(unittest.TestCase):
             req_to_token_pool.mamba_allocator.available_size() == mamba_cache_size - 1
         )
 
+    def test_replayssm_dynamic_factor_page_lifecycle(self):
+        max_num_reqs = 4
+        mamba_cache_size = 4
+        device = get_device()
+        shape = Mamba2StateShape.create(
+            tp_world_size=1,
+            intermediate_size=64,
+            n_groups=2,
+            num_heads=4,
+            head_dim=8,
+            state_size=8,
+            conv_kernel=4,
+        )
+        with envs.SGLANG_MAMBA_SSM_DTYPE.override("float32"):
+            cache_params = Mamba2CacheParams(shape=shape, layers=[0])
+
+        pool = HybridReqToTokenPool(
+            size=max_num_reqs,
+            mamba_size=mamba_cache_size,
+            mamba_spec_state_size=max_num_reqs,
+            max_context_len=32,
+            device=device,
+            enable_memory_saver=False,
+            cache_params=cache_params,
+            mamba_layer_ids=[0],
+            enable_mamba_extra_buffer=False,
+            enable_linear_replayssm=True,
+            linear_replayssm_cache_len=2,
+            linear_replayssm_factor_pool_mode="dynamic",
+        )
+        sampling_params = SamplingParams(temperature=0, max_new_tokens=1)
+
+        def make_req(rid):
+            return Req(
+                rid=rid,
+                origin_input_text="",
+                origin_input_ids=array("q"),
+                sampling_params=sampling_params,
+            )
+
+        req1 = make_req("req1")
+        pool.alloc([req1])
+        row1 = int(req1.req_pool_idx)
+        page1 = int(pool.req_index_to_replayssm_factor_page_mapping[row1])
+        self.assertEqual(page1, mamba_cache_size)
+        self.assertEqual(pool.replayssm_factor_page_allocator.available_size(), 3)
+
+        # Continuing chunked prefill reuses both the request row and factor page.
+        req1.kv_committed_len = 1
+        pool.alloc([req1])
+        self.assertEqual(int(req1.req_pool_idx), row1)
+        self.assertEqual(
+            int(pool.req_index_to_replayssm_factor_page_mapping[row1]), page1
+        )
+        self.assertEqual(pool.replayssm_factor_page_allocator.available_size(), 3)
+
+        pool.free(req1)
+        self.assertEqual(int(pool.req_index_to_replayssm_factor_page_mapping[row1]), 0)
+        self.assertEqual(pool.replayssm_factor_page_allocator.available_size(), 4)
+
+        req2 = make_req("req2")
+        pool.alloc([req2])
+        row2 = int(req2.req_pool_idx)
+        page2 = int(pool.req_index_to_replayssm_factor_page_mapping[row2])
+        self.assertEqual(page2, page1)
+        self.assertNotEqual(page2, int(req2.mamba_pool_idx))
+
+        pool.free(req2)
+        pool.free_mamba_cache(req2)
+        pool.free_mamba_cache(req1)
+        self.assertEqual(pool.replayssm_factor_page_allocator.available_size(), 4)
+
     def test_mamba_pool_deduplicated_conv_window_axis(self):
         class WindowFirstMambaPool(MambaPool):
             conv_window_axis = 0

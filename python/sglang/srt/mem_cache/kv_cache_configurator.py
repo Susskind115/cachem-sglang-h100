@@ -797,6 +797,9 @@ class KVCacheConfigurator:
             start_layer=self.layer_info.start_layer,
             enable_linear_replayssm=get_exec().mamba.enable_linear_replayssm,
             linear_replayssm_cache_len=get_exec().mamba.linear_replayssm_cache_len,
+            linear_replayssm_factor_pool_mode=(
+                get_exec().mamba.linear_replayssm_factor_pool_mode
+            ),
             mamba_envelope_layout=get_memory().enable_page_major_kv_layout,
             # ReplaySSM spec-verify is for linear-attn models (GDN fold or KDA
             # fold); activate the pool machinery only for those, so any other

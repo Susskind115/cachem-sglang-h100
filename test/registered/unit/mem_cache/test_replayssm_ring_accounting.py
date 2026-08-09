@@ -19,6 +19,7 @@ from sglang.srt.configs.mamba_utils import (
     Mamba2StateDType,
     Mamba2StateShape,
 )
+from sglang.srt.mem_cache.allocator.mamba import ReplaySSMFactorPageAllocator
 from sglang.test.ci.ci_register import register_cpu_ci
 from sglang.test.test_utils import CustomTestCase
 
@@ -80,6 +81,35 @@ class TestReplaySSMRingAccounting(CustomTestCase):
     def test_zero_len_ring(self):
         self.assertEqual(_gdn_params().replayssm_ring_bytes_per_req(record_len=0), 0)
         self.assertEqual(_kda_params().replayssm_ring_bytes_per_req(record_len=0), 0)
+
+
+class TestReplaySSMFactorPageAllocator(CustomTestCase):
+    def test_capacity_lifo_reuse_and_clear(self):
+        allocator = ReplaySSMFactorPageAllocator(size=4)
+
+        self.assertEqual(allocator.available_size(), 4)
+        self.assertEqual(allocator.alloc(2), [4, 3])
+        self.assertEqual(allocator.available_size(), 2)
+        self.assertIsNone(allocator.alloc(3))
+
+        allocator.free([4])
+        self.assertEqual(allocator.alloc(1), [4])
+        self.assertEqual(allocator.available_size(), 2)
+
+        allocator.clear()
+        self.assertEqual(allocator.available_size(), 4)
+        self.assertEqual(allocator.alloc(4), [4, 3, 2, 1])
+        self.assertEqual(allocator.available_size(), 0)
+
+    def test_rejects_double_free_and_invalid_page(self):
+        allocator = ReplaySSMFactorPageAllocator(size=2)
+        page = allocator.alloc(1)[0]
+        allocator.free([page])
+
+        with self.assertRaisesRegex(ValueError, "freed twice"):
+            allocator.free([page])
+        with self.assertRaisesRegex(ValueError, "must be in"):
+            allocator.free([0])
 
 
 if __name__ == "__main__":
