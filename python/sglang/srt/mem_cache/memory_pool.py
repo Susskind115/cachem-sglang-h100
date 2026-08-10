@@ -359,6 +359,11 @@ class MambaPool:
         replayssm_rawv: Optional[torch.Tensor] = None
         replayssm_rawk: Optional[torch.Tensor] = None
         replayssm_beta: Optional[torch.Tensor] = None
+        # Factor-backed prefix split recovery. These tensors share the factor
+        # page axis and store the raw causal-conv inputs plus the page's base
+        # conv window. They are allocated only for shared prefix recovery.
+        replayssm_conv_inputs: Optional[torch.Tensor] = None
+        replayssm_base_conv: Optional[torch.Tensor] = None
 
         def at_layer_idx(self, layer: int):
             kwargs = {}
@@ -475,6 +480,7 @@ class MambaPool:
         linear_replayssm_factor_pool_size: Optional[int] = None,
         envelope_layout: bool = False,
         enable_linear_replayssm_spec: bool = False,
+        enable_linear_replayssm_conv_recovery: bool = False,
     ):
         conv_state_shape = cache_params.shape.conv
         temporal_state_shape = cache_params.shape.temporal
@@ -602,6 +608,7 @@ class MambaPool:
             # (--enable-linear-replayssm-spec) shares this allocation.
             replayssm_d = replayssm_k = replayssm_g = None
             replayssm_rawv = replayssm_rawk = replayssm_beta = None
+            replayssm_conv_inputs = replayssm_base_conv = None
             if _replayssm_on:
                 hv, v_dim, k_dim = temporal_state_shape
                 h_k = getattr(cache_params.shape, "num_k_heads_per_tp", hv)
@@ -662,6 +669,36 @@ class MambaPool:
                     dtype=torch.float32,
                     device=device,
                 )
+                if enable_linear_replayssm_conv_recovery:
+                    if linear_replayssm_factor_pool_mode != "dynamic":
+                        raise ValueError(
+                            "ReplaySSM conv recovery requires dynamic factor pages"
+                        )
+                    if len(conv_state_shape) != 1:
+                        raise ValueError(
+                            "ReplaySSM conv recovery currently requires one conv state"
+                        )
+                    conv_dim, conv_window = conv_state_shape[0]
+                    replayssm_conv_inputs = torch.zeros(
+                        size=(
+                            num_mamba_layers,
+                            num_factor_slots,
+                            conv_dim,
+                            L,
+                        ),
+                        dtype=conv_dtype,
+                        device=device,
+                    )
+                    replayssm_base_conv = torch.zeros(
+                        size=(
+                            num_mamba_layers,
+                            num_factor_slots,
+                            conv_dim,
+                            conv_window,
+                        ),
+                        dtype=conv_dtype,
+                        device=device,
+                    )
                 # Closed-loop exact-fold rings (spec-verify only). Raw v / raw
                 # pre-norm k live in the conv (activation) dtype -- they are born
                 # there, so storage round-trips losslessly -- beta in fp32. The
@@ -824,6 +861,8 @@ class MambaPool:
                     replayssm_rawv=replayssm_rawv,
                     replayssm_rawk=replayssm_rawk,
                     replayssm_beta=replayssm_beta,
+                    replayssm_conv_inputs=replayssm_conv_inputs,
+                    replayssm_base_conv=replayssm_base_conv,
                 )
                 intermediate_ssm_gb = (
                     get_tensor_size_bytes(intermediate_ssm_state_cache) / GB
@@ -850,6 +889,8 @@ class MambaPool:
                     replayssm_rawv=replayssm_rawv,
                     replayssm_rawk=replayssm_rawk,
                     replayssm_beta=replayssm_beta,
+                    replayssm_conv_inputs=replayssm_conv_inputs,
+                    replayssm_base_conv=replayssm_base_conv,
                 )
                 logger.info(
                     f"Mamba Cache is allocated. "
@@ -871,6 +912,12 @@ class MambaPool:
                         f"rawk={get_tensor_size_bytes(replayssm_rawk) / GB:.3f}GB, "
                         f"beta={get_tensor_size_bytes(replayssm_beta) / GB:.3f}GB "
                         if enable_linear_replayssm_spec
+                        else ""
+                    )
+                    + (
+                        f"conv_inputs={get_tensor_size_bytes(replayssm_conv_inputs) / GB:.3f}GB, "
+                        f"base_conv={get_tensor_size_bytes(replayssm_base_conv) / GB:.3f}GB "
+                        if enable_linear_replayssm_conv_recovery
                         else ""
                     )
                 )
@@ -1093,6 +1140,8 @@ class MambaPool:
             "replayssm_rawv",
             "replayssm_rawk",
             "replayssm_beta",
+            "replayssm_conv_inputs",
+            "replayssm_base_conv",
         }
     )
 
@@ -1249,6 +1298,9 @@ class HybridReqToTokenPool(ReqToTokenPool):
             ),
             mamba_envelope_layout=mamba_envelope_layout,
             enable_linear_replayssm_spec=enable_linear_replayssm_spec,
+            enable_linear_replayssm_conv_recovery=(
+                enable_linear_replayssm_shared_checkpoint_prefix_cache
+            ),
         )
 
     def _init_mamba_pool(
@@ -1270,6 +1322,7 @@ class HybridReqToTokenPool(ReqToTokenPool):
         linear_replayssm_recovery_endpoint_pool_size: int = 64,
         mamba_envelope_layout: bool = False,
         enable_linear_replayssm_spec: bool = False,
+        enable_linear_replayssm_conv_recovery: bool = False,
     ):
         self.mamba_pool = self.mamba_pool_cls(
             size=mamba_size,
@@ -1286,6 +1339,9 @@ class HybridReqToTokenPool(ReqToTokenPool):
             linear_replayssm_factor_pool_size=linear_replayssm_factor_pool_size,
             envelope_layout=mamba_envelope_layout,
             enable_linear_replayssm_spec=enable_linear_replayssm_spec,
+            enable_linear_replayssm_conv_recovery=(
+                enable_linear_replayssm_conv_recovery
+            ),
         )
         self.mamba_allocator = MambaSlotAllocator(
             size=mamba_size,
@@ -1311,6 +1367,7 @@ class HybridReqToTokenPool(ReqToTokenPool):
 
         self.replayssm_recovery_bundle_pool = None
         self.replayssm_logical_state_pool = None
+        self.replayssm_virtual_state_store = None
         if enable_linear_replayssm_shared_checkpoint_prefix_cache:
             if self.replayssm_factor_page_allocator is None:
                 raise ValueError(
@@ -1320,12 +1377,21 @@ class HybridReqToTokenPool(ReqToTokenPool):
                 ReplaySSMLogicalStatePool,
                 ReplaySSMRecoveryBundlePool,
             )
+            from sglang.srt.mem_cache.replayssm_virtual_state import (
+                ReplaySSMVirtualStateStore,
+            )
 
             self.replayssm_recovery_bundle_pool = ReplaySSMRecoveryBundlePool(
                 checkpoint_capacity=linear_replayssm_shared_checkpoint_pool_size,
                 endpoint_capacity=linear_replayssm_recovery_endpoint_pool_size,
                 active_temporal=self.mamba_pool.mamba_cache.temporal,
                 active_conv=self.mamba_pool.mamba_cache.conv,
+                factor_allocator=self.replayssm_factor_page_allocator,
+            )
+            self.replayssm_virtual_state_store = ReplaySSMVirtualStateStore(
+                capacity=self.replayssm_factor_page_allocator.size,
+                max_factor_spans=1,
+                bundle_pool=self.replayssm_recovery_bundle_pool,
                 factor_allocator=self.replayssm_factor_page_allocator,
             )
             self.replayssm_logical_state_pool = ReplaySSMLogicalStatePool(
@@ -1336,6 +1402,8 @@ class HybridReqToTokenPool(ReqToTokenPool):
                 factor_d=self.mamba_pool.mamba_cache.replayssm_d,
                 factor_k=self.mamba_pool.mamba_cache.replayssm_k,
                 factor_g=self.mamba_pool.mamba_cache.replayssm_g,
+                conv_inputs=self.mamba_pool.mamba_cache.replayssm_conv_inputs,
+                base_conv=self.mamba_pool.mamba_cache.replayssm_base_conv,
             )
 
         # Optional int8 checkpoint pool: the radix caches states here (int8) instead
@@ -1537,6 +1605,26 @@ class HybridReqToTokenPool(ReqToTokenPool):
             bundle, logical_seq_len=logical_seq_len
         )
 
+    def publish_replayssm_virtual_state(self, descriptor):
+        return self.replayssm_virtual_state_store.publish(descriptor)
+
+    def acquire_replayssm_virtual_cursor(self, handle, *, logical_seq_len: int):
+        store = self.replayssm_virtual_state_store
+        store.acquire(handle)
+        try:
+            return self.replayssm_logical_state_pool.acquire_virtual(
+                handle,
+                virtual_table=store.table,
+                logical_seq_len=logical_seq_len,
+                release_reader=store.release_reader,
+            )
+        except Exception:
+            store.release_reader(handle)
+            raise
+
+    def release_replayssm_virtual_state_cache(self, handle) -> None:
+        self.replayssm_virtual_state_store.release_cache(handle)
+
     def release_replayssm_logical_cursor(self, cursor) -> None:
         self.replayssm_logical_state_pool.release(cursor)
 
@@ -1567,6 +1655,8 @@ class HybridReqToTokenPool(ReqToTokenPool):
             active_conv=self.mamba_pool.mamba_cache.conv,
             active_slot=int(active_slot[0]),
             factor_span=factor_span,
+            checkpoint_seq_len=source_prefix_len,
+            logical_seq_len=cache_len,
         )
 
     def restore_replayssm_recovery_bundle(
@@ -1787,6 +1877,7 @@ class HybridReqToTokenPool(ReqToTokenPool):
         if self.replayssm_factor_page_allocator is not None:
             if self.replayssm_recovery_bundle_pool is not None:
                 self.replayssm_logical_state_pool.clear()
+                self.replayssm_virtual_state_store.clear()
                 self.replayssm_recovery_bundle_pool.clear()
             self.replayssm_factor_page_allocator.clear()
             self.req_index_to_replayssm_factor_page_mapping.zero_()

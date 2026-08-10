@@ -53,6 +53,7 @@ if TYPE_CHECKING:
 
 _REPLAYSSM_FACTOR_SPAN_KEY = "replayssm_factor_span"
 _REPLAYSSM_RECOVERY_BUNDLE_KEY = "replayssm_recovery_bundle"
+_REPLAYSSM_VIRTUAL_STATE_KEY = "replayssm_virtual_state"
 
 
 class MambaComponent(TreeComponent):
@@ -80,7 +81,10 @@ class MambaComponent(TreeComponent):
 
     def value_len(self, node: UnifiedTreeNode) -> int:
         cd = node.component_data[self.component_type]
-        if cd.metadata.get(_REPLAYSSM_RECOVERY_BUNDLE_KEY) is not None:
+        if (
+            cd.metadata.get(_REPLAYSSM_RECOVERY_BUNDLE_KEY) is not None
+            or cd.metadata.get(_REPLAYSSM_VIRTUAL_STATE_KEY) is not None
+        ):
             return 0
         return len(cd.value) if cd.value is not None else 0
 
@@ -201,17 +205,26 @@ class MambaComponent(TreeComponent):
         recovery_bundle = node.component_data[self.component_type].metadata.get(
             _REPLAYSSM_RECOVERY_BUNDLE_KEY
         )
-        logical_hit = (
-            recovery_bundle is not None
-            and get_server_args().linear_replayssm_factor_prefix_hit_mode == "logical"
+        virtual_state = node.component_data[self.component_type].metadata.get(
+            _REPLAYSSM_VIRTUAL_STATE_KEY
         )
+        logical_hit = (
+            recovery_bundle is not None or virtual_state is not None
+        ) and get_server_args().linear_replayssm_factor_prefix_hit_mode == "logical"
         if logical_hit:
             assert req.mamba_logical_cursor is None
-            req.mamba_logical_cursor = (
-                self.cache.req_to_token_pool.acquire_replayssm_logical_cursor(
-                    recovery_bundle, logical_seq_len=len(result.device_indices)
+            if virtual_state is not None:
+                req.mamba_logical_cursor = (
+                    self.cache.req_to_token_pool.acquire_replayssm_virtual_cursor(
+                        virtual_state, logical_seq_len=len(result.device_indices)
+                    )
                 )
-            )
+            else:
+                req.mamba_logical_cursor = (
+                    self.cache.req_to_token_pool.acquire_replayssm_logical_cursor(
+                        recovery_bundle, logical_seq_len=len(result.device_indices)
+                    )
+                )
             req.mamba_needs_clear = False
         elif req.mamba_pool_idx is None:
             dst_index = self.cache.req_to_token_pool.mamba_allocator.alloc(1)
@@ -242,13 +255,18 @@ class MambaComponent(TreeComponent):
         factor_span = node.component_data[self.component_type].metadata.get(
             _REPLAYSSM_FACTOR_SPAN_KEY
         )
-        if factor_span is not None and recovery_bundle is None:
+        if (
+            factor_span is not None
+            and recovery_bundle is None
+            and virtual_state is None
+        ):
             assert req.mamba_recovery_factor_span is None
             self.cache.req_to_token_pool.acquire_replayssm_factor_span(factor_span)
             req.mamba_recovery_factor_span = factor_span
         if (
             factor_span is None
             and recovery_bundle is None
+            and virtual_state is None
             and self.cache.req_to_token_pool.replayssm_recovery_bundle_pool is not None
         ):
             req.mamba_recovery_source_key = ("unified", node.id)
@@ -367,15 +385,68 @@ class MambaComponent(TreeComponent):
         self, new_parent: UnifiedTreeNode, child: UnifiedTreeNode
     ):
         ct = self.component_type
-        new_parent.component_data[ct].value = None
-        new_parent.component_data[ct].lock_ref = 0
-        new_parent.component_data[ct].session_ref = 0
-        new_parent.component_data[ct].session_ids = None
-        new_parent.component_data[ct].metadata.pop(_REPLAYSSM_FACTOR_SPAN_KEY, None)
-        new_parent.component_data[ct].metadata.pop(_REPLAYSSM_RECOVERY_BUNDLE_KEY, None)
+        parent_cd = new_parent.component_data[ct]
+        child_cd = child.component_data[ct]
+        parent_cd.value = None
+        parent_cd.lock_ref = 0
+        parent_cd.session_ref = 0
+        parent_cd.session_ids = None
+        parent_cd.metadata.pop(_REPLAYSSM_FACTOR_SPAN_KEY, None)
+        parent_cd.metadata.pop(_REPLAYSSM_RECOVERY_BUNDLE_KEY, None)
+        parent_cd.metadata.pop(_REPLAYSSM_VIRTUAL_STATE_KEY, None)
         # HiCache: mamba host_value stays on child (mamba = leaf-only data)
-        new_parent.component_data[ct].host_value = None
-        new_parent.component_data[ct].host_lock_ref = 0
+        parent_cd.host_value = None
+        parent_cd.host_lock_ref = 0
+
+        bundle = child_cd.metadata.get(_REPLAYSSM_RECOVERY_BUNDLE_KEY)
+        child_virtual_state = child_cd.metadata.get(_REPLAYSSM_VIRTUAL_STATE_KEY)
+        store = getattr(
+            self.cache.req_to_token_pool, "replayssm_virtual_state_store", None
+        )
+        if (
+            not getattr(self, "enable_replayssm_factor_prefix_cache", False)
+            or (bundle is None and child_virtual_state is None)
+            or store is None
+            or get_server_args().linear_replayssm_factor_prefix_hit_mode != "logical"
+        ):
+            return
+
+        from sglang.srt.mem_cache.replayssm_virtual_state import (
+            split_replayssm_virtual_state,
+            virtual_state_from_recovery_bundle,
+        )
+
+        if child_virtual_state is not None:
+            descriptor = store.resolve(child_virtual_state)
+        else:
+            descriptor = virtual_state_from_recovery_bundle(
+                bundle, conv_window_length=store.bundle_pool.conv[0].shape[-1]
+            )
+        checkpoint_seq_len = descriptor.logical_seq_len - descriptor.pending_len
+        parent_seq_len = self._node_prefix_len(new_parent)
+        prefix_pending_len = parent_seq_len - checkpoint_seq_len
+        if not 0 < prefix_pending_len < descriptor.pending_len:
+            return
+
+        split = split_replayssm_virtual_state(
+            descriptor, prefix_pending_len=prefix_pending_len
+        )
+        handle = self.cache.req_to_token_pool.publish_replayssm_virtual_state(
+            split.prefix
+        )
+        if handle is None:
+            return
+        assert child_cd.value is not None
+        parent_cd.value = child_cd.value.new_tensor([handle.object_id])
+        parent_cd.metadata[_REPLAYSSM_VIRTUAL_STATE_KEY] = handle
+
+    @staticmethod
+    def _node_prefix_len(node: UnifiedTreeNode) -> int:
+        length = 0
+        while node.parent is not None:
+            length += len(node.key)
+            node = node.parent
+        return length
 
     def evict_component(
         self,
@@ -392,15 +463,26 @@ class MambaComponent(TreeComponent):
         if EvictLayer.DEVICE in target and cd.value is not None:
             factor_span = cd.metadata.get(_REPLAYSSM_FACTOR_SPAN_KEY)
             recovery_bundle = cd.metadata.pop(_REPLAYSSM_RECOVERY_BUNDLE_KEY, None)
+            virtual_state = cd.metadata.pop(_REPLAYSSM_VIRTUAL_STATE_KEY, None)
             if recovery_bundle is not None:
                 self.cache.req_to_token_pool.release_replayssm_recovery_bundle_cache(
                     recovery_bundle
                 )
+            elif virtual_state is not None:
+                self.cache.req_to_token_pool.release_replayssm_virtual_state_cache(
+                    virtual_state
+                )
             else:
                 device_frees[self.component_type].append(cd.value)
-            physical_freed = 0 if recovery_bundle is not None else len(cd.value)
-            if self._evict_replayssm_factor_pages and (
-                recovery_bundle is not None or factor_span is not None
+            physical_freed = (
+                0
+                if recovery_bundle is not None or virtual_state is not None
+                else len(cd.value)
+            )
+            if getattr(self, "_evict_replayssm_factor_pages", False) and (
+                recovery_bundle is not None
+                or virtual_state is not None
+                or factor_span is not None
             ):
                 freed = 1
             else:
@@ -451,10 +533,15 @@ class MambaComponent(TreeComponent):
     def _matches_eviction_resource(self, node: UnifiedTreeNode) -> bool:
         cd = node.component_data[self.component_type]
         recovery_bundle = cd.metadata.get(_REPLAYSSM_RECOVERY_BUNDLE_KEY)
+        virtual_state = cd.metadata.get(_REPLAYSSM_VIRTUAL_STATE_KEY)
         factor_span = cd.metadata.get(_REPLAYSSM_FACTOR_SPAN_KEY)
-        if self._evict_replayssm_factor_pages:
-            return recovery_bundle is not None or factor_span is not None
-        if recovery_bundle is not None:
+        if getattr(self, "_evict_replayssm_factor_pages", False):
+            return (
+                recovery_bundle is not None
+                or virtual_state is not None
+                or factor_span is not None
+            )
+        if recovery_bundle is not None or virtual_state is not None:
             return False
         bundle_pool = self.cache.req_to_token_pool.replayssm_recovery_bundle_pool
         return bundle_pool is None or not bundle_pool.has_checkpoint_source(

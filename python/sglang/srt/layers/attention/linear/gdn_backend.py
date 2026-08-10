@@ -64,6 +64,56 @@ elif is_cpu():
     fused_gdn_gating = torch.ops.sgl_kernel.fused_gdn_gating_cpu
 
 
+def _capture_replayssm_conv_decode(
+    *,
+    layer_cache,
+    raw_mixed_qkv: torch.Tensor,
+    page_indices: torch.Tensor,
+    write_pos: torch.Tensor,
+    conv_states: torch.Tensor,
+    conv_indices: torch.Tensor,
+) -> None:
+    """Capture one raw conv input and the page-start conv window per row."""
+    conv_inputs = layer_cache.replayssm_conv_inputs
+    base_conv = layer_cache.replayssm_base_conv
+    if conv_inputs is None:
+        return
+    pages = page_indices.to(torch.long).clamp(0, conv_inputs.shape[0] - 1)
+    positions = write_pos.to(torch.long).clamp(0, conv_inputs.shape[-1] - 1)
+    conv_inputs[pages, :, positions] = raw_mixed_qkv
+    old_base = base_conv[pages]
+    source_base = conv_states[conv_indices.to(torch.long)]
+    base_conv[pages] = torch.where(
+        (positions == 0)[:, None, None], source_base, old_base
+    )
+
+
+def _capture_replayssm_conv_packed(
+    *,
+    layer_cache,
+    raw_mixed_qkv: torch.Tensor,
+    page_indices: torch.Tensor,
+    token_indices: torch.Tensor,
+    write_pos: torch.Tensor,
+    conv_states: torch.Tensor,
+    conv_indices: torch.Tensor,
+) -> None:
+    """Capture packed equal-length extend inputs into page-aligned storage."""
+    conv_inputs = layer_cache.replayssm_conv_inputs
+    base_conv = layer_cache.replayssm_base_conv
+    if conv_inputs is None:
+        return
+    pages = page_indices.to(torch.long).clamp(0, conv_inputs.shape[0] - 1)
+    expanded_pages = pages.unsqueeze(0).expand_as(write_pos).reshape(-1)
+    positions = write_pos.reshape(-1).to(torch.long).clamp(0, conv_inputs.shape[-1] - 1)
+    tokens = token_indices.reshape(-1).to(torch.long)
+    conv_inputs[expanded_pages, :, positions] = raw_mixed_qkv[tokens]
+    start_columns = (write_pos == 0).any(dim=0)
+    old_base = base_conv[pages]
+    source_base = conv_states[conv_indices.to(torch.long)]
+    base_conv[pages] = torch.where(start_columns[:, None, None], source_base, old_base)
+
+
 def flashinfer_gdn_prefill_default(model_runner: ModelRunner) -> Optional[str]:
     """FlashInfer for the narrow SM100 GDN prefill domain we validated, else None."""
     args = model_runner.server_args
@@ -495,6 +545,17 @@ class GDNAttnBackend(MambaAttnBackendBase):
         replayssm_g = layer_cache.replayssm_g
 
         assert isinstance(mixed_qkv, torch.Tensor)
+        if layer_cache.replayssm_conv_inputs is not None:
+            assert replayssm_factor_page_indices is not None
+            assert replayssm_write_pos is not None
+            _capture_replayssm_conv_decode(
+                layer_cache=layer_cache,
+                raw_mixed_qkv=mixed_qkv,
+                page_indices=replayssm_factor_page_indices,
+                write_pos=replayssm_write_pos,
+                conv_states=conv_states,
+                conv_indices=conv_cache_indices,
+            )
         mixed_qkv = causal_conv1d_update(
             mixed_qkv,
             conv_states,
@@ -576,6 +637,7 @@ class GDNAttnBackend(MambaAttnBackendBase):
         **kwargs,
     ):
         assert isinstance(mixed_qkv, torch.Tensor)
+        raw_mixed_qkv = mixed_qkv
         seq_len = mixed_qkv.shape[0]
 
         is_target_verify = forward_batch.forward_mode.is_target_verify()
@@ -641,6 +703,39 @@ class GDNAttnBackend(MambaAttnBackendBase):
             ssm_states_contig = ssm_states
             kernel_state_indices = state_cache_indices
             kernel_conv_indices = conv_cache_indices
+
+        capture_tokens = forward_batch.mamba_factor_capture_tokens
+        continuation_tokens = forward_batch.mamba_factor_continuation_tokens
+        if (
+            mamba_cache_params.replayssm_conv_inputs is not None
+            and not is_target_verify
+            and (capture_tokens is not None or (logical and continuation_tokens))
+        ):
+            if capture_tokens is not None:
+                batch_size = forward_batch.batch_size
+                token_offsets = torch.arange(
+                    capture_tokens, device=self.device, dtype=torch.int64
+                )[:, None]
+                sequence_starts = (
+                    torch.arange(batch_size, device=self.device, dtype=torch.int64)
+                    * capture_tokens
+                )[None, :]
+                conv_token_indices = sequence_starts + token_offsets
+                conv_write_pos = token_offsets.expand(-1, batch_size)
+            else:
+                conv_token_indices = (
+                    forward_metadata.replayssm_continuation_token_indices
+                )
+                conv_write_pos = forward_metadata.replayssm_continuation_write_pos
+            _capture_replayssm_conv_packed(
+                layer_cache=mamba_cache_params,
+                raw_mixed_qkv=raw_mixed_qkv,
+                page_indices=forward_metadata.replayssm_factor_page_indices,
+                token_indices=conv_token_indices,
+                write_pos=conv_write_pos,
+                conv_states=conv_states,
+                conv_indices=conv_cache_indices,
+            )
 
         if is_target_verify:
             batch_size = seq_len // forward_batch.spec_info.draft_token_num

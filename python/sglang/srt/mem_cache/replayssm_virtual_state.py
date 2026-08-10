@@ -7,7 +7,10 @@ from enum import IntEnum
 
 import torch
 from sglang.srt.mem_cache.allocator.mamba import ReplaySSMFactorSpan
-from sglang.srt.mem_cache.replayssm_recovery_bundle import ReplaySSMCheckpointRef
+from sglang.srt.mem_cache.replayssm_recovery_bundle import (
+    ReplaySSMCheckpointRef,
+    ReplaySSMRecoveryBundle,
+)
 
 
 class ReplaySSMConvRecoveryKind(IntEnum):
@@ -117,6 +120,15 @@ class ReplaySSMVirtualStateDeviceRows:
     conv_base_tail_lengths: torch.Tensor
     pending_lengths: torch.Tensor
     logical_seq_lengths: torch.Tensor
+
+
+@dataclass(frozen=True)
+class ReplaySSMVirtualStateSplit:
+    """Descriptor-only split result; the child keeps its original endpoint."""
+
+    prefix: ReplaySSMVirtualStateDescriptor
+    child: ReplaySSMVirtualStateDescriptor
+    factor_payload_copy_bytes: int = 0
 
 
 class ReplaySSMVirtualStateTable:
@@ -291,6 +303,213 @@ class ReplaySSMVirtualStateTable:
             return
         self._physical_table[object_id] = None
         self._free_objects.append(object_id)
+
+
+class ReplaySSMVirtualStateStore:
+    """Own cache/reader payload refs for cache-published virtual states.
+
+    Stage 2 publishes only descriptor-split states backed by a checkpoint,
+    immutable factor pages, and page-aligned base-window conv recovery. Exact
+    endpoint snapshots continue to use ``ReplaySSMRecoveryBundle`` directly.
+    """
+
+    def __init__(
+        self,
+        *,
+        capacity: int,
+        max_factor_spans: int,
+        bundle_pool,
+        factor_allocator,
+    ) -> None:
+        self.table = ReplaySSMVirtualStateTable(
+            capacity=capacity, max_factor_spans=max_factor_spans
+        )
+        self.bundle_pool = bundle_pool
+        self.factor_allocator = factor_allocator
+
+    @staticmethod
+    def _unique_factor_spans(
+        descriptor: ReplaySSMVirtualStateDescriptor,
+    ) -> tuple[ReplaySSMFactorSpan, ...]:
+        unique = {}
+        for span in descriptor.factor_spans:
+            key = (span.page_id, span.generation)
+            unique.setdefault(key, span)
+        return tuple(unique.values())
+
+    def publish(
+        self, descriptor: ReplaySSMVirtualStateDescriptor
+    ) -> ReplaySSMLogicalStateHandle | None:
+        if descriptor.conv_recovery.kind != ReplaySSMConvRecoveryKind.BASE_WINDOW:
+            raise ValueError(
+                "cache-owned virtual state requires base-window conv recovery"
+            )
+        if self.table.available_size() == 0:
+            return None
+        self.bundle_pool.checkpoint_ref_count(descriptor.checkpoint)
+        spans = self._unique_factor_spans(descriptor)
+        for span in spans:
+            if not self.factor_allocator.is_live(span):
+                raise ValueError("virtual state references a stale factor page")
+
+        self.bundle_pool.acquire_checkpoint(descriptor.checkpoint)
+        acquired_spans = []
+        try:
+            for span in spans:
+                self.factor_allocator.add_cache_ref(span)
+                acquired_spans.append(span)
+            handle = self.table.publish(descriptor)
+            assert handle is not None
+            return handle
+        except Exception:
+            for span in reversed(acquired_spans):
+                self.factor_allocator.release_cache(span)
+            self.bundle_pool.release_checkpoint(descriptor.checkpoint)
+            raise
+
+    def acquire(self, handle: ReplaySSMLogicalStateHandle) -> None:
+        descriptor = self.table.resolve(handle)
+        spans = self._unique_factor_spans(descriptor)
+        self.table.acquire(handle)
+        checkpoint_acquired = False
+        acquired_spans = []
+        try:
+            self.bundle_pool.acquire_checkpoint(descriptor.checkpoint)
+            checkpoint_acquired = True
+            for span in spans:
+                self.factor_allocator.acquire(span)
+                acquired_spans.append(span)
+        except Exception:
+            for span in reversed(acquired_spans):
+                self.factor_allocator.release_reader(span)
+            if checkpoint_acquired:
+                self.bundle_pool.release_checkpoint(descriptor.checkpoint)
+            self.table.release_reader(handle)
+            raise
+
+    def release_reader(self, handle: ReplaySSMLogicalStateHandle) -> None:
+        descriptor = self.table.resolve(handle, allow_orphan=True)
+        for span in self._unique_factor_spans(descriptor):
+            self.factor_allocator.release_reader(span)
+        self.bundle_pool.release_checkpoint(descriptor.checkpoint)
+        self.table.release_reader(handle)
+
+    def release_cache(self, handle: ReplaySSMLogicalStateHandle) -> None:
+        descriptor = self.table.resolve(handle, allow_orphan=True)
+        for span in self._unique_factor_spans(descriptor):
+            self.factor_allocator.release_cache(span)
+        self.bundle_pool.release_checkpoint(descriptor.checkpoint)
+        self.table.release_cache(handle)
+
+    def resolve(
+        self, handle: ReplaySSMLogicalStateHandle, *, allow_orphan: bool = False
+    ) -> ReplaySSMVirtualStateDescriptor:
+        return self.table.resolve(handle, allow_orphan=allow_orphan)
+
+    def clear(self) -> None:
+        """Invalidate metadata during a coordinated reset of all payload pools."""
+        self.table.clear()
+
+
+def slice_replayssm_factor_spans(
+    spans: tuple[ReplaySSMFactorSpan, ...], *, start: int, length: int
+) -> tuple[ReplaySSMFactorSpan, ...]:
+    """Return a zero-copy logical slice over an immutable factor span chain."""
+    total_length = sum(span.length for span in spans)
+    if start < 0 or length < 0 or start + length > total_length:
+        raise ValueError(
+            f"factor slice [{start}, {start + length}) exceeds chain length "
+            f"{total_length}"
+        )
+    if length == 0:
+        return ()
+
+    result = []
+    remaining_start = start
+    remaining_length = length
+    for span in spans:
+        if remaining_start >= span.length:
+            remaining_start -= span.length
+            continue
+        take = min(span.length - remaining_start, remaining_length)
+        result.append(
+            ReplaySSMFactorSpan(
+                page_id=span.page_id,
+                generation=span.generation,
+                offset=span.offset + remaining_start,
+                length=take,
+            )
+        )
+        remaining_length -= take
+        remaining_start = 0
+        if remaining_length == 0:
+            break
+    if remaining_length:
+        raise AssertionError("factor chain slicing did not consume the request")
+    return tuple(result)
+
+
+def virtual_state_from_recovery_bundle(
+    bundle: ReplaySSMRecoveryBundle, *, conv_window_length: int
+) -> ReplaySSMVirtualStateDescriptor:
+    """Lift the exact-endpoint physical bundle into a logical descriptor."""
+    logical_seq_len = bundle.logical_seq_len or (
+        bundle.checkpoint_seq_len + bundle.factor_span.length
+    )
+    return ReplaySSMVirtualStateDescriptor(
+        checkpoint=bundle.checkpoint,
+        factor_spans=(bundle.factor_span,),
+        conv_recovery=ReplaySSMConvRecoveryDescriptor(
+            kind=ReplaySSMConvRecoveryKind.ENDPOINT_SNAPSHOT,
+            window_length=conv_window_length,
+            snapshot_slot=bundle.endpoint_id,
+            snapshot_generation=bundle.generation,
+        ),
+        pending_len=bundle.factor_span.length,
+        logical_seq_len=logical_seq_len,
+    )
+
+
+def split_replayssm_virtual_state(
+    descriptor: ReplaySSMVirtualStateDescriptor, *, prefix_pending_len: int
+) -> ReplaySSMVirtualStateSplit:
+    """Split a logical endpoint without copying checkpoint/factor/conv payload."""
+    if not 0 < prefix_pending_len < descriptor.pending_len:
+        raise ValueError(
+            "virtual-state split must be strictly inside the pending factor chain"
+        )
+
+    prefix_spans = slice_replayssm_factor_spans(
+        descriptor.factor_spans, start=0, length=prefix_pending_len
+    )
+    window_length = descriptor.conv_recovery.window_length
+    input_length = min(prefix_pending_len, window_length)
+    input_spans = slice_replayssm_factor_spans(
+        descriptor.factor_spans,
+        start=prefix_pending_len - input_length,
+        length=input_length,
+    )
+    base_tail_length = window_length - input_length
+    first_span = descriptor.factor_spans[0]
+    conv_recovery = ReplaySSMConvRecoveryDescriptor(
+        kind=ReplaySSMConvRecoveryKind.BASE_WINDOW,
+        window_length=window_length,
+        base_conv_slot=(first_span.page_id if base_tail_length else None),
+        base_conv_generation=(first_span.generation if base_tail_length else None),
+        base_tail_length=base_tail_length,
+        input_spans=input_spans,
+    )
+    prefix = ReplaySSMVirtualStateDescriptor(
+        checkpoint=descriptor.checkpoint,
+        factor_spans=prefix_spans,
+        conv_recovery=conv_recovery,
+        pending_len=prefix_pending_len,
+        logical_seq_len=(
+            descriptor.logical_seq_len - descriptor.pending_len + prefix_pending_len
+        ),
+        layout_version=descriptor.layout_version,
+    )
+    return ReplaySSMVirtualStateSplit(prefix=prefix, child=descriptor)
 
 
 def reconstruct_replayssm_conv_window(

@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Hashable
 from dataclasses import dataclass
-from typing import Hashable, Optional, Protocol
+from typing import Protocol
 
 import torch
-
 from sglang.srt.mem_cache.allocator.mamba import ReplaySSMFactorSpan
 
 
@@ -40,6 +40,8 @@ class ReplaySSMRecoveryBundle:
     generation: int
     checkpoint: ReplaySSMCheckpointRef
     factor_span: ReplaySSMFactorSpan
+    checkpoint_seq_len: int = 0
+    logical_seq_len: int = 0
 
 
 @dataclass(frozen=True)
@@ -104,7 +106,9 @@ class ReplaySSMRecoveryBundlePool:
         active_conv: list[torch.Tensor],
         active_slot: int,
         factor_span: ReplaySSMFactorSpan,
-    ) -> Optional[ReplaySSMRecoveryBundle]:
+        checkpoint_seq_len: int = 0,
+        logical_seq_len: int | None = None,
+    ) -> ReplaySSMRecoveryBundle | None:
         """Capture an endpoint, reusing its source checkpoint when possible.
 
         Returns ``None`` without changing ownership when either pool is full, so
@@ -112,6 +116,10 @@ class ReplaySSMRecoveryBundlePool:
         """
         if not self.factor_allocator.is_live(factor_span):
             raise ValueError("factor span is stale before recovery-bundle commit")
+        if logical_seq_len is None:
+            logical_seq_len = checkpoint_seq_len + factor_span.length
+        if logical_seq_len - checkpoint_seq_len != factor_span.length:
+            raise ValueError("recovery bundle sequence lengths do not match factors")
         if not self._free_endpoints:
             return None
 
@@ -147,6 +155,8 @@ class ReplaySSMRecoveryBundlePool:
             generation=self._endpoint_generation[endpoint_id],
             checkpoint=checkpoint,
             factor_span=factor_span,
+            checkpoint_seq_len=checkpoint_seq_len,
+            logical_seq_len=logical_seq_len,
         )
         self._endpoint_bundle[endpoint_id] = bundle
         self._endpoint_cache_refs[endpoint_id] = 1
@@ -251,6 +261,14 @@ class ReplaySSMRecoveryBundlePool:
         self._validate_checkpoint(checkpoint)
         return self._checkpoint_refs[checkpoint.slot_id]
 
+    def acquire_checkpoint(self, checkpoint: ReplaySSMCheckpointRef) -> None:
+        self._validate_checkpoint(checkpoint)
+        self._checkpoint_refs[checkpoint.slot_id] += 1
+
+    def release_checkpoint(self, checkpoint: ReplaySSMCheckpointRef) -> None:
+        self._validate_checkpoint(checkpoint)
+        self._release_checkpoint_ref(checkpoint)
+
     def available_checkpoint_size(self) -> int:
         return len(self._free_checkpoints)
 
@@ -275,11 +293,11 @@ class ReplaySSMRecoveryBundlePool:
         self._free_checkpoints = list(range(1, self.checkpoint_capacity + 1))
         self._free_endpoints = list(range(1, self.endpoint_capacity + 1))
         self._checkpoint_by_source: dict[Hashable, ReplaySSMCheckpointRef] = {}
-        self._checkpoint_source: list[Optional[Hashable]] = [None] * (
+        self._checkpoint_source: list[Hashable | None] = [None] * (
             self.checkpoint_capacity + 1
         )
         self._checkpoint_refs = [0] * (self.checkpoint_capacity + 1)
-        self._endpoint_bundle: list[Optional[ReplaySSMRecoveryBundle]] = [None] * (
+        self._endpoint_bundle: list[ReplaySSMRecoveryBundle | None] = [None] * (
             self.endpoint_capacity + 1
         )
         self._endpoint_cache_refs = [0] * (self.endpoint_capacity + 1)
@@ -319,7 +337,10 @@ class ReplaySSMRecoveryBundlePool:
         self._endpoint_bundle[endpoint_id] = None
         self._free_endpoints.append(endpoint_id)
 
-        checkpoint_id = bundle.checkpoint.slot_id
+        self._release_checkpoint_ref(bundle.checkpoint)
+
+    def _release_checkpoint_ref(self, checkpoint: ReplaySSMCheckpointRef) -> None:
+        checkpoint_id = checkpoint.slot_id
         self._checkpoint_refs[checkpoint_id] -= 1
         if self._checkpoint_refs[checkpoint_id] == 0:
             source_key = self._checkpoint_source[checkpoint_id]
@@ -347,6 +368,8 @@ class ReplaySSMLogicalStatePool:
         factor_d: torch.Tensor,
         factor_k: torch.Tensor,
         factor_g: torch.Tensor,
+        conv_inputs: torch.Tensor,
+        base_conv: torch.Tensor,
     ) -> None:
         if capacity < 1:
             raise ValueError("logical state capacity must be at least one")
@@ -360,6 +383,12 @@ class ReplaySSMLogicalStatePool:
             raise ValueError(
                 "ReplaySSM gate factor pool must be four- or five-dimensional"
             )
+        if conv_inputs.ndim != 4 or base_conv.ndim != 4:
+            raise ValueError("ReplaySSM conv recovery pools must be four-dimensional")
+        if conv_inputs.shape[:2] != factor_d.shape[:2]:
+            raise ValueError("conv input and factor pools must share layer/page axes")
+        if base_conv.shape[:2] != factor_d.shape[:2]:
+            raise ValueError("base conv and factor pools must share layer/page axes")
 
         self.capacity = capacity
         self.cache_len = cache_len
@@ -367,6 +396,8 @@ class ReplaySSMLogicalStatePool:
         self.factor_d = factor_d
         self.factor_k = factor_k
         self.factor_g = factor_g
+        self.conv_inputs = conv_inputs
+        self.base_conv = base_conv
         from sglang.srt.mem_cache.replayssm_virtual_state import (
             ReplaySSMVirtualStateTable,
         )
@@ -427,9 +458,95 @@ class ReplaySSMLogicalStatePool:
         self._pending_len[slot] = bundle.factor_span.length
         self._logical_seq_len[slot] = logical_seq_len
         self._virtual_handle[slot] = virtual_handle
+        self._cache_virtual_handle[slot] = None
+        self._cache_virtual_table[slot] = None
+        self._cache_virtual_release_reader[slot] = None
         self._factor_page[slot] = None
         self._conv_prepared[slot] = False
         return cursor
+
+    def acquire_virtual(
+        self,
+        handle,
+        *,
+        virtual_table,
+        logical_seq_len: int,
+        release_reader: Callable[[object], None],
+    ) -> ReplaySSMLogicalStateCursor:
+        """Acquire a cache-owned virtual state whose payload refs are held."""
+        if not self._free_slots:
+            raise RuntimeError("ReplaySSM logical state cursor pool is exhausted")
+        descriptor = virtual_table.resolve(handle, allow_orphan=True)
+        if logical_seq_len != descriptor.logical_seq_len:
+            raise ValueError(
+                "logical cursor sequence length does not match virtual state: "
+                f"{logical_seq_len} != {descriptor.logical_seq_len}"
+            )
+        slot = self._free_slots.pop()
+        self._generation[slot] += 1
+        cursor = ReplaySSMLogicalStateCursor(slot, self._generation[slot])
+        self._bundle[slot] = None
+        self._pending_len[slot] = descriptor.pending_len
+        self._logical_seq_len[slot] = logical_seq_len
+        self._virtual_handle[slot] = None
+        self._cache_virtual_handle[slot] = handle
+        self._cache_virtual_table[slot] = virtual_table
+        self._cache_virtual_release_reader[slot] = release_reader
+        self._factor_page[slot] = None
+        self._conv_prepared[slot] = False
+        return cursor
+
+    def _descriptor(self, slot: int):
+        cache_handle = self._cache_virtual_handle[slot]
+        if cache_handle is not None:
+            table = self._cache_virtual_table[slot]
+            assert table is not None
+            return table.resolve(cache_handle, allow_orphan=True)
+        handle = self._virtual_handle[slot]
+        assert handle is not None
+        return self.virtual_state_table.resolve(handle, allow_orphan=True)
+
+    def _prepare_conv(self, slot: int) -> None:
+        if self._conv_prepared[slot]:
+            return
+        descriptor = self._descriptor(slot)
+        recovery = descriptor.conv_recovery
+        if recovery.snapshot_slot is not None:
+            for dst, src in zip(self.conv, self.bundle_pool.conv):
+                dst[:, slot].copy_(src[:, recovery.snapshot_slot], non_blocking=True)
+        else:
+            from sglang.srt.mem_cache.replayssm_virtual_state import (
+                reconstruct_replayssm_conv_window,
+            )
+
+            raw_inputs = torch.cat(
+                [
+                    self.conv_inputs[
+                        :,
+                        span.page_id,
+                        :,
+                        span.offset : span.offset + span.length,
+                    ]
+                    for span in recovery.input_spans
+                ],
+                dim=-1,
+            )
+            base_page = (
+                recovery.base_conv_slot
+                if recovery.base_conv_slot is not None
+                else recovery.input_spans[0].page_id
+            )
+            recovered = reconstruct_replayssm_conv_window(
+                base_conv=self.base_conv[:, base_page],
+                raw_inputs=raw_inputs,
+                split_offset=raw_inputs.shape[-1],
+            )
+            if len(self.conv) != 1:
+                raise ValueError(
+                    "base-window conv recovery currently supports one conv state"
+                )
+            self.conv[0][:, slot].copy_(recovered, non_blocking=True)
+        self._conv_prepared[slot] = True
 
     def prepare_many(
         self,
@@ -454,14 +571,8 @@ class ReplaySSMLogicalStatePool:
         for cursor, private_page in zip(cursors, pages):
             self._validate(cursor)
             slot = cursor.slot_id
-            bundle = self._bundle[slot]
-            virtual_handle = self._virtual_handle[slot]
-            assert bundle is not None
-            assert virtual_handle is not None
-            if not self._conv_prepared[slot]:
-                for dst, src in zip(self.conv, self.bundle_pool.conv):
-                    dst[:, slot].copy_(src[:, bundle.endpoint_id], non_blocking=True)
-                self._conv_prepared[slot] = True
+            descriptor = self._descriptor(slot)
+            self._prepare_conv(slot)
 
             prepared_page = self._factor_page[slot]
             if prepared_page is not None:
@@ -472,22 +583,28 @@ class ReplaySSMLogicalStatePool:
                     )
                 continue
 
-            descriptor = self.virtual_state_table.resolve(
-                virtual_handle, allow_orphan=True
-            )
-            span = descriptor.factor_spans[0]
-            start = span.offset
-            end = start + self._pending_len[slot]
-            if end > self.cache_len:
+            if self._pending_len[slot] > self.cache_len:
                 raise ValueError("logical factor prefix exceeds the single-page bound")
-            self.factor_d[:, private_page, :, : end - start].copy_(
-                self.factor_d[:, span.page_id, :, start:end], non_blocking=True
-            )
-            self.factor_k[:, private_page, :, : end - start].copy_(
-                self.factor_k[:, span.page_id, :, start:end], non_blocking=True
-            )
-            self.factor_g[:, private_page, :, : end - start].copy_(
-                self.factor_g[:, span.page_id, :, start:end], non_blocking=True
+            dst_offset = 0
+            for span in descriptor.factor_spans:
+                src = slice(span.offset, span.offset + span.length)
+                dst = slice(dst_offset, dst_offset + span.length)
+                self.factor_d[:, private_page, :, dst].copy_(
+                    self.factor_d[:, span.page_id, :, src], non_blocking=True
+                )
+                self.factor_k[:, private_page, :, dst].copy_(
+                    self.factor_k[:, span.page_id, :, src], non_blocking=True
+                )
+                self.factor_g[:, private_page, :, dst].copy_(
+                    self.factor_g[:, span.page_id, :, src], non_blocking=True
+                )
+                self.conv_inputs[:, private_page, :, dst].copy_(
+                    self.conv_inputs[:, span.page_id, :, src], non_blocking=True
+                )
+                dst_offset += span.length
+            first_span = descriptor.factor_spans[0]
+            self.base_conv[:, private_page].copy_(
+                self.base_conv[:, first_span.page_id], non_blocking=True
             )
             self._factor_page[slot] = private_page
 
@@ -502,12 +619,8 @@ class ReplaySSMLogicalStatePool:
         for cursor in cursors:
             self._validate(cursor)
             slot = cursor.slot_id
-            virtual_handle = self._virtual_handle[slot]
             factor_page = self._factor_page[slot]
-            assert virtual_handle is not None
-            descriptor = self.virtual_state_table.resolve(
-                virtual_handle, allow_orphan=True
-            )
+            descriptor = self._descriptor(slot)
             if factor_page is None:
                 raise ValueError(
                     f"logical cursor {slot} has not prepared its factor page"
@@ -551,7 +664,7 @@ class ReplaySSMLogicalStatePool:
         active_temporal: torch.Tensor,
         active_conv: list[torch.Tensor],
         active_slots: torch.Tensor,
-        dot_dtype: Optional[torch.dtype] = None,
+        dot_dtype: torch.dtype | None = None,
     ) -> None:
         """Restore exact logical states into private active temporal slots."""
         if not cursors:
@@ -570,24 +683,32 @@ class ReplaySSMLogicalStatePool:
         for cursor in cursors:
             self._validate(cursor)
             slot = cursor.slot_id
-            bundle = self._bundle[slot]
-            virtual_handle = self._virtual_handle[slot]
-            assert bundle is not None
-            assert virtual_handle is not None
-            descriptor = self.virtual_state_table.resolve(
-                virtual_handle, allow_orphan=True
-            )
+            descriptor = self._descriptor(slot)
             checkpoint_slots.append(descriptor.checkpoint.slot_id)
             conv_slots.append(slot)
+            if (
+                not self._conv_prepared[slot]
+                and descriptor.conv_recovery.snapshot_slot is None
+            ):
+                self._prepare_conv(slot)
             endpoint_slot = descriptor.conv_recovery.snapshot_slot
-            assert endpoint_slot is not None
-            endpoint_slots.append(endpoint_slot)
+            endpoint_slots.append(endpoint_slot or 0)
             conv_prepared.append(self._conv_prepared[slot])
-            factor_pages.append(
-                self._factor_page[slot]
-                if self._factor_page[slot] is not None
-                else descriptor.factor_spans[0].page_id
-            )
+            factor_page = self._factor_page[slot]
+            if factor_page is None:
+                if len(descriptor.factor_spans) != 1:
+                    raise ValueError(
+                        "multi-span logical state must prepare a private factor page "
+                        "before materialization"
+                    )
+                span = descriptor.factor_spans[0]
+                if span.offset != 0:
+                    raise ValueError(
+                        "offset logical state must prepare a private factor page "
+                        "before materialization"
+                    )
+                factor_page = span.page_id
+            factor_pages.append(factor_page)
             factor_lengths.append(self._pending_len[slot])
 
         device = active_temporal.device
@@ -653,14 +774,23 @@ class ReplaySSMLogicalStatePool:
         slot = cursor.slot_id
         bundle = self._bundle[slot]
         virtual_handle = self._virtual_handle[slot]
-        assert bundle is not None
-        assert virtual_handle is not None
-        self.bundle_pool.release_reader(bundle)
-        self.virtual_state_table.release_reader(virtual_handle)
+        cache_virtual_handle = self._cache_virtual_handle[slot]
+        if bundle is not None:
+            assert virtual_handle is not None
+            self.bundle_pool.release_reader(bundle)
+            self.virtual_state_table.release_reader(virtual_handle)
+        else:
+            assert cache_virtual_handle is not None
+            release_reader = self._cache_virtual_release_reader[slot]
+            assert release_reader is not None
+            release_reader(cache_virtual_handle)
         self._bundle[slot] = None
         self._pending_len[slot] = 0
         self._logical_seq_len[slot] = 0
         self._virtual_handle[slot] = None
+        self._cache_virtual_handle[slot] = None
+        self._cache_virtual_table[slot] = None
+        self._cache_virtual_release_reader[slot] = None
         self._factor_page[slot] = None
         self._conv_prepared[slot] = False
         self._free_slots.append(slot)
@@ -681,10 +811,16 @@ class ReplaySSMLogicalStatePool:
         return self._logical_seq_len[cursor.slot_id]
 
     def logical_handle(self, cursor: ReplaySSMLogicalStateCursor):
+        """Return a request-local handle; cache-owned cursors have no such ID."""
         self._validate(cursor)
         handle = self._virtual_handle[cursor.slot_id]
-        assert handle is not None
+        if handle is None:
+            raise ValueError("cache-owned logical cursor has no request-local handle")
         return handle
+
+    def state_descriptor(self, cursor: ReplaySSMLogicalStateCursor):
+        self._validate(cursor)
+        return self._descriptor(cursor.slot_id)
 
     def available_size(self) -> int:
         return len(self._free_slots)
@@ -693,13 +829,16 @@ class ReplaySSMLogicalStatePool:
         for slot in range(1, self.capacity + 1):
             self._generation[slot] += 1
         self._free_slots = list(range(1, self.capacity + 1))
-        self._bundle: list[Optional[ReplaySSMRecoveryBundle]] = [None] * (
+        self._bundle: list[ReplaySSMRecoveryBundle | None] = [None] * (
             self.capacity + 1
         )
         self._pending_len = [0] * (self.capacity + 1)
         self._logical_seq_len = [0] * (self.capacity + 1)
         self._virtual_handle = [None] * (self.capacity + 1)
-        self._factor_page: list[Optional[int]] = [None] * (self.capacity + 1)
+        self._cache_virtual_handle = [None] * (self.capacity + 1)
+        self._cache_virtual_table = [None] * (self.capacity + 1)
+        self._cache_virtual_release_reader = [None] * (self.capacity + 1)
+        self._factor_page: list[int | None] = [None] * (self.capacity + 1)
         self._conv_prepared = [False] * (self.capacity + 1)
         self.virtual_state_table.clear()
 
@@ -709,5 +848,5 @@ class ReplaySSMLogicalStatePool:
             raise ValueError(f"logical cursor slot {slot} is out of range")
         if self._generation[slot] != cursor.generation:
             raise ValueError(f"stale logical cursor reference for slot {slot}")
-        if self._bundle[slot] is None:
+        if self._bundle[slot] is None and self._cache_virtual_handle[slot] is None:
             raise ValueError(f"logical cursor slot {slot} is not live")

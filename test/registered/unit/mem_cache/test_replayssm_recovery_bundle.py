@@ -1,3 +1,7 @@
+from collections import defaultdict
+from types import SimpleNamespace
+from unittest import mock
+
 import pytest
 import torch
 from sglang.srt.mem_cache.allocator.mamba import ReplaySSMFactorPageAllocator
@@ -5,6 +9,29 @@ from sglang.srt.mem_cache.replayssm_recovery_bundle import (
     ReplaySSMLogicalStatePool,
     ReplaySSMRecoveryBundlePool,
 )
+from sglang.srt.mem_cache.replayssm_virtual_state import (
+    ReplaySSMVirtualStateStore,
+    split_replayssm_virtual_state,
+    virtual_state_from_recovery_bundle,
+)
+from sglang.srt.mem_cache.unified_cache.components import mamba_component
+from sglang.srt.mem_cache.unified_cache.components.mamba_component import (
+    MambaComponent,
+)
+from sglang.srt.mem_cache.unified_cache.components.tree_component import (
+    ComponentType,
+    EvictLayer,
+)
+from sglang.srt.mem_cache.unified_cache.unified_tree_core import UnifiedTreeNode
+
+
+def _conv_recovery_pools(conv, factor_d):
+    layers, pages = factor_d.shape[:2]
+    conv_dim, window = conv[0].shape[2:]
+    return (
+        torch.randn(layers, pages, conv_dim, factor_d.shape[-2]),
+        torch.randn(layers, pages, conv_dim, window),
+    )
 
 
 def _freeze_factor(allocator: ReplaySSMFactorPageAllocator, owner: str, length: int):
@@ -189,6 +216,9 @@ def test_logical_cursor_prepares_private_state_and_survives_cache_eviction():
     expected_d = factor_d[:, frozen.page_id, :, :8].clone()
     expected_k = factor_k[:, frozen.page_id, :, :8].clone()
     expected_g = factor_g[:, frozen.page_id, :, :8].clone()
+    conv_inputs, base_conv = _conv_recovery_pools(conv, factor_d)
+    expected_conv_inputs = conv_inputs[:, frozen.page_id, :, :8].clone()
+    expected_base_conv = base_conv[:, frozen.page_id].clone()
 
     logical_pool = ReplaySSMLogicalStatePool(
         capacity=2,
@@ -198,6 +228,8 @@ def test_logical_cursor_prepares_private_state_and_survives_cache_eviction():
         factor_d=factor_d,
         factor_k=factor_k,
         factor_g=factor_g,
+        conv_inputs=conv_inputs,
+        base_conv=base_conv,
     )
     cursor = logical_pool.acquire(bundle, logical_seq_len=200)
     logical_handle = logical_pool.logical_handle(cursor)
@@ -211,6 +243,10 @@ def test_logical_cursor_prepares_private_state_and_survives_cache_eviction():
     torch.testing.assert_close(factor_d[:, private_page, :, :8], expected_d)
     torch.testing.assert_close(factor_k[:, private_page, :, :8], expected_k)
     torch.testing.assert_close(factor_g[:, private_page, :, :8], expected_g)
+    torch.testing.assert_close(
+        conv_inputs[:, private_page, :, :8], expected_conv_inputs
+    )
+    torch.testing.assert_close(base_conv[:, private_page], expected_base_conv)
     assert logical_pool.pending_len(cursor) == 8
     assert logical_pool.logical_seq_len(cursor) == 200
     assert bundle_pool.ref_counts(bundle) == (1, 1)
@@ -248,6 +284,7 @@ def test_logical_cursor_generation_and_materialization_bound():
         factor_span=_freeze_factor(factor_allocator, "cached", 15),
     )
     assert bundle is not None
+    conv_inputs, base_conv = _conv_recovery_pools(conv, factor_d)
     logical_pool = ReplaySSMLogicalStatePool(
         capacity=1,
         cache_len=16,
@@ -256,6 +293,8 @@ def test_logical_cursor_generation_and_materialization_bound():
         factor_d=factor_d,
         factor_k=factor_k,
         factor_g=factor_g,
+        conv_inputs=conv_inputs,
+        base_conv=base_conv,
     )
 
     first = logical_pool.acquire(bundle, logical_seq_len=100)
@@ -268,6 +307,334 @@ def test_logical_cursor_generation_and_materialization_bound():
     with pytest.raises(ValueError, match="stale"):
         logical_pool.pending_len(first)
     logical_pool.release(second)
+    bundle_pool.release_cache(bundle)
+
+
+def test_cache_owned_virtual_cursor_survives_parent_eviction_and_releases_refs():
+    factor_allocator = ReplaySSMFactorPageAllocator(size=4)
+    temporal = torch.randn(1, 4, 2, 4, 4)
+    conv = [torch.randn(1, 4, 6, 3)]
+    factor_d = torch.randn(1, 5, 2, 16, 4)
+    factor_k = torch.randn(1, 5, 1, 16, 4)
+    factor_g = torch.randn(1, 5, 2, 16)
+    bundle_pool = ReplaySSMRecoveryBundlePool(
+        checkpoint_capacity=1,
+        endpoint_capacity=1,
+        active_temporal=temporal,
+        active_conv=conv,
+        factor_allocator=factor_allocator,
+    )
+    frozen = _freeze_factor(factor_allocator, "cached", 10)
+    bundle = bundle_pool.commit(
+        source_key="base",
+        active_temporal=temporal,
+        active_conv=conv,
+        active_slot=1,
+        factor_span=frozen,
+        checkpoint_seq_len=64,
+        logical_seq_len=74,
+    )
+    assert bundle is not None
+
+    conv_inputs, base_conv = _conv_recovery_pools(conv, factor_d)
+    descriptor = virtual_state_from_recovery_bundle(
+        bundle, conv_window_length=conv[0].shape[-1]
+    )
+    prefix = split_replayssm_virtual_state(descriptor, prefix_pending_len=6).prefix
+    virtual_store = ReplaySSMVirtualStateStore(
+        capacity=1,
+        max_factor_spans=1,
+        bundle_pool=bundle_pool,
+        factor_allocator=factor_allocator,
+    )
+    handle = virtual_store.publish(prefix)
+    assert handle is not None
+    virtual_store.acquire(handle)
+
+    logical_pool = ReplaySSMLogicalStatePool(
+        capacity=1,
+        cache_len=16,
+        bundle_pool=bundle_pool,
+        active_conv=conv,
+        factor_d=factor_d,
+        factor_k=factor_k,
+        factor_g=factor_g,
+        conv_inputs=conv_inputs,
+        base_conv=base_conv,
+    )
+    cursor = logical_pool.acquire_virtual(
+        handle,
+        virtual_table=virtual_store.table,
+        logical_seq_len=70,
+        release_reader=virtual_store.release_reader,
+    )
+    with pytest.raises(ValueError, match="request-local"):
+        logical_pool.logical_handle(cursor)
+    assert logical_pool.state_descriptor(cursor) == prefix
+
+    virtual_store.release_cache(handle)
+    assert virtual_store.table.ref_counts(handle) == (0, 1)
+
+    expected_conv = conv_inputs[
+        :, frozen.page_id, :, prefix.pending_len - 3 : prefix.pending_len
+    ]
+    private_page = factor_allocator.alloc(1, owner="request")[0]
+    logical_pool.prepare_many([cursor], [private_page])
+    torch.testing.assert_close(logical_pool.conv[0][:, cursor.slot_id], expected_conv)
+    torch.testing.assert_close(
+        factor_d[:, private_page, :, : prefix.pending_len],
+        factor_d[:, frozen.page_id, :, : prefix.pending_len],
+    )
+    logical_pool.describe_many([cursor], device="cpu")
+
+    logical_pool.release(cursor)
+    assert not virtual_store.table.is_live(handle)
+    assert bundle_pool.checkpoint_ref_count(bundle.checkpoint) == 1
+    assert factor_allocator.ref_counts(frozen) == (1, 0)
+    factor_allocator.free([private_page])
+    bundle_pool.release_cache(bundle)
+
+
+def test_cache_owned_virtual_parent_supports_sibling_readers_after_eviction():
+    factor_allocator = ReplaySSMFactorPageAllocator(size=2)
+    temporal = torch.randn(1, 3, 2, 4, 4)
+    conv = [torch.randn(1, 3, 6, 3)]
+    bundle_pool = ReplaySSMRecoveryBundlePool(
+        checkpoint_capacity=1,
+        endpoint_capacity=1,
+        active_temporal=temporal,
+        active_conv=conv,
+        factor_allocator=factor_allocator,
+    )
+    frozen = _freeze_factor(factor_allocator, "cached", 10)
+    bundle = bundle_pool.commit(
+        source_key="base",
+        active_temporal=temporal,
+        active_conv=conv,
+        active_slot=1,
+        factor_span=frozen,
+        checkpoint_seq_len=64,
+        logical_seq_len=74,
+    )
+    assert bundle is not None
+    prefix = split_replayssm_virtual_state(
+        virtual_state_from_recovery_bundle(
+            bundle, conv_window_length=conv[0].shape[-1]
+        ),
+        prefix_pending_len=6,
+    ).prefix
+    store = ReplaySSMVirtualStateStore(
+        capacity=1,
+        max_factor_spans=1,
+        bundle_pool=bundle_pool,
+        factor_allocator=factor_allocator,
+    )
+    handle = store.publish(prefix)
+    assert handle is not None
+
+    store.acquire(handle)
+    store.acquire(handle)
+    assert store.table.ref_counts(handle) == (1, 2)
+    assert bundle_pool.checkpoint_ref_count(bundle.checkpoint) == 4
+    assert factor_allocator.ref_counts(frozen) == (2, 2)
+
+    store.release_cache(handle)
+    assert store.table.ref_counts(handle) == (0, 2)
+    assert store.resolve(handle, allow_orphan=True) == prefix
+    store.release_reader(handle)
+    assert store.table.ref_counts(handle) == (0, 1)
+    assert store.resolve(handle, allow_orphan=True) == prefix
+    store.release_reader(handle)
+
+    assert not store.table.is_live(handle)
+    assert bundle_pool.checkpoint_ref_count(bundle.checkpoint) == 1
+    assert factor_allocator.ref_counts(frozen) == (1, 0)
+    bundle_pool.release_cache(bundle)
+
+
+def test_cache_owned_virtual_handle_generation_reuse_stress():
+    factor_allocator = ReplaySSMFactorPageAllocator(size=1)
+    temporal = torch.randn(1, 2, 2, 4, 4)
+    conv = [torch.randn(1, 2, 6, 3)]
+    bundle_pool = ReplaySSMRecoveryBundlePool(
+        checkpoint_capacity=1,
+        endpoint_capacity=1,
+        active_temporal=temporal,
+        active_conv=conv,
+        factor_allocator=factor_allocator,
+    )
+    frozen = _freeze_factor(factor_allocator, "cached", 10)
+    bundle = bundle_pool.commit(
+        source_key="base",
+        active_temporal=temporal,
+        active_conv=conv,
+        active_slot=1,
+        factor_span=frozen,
+        checkpoint_seq_len=64,
+        logical_seq_len=74,
+    )
+    assert bundle is not None
+    prefix = split_replayssm_virtual_state(
+        virtual_state_from_recovery_bundle(
+            bundle, conv_window_length=conv[0].shape[-1]
+        ),
+        prefix_pending_len=6,
+    ).prefix
+    store = ReplaySSMVirtualStateStore(
+        capacity=1,
+        max_factor_spans=1,
+        bundle_pool=bundle_pool,
+        factor_allocator=factor_allocator,
+    )
+
+    stale_handles = []
+    for _ in range(128):
+        handle = store.publish(prefix)
+        assert handle is not None
+        stale_handles.append(handle)
+        store.acquire(handle)
+        store.release_cache(handle)
+        store.release_reader(handle)
+        assert not store.table.is_live(handle)
+        assert store.table.available_size() == 1
+        assert bundle_pool.checkpoint_ref_count(bundle.checkpoint) == 1
+        assert factor_allocator.ref_counts(frozen) == (1, 0)
+
+    assert len({handle.generation for handle in stale_handles}) == len(stale_handles)
+    for handle in stale_handles:
+        with pytest.raises(ValueError, match="stale|not live"):
+            store.resolve(handle, allow_orphan=True)
+    bundle_pool.release_cache(bundle)
+
+
+def test_unified_nested_mid_edge_split_publishes_and_evicts_logical_parents():
+    factor_allocator = ReplaySSMFactorPageAllocator(size=2)
+    temporal = torch.randn(1, 3, 2, 4, 4)
+    conv = [torch.randn(1, 3, 6, 3)]
+    bundle_pool = ReplaySSMRecoveryBundlePool(
+        checkpoint_capacity=1,
+        endpoint_capacity=1,
+        active_temporal=temporal,
+        active_conv=conv,
+        factor_allocator=factor_allocator,
+    )
+    frozen = _freeze_factor(factor_allocator, "cached", 10)
+    bundle = bundle_pool.commit(
+        source_key="base",
+        active_temporal=temporal,
+        active_conv=conv,
+        active_slot=1,
+        factor_span=frozen,
+        checkpoint_seq_len=64,
+        logical_seq_len=74,
+    )
+    assert bundle is not None
+    store = ReplaySSMVirtualStateStore(
+        capacity=2,
+        max_factor_spans=1,
+        bundle_pool=bundle_pool,
+        factor_allocator=factor_allocator,
+    )
+
+    class ReqPool:
+        replayssm_virtual_state_store = store
+
+        @staticmethod
+        def publish_replayssm_virtual_state(descriptor):
+            return store.publish(descriptor)
+
+        @staticmethod
+        def release_replayssm_virtual_state_cache(handle):
+            store.release_cache(handle)
+
+    class EmptyLRU:
+        @staticmethod
+        def in_list(node):
+            return False
+
+        @staticmethod
+        def remove_node(node):
+            return None
+
+        @staticmethod
+        def insert_mru(node):
+            return None
+
+    component_types = (ComponentType.FULL, ComponentType.MAMBA)
+    root = UnifiedTreeNode(component_types)
+    parent = UnifiedTreeNode(component_types)
+    child = UnifiedTreeNode(component_types)
+    parent.parent = root
+    parent.key = list(range(70))
+    child.parent = parent
+    child.key = list(range(4))
+    child_cd = child.component_data[ComponentType.MAMBA]
+    child_cd.value = torch.tensor([7], dtype=torch.int64)
+    child_cd.metadata[mamba_component._REPLAYSSM_RECOVERY_BUNDLE_KEY] = bundle
+
+    component = object.__new__(MambaComponent)
+    component.cache = SimpleNamespace(req_to_token_pool=ReqPool())
+    component.enable_replayssm_factor_prefix_cache = True
+    component._evict_replayssm_factor_pages = True
+    component.tree_core = SimpleNamespace(
+        component_evictable_size_={ComponentType.MAMBA: 0},
+        host_lru_lists={ComponentType.MAMBA: EmptyLRU()},
+    )
+    args = SimpleNamespace(linear_replayssm_factor_prefix_hit_mode="logical")
+    with mock.patch.object(mamba_component, "get_server_args", return_value=args):
+        component.redistribute_on_node_split(new_parent=parent, child=child)
+
+    parent_cd = parent.component_data[ComponentType.MAMBA]
+    handle = parent_cd.metadata[mamba_component._REPLAYSSM_VIRTUAL_STATE_KEY]
+    descriptor = store.resolve(handle)
+    assert descriptor.logical_seq_len == 70
+    assert descriptor.pending_len == 6
+    assert descriptor.factor_spans[0].page_id == frozen.page_id
+    assert child_cd.metadata[mamba_component._REPLAYSSM_RECOVERY_BUNDLE_KEY] == bundle
+    assert bundle_pool.checkpoint_ref_count(bundle.checkpoint) == 2
+    assert factor_allocator.ref_counts(frozen) == (2, 0)
+
+    grandparent = UnifiedTreeNode(component_types)
+    grandparent.parent = root
+    grandparent.key = list(range(68))
+    parent.parent = grandparent
+    parent.key = [68, 69]
+    with mock.patch.object(mamba_component, "get_server_args", return_value=args):
+        component.redistribute_on_node_split(new_parent=grandparent, child=parent)
+
+    grandparent_cd = grandparent.component_data[ComponentType.MAMBA]
+    short_handle = grandparent_cd.metadata[mamba_component._REPLAYSSM_VIRTUAL_STATE_KEY]
+    short_descriptor = store.resolve(short_handle)
+    assert short_descriptor.logical_seq_len == 68
+    assert short_descriptor.pending_len == 4
+    assert store.resolve(handle) == descriptor
+    assert bundle_pool.checkpoint_ref_count(bundle.checkpoint) == 3
+    assert factor_allocator.ref_counts(frozen) == (3, 0)
+
+    freed, _ = component.evict_component(
+        grandparent,
+        defaultdict(list),
+        defaultdict(list),
+        target=EvictLayer.DEVICE,
+    )
+    assert freed == 1
+    assert grandparent_cd.value is None
+    assert not store.table.is_live(short_handle)
+    assert store.resolve(handle) == descriptor
+    assert bundle_pool.checkpoint_ref_count(bundle.checkpoint) == 2
+    assert factor_allocator.ref_counts(frozen) == (2, 0)
+
+    freed, _ = component.evict_component(
+        parent,
+        defaultdict(list),
+        defaultdict(list),
+        target=EvictLayer.DEVICE,
+    )
+    assert freed == 1
+    assert parent_cd.value is None
+    assert not store.table.is_live(handle)
+    assert bundle_pool.checkpoint_ref_count(bundle.checkpoint) == 1
+    assert factor_allocator.ref_counts(frozen) == (1, 0)
     bundle_pool.release_cache(bundle)
 
 
@@ -299,6 +666,7 @@ def test_logical_cursor_materializes_exact_temporal_and_conv_state():
         factor_span=frozen,
     )
     assert bundle is not None
+    conv_inputs, base_conv = _conv_recovery_pools(conv, factor_d)
     logical_pool = ReplaySSMLogicalStatePool(
         capacity=2,
         cache_len=16,
@@ -307,6 +675,8 @@ def test_logical_cursor_materializes_exact_temporal_and_conv_state():
         factor_d=factor_d,
         factor_k=factor_k,
         factor_g=factor_g,
+        conv_inputs=conv_inputs,
+        base_conv=base_conv,
     )
     cursor = logical_pool.acquire(bundle, logical_seq_len=200)
 

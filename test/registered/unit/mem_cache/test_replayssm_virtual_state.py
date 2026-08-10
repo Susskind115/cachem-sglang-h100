@@ -8,6 +8,8 @@ from sglang.srt.mem_cache.replayssm_virtual_state import (
     ReplaySSMVirtualStateDescriptor,
     ReplaySSMVirtualStateTable,
     reconstruct_replayssm_conv_window,
+    slice_replayssm_factor_spans,
+    split_replayssm_virtual_state,
 )
 
 
@@ -105,3 +107,96 @@ def test_virtual_state_table_maps_stable_ids_to_fixed_device_rows():
     assert replacement.generation != handle.generation
     with pytest.raises(ValueError, match="stale"):
         table.resolve(handle)
+
+
+def test_factor_chain_slice_changes_only_descriptors():
+    spans = (_span(3, 4, 5), _span(7, 1, 6))
+    sliced = slice_replayssm_factor_spans(spans, start=3, length=6)
+    assert sliced == (_span(3, 7, 2), _span(7, 1, 4))
+    assert spans == (_span(3, 4, 5), _span(7, 1, 6))
+
+
+@pytest.mark.parametrize(
+    ("prefix_pending_len", "base_tail", "input_offset", "input_length"),
+    [(1, 2, 0, 1), (2, 1, 0, 2), (3, 0, 0, 3), (6, 0, 3, 3)],
+)
+def test_virtual_state_split_builds_exact_zero_copy_conv_descriptor(
+    prefix_pending_len: int,
+    base_tail: int,
+    input_offset: int,
+    input_length: int,
+):
+    span = _span(5, 0, 10)
+    descriptor = ReplaySSMVirtualStateDescriptor(
+        checkpoint=ReplaySSMCheckpointRef(slot_id=2, generation=8),
+        factor_spans=(span,),
+        conv_recovery=ReplaySSMConvRecoveryDescriptor(
+            kind=ReplaySSMConvRecoveryKind.ENDPOINT_SNAPSHOT,
+            window_length=3,
+            snapshot_slot=4,
+            snapshot_generation=6,
+        ),
+        pending_len=10,
+        logical_seq_len=74,
+    )
+    split = split_replayssm_virtual_state(
+        descriptor, prefix_pending_len=prefix_pending_len
+    )
+
+    assert split.factor_payload_copy_bytes == 0
+    assert split.child is descriptor
+    assert split.prefix.factor_spans == (_span(5, 0, prefix_pending_len),)
+    assert split.prefix.logical_seq_len == 64 + prefix_pending_len
+    assert split.prefix.conv_recovery.kind == ReplaySSMConvRecoveryKind.BASE_WINDOW
+    assert split.prefix.conv_recovery.base_tail_length == base_tail
+    assert split.prefix.conv_recovery.input_spans == (
+        _span(5, input_offset, input_length),
+    )
+    assert split.prefix.conv_recovery.base_conv_slot == (5 if base_tail else None)
+
+
+def test_conv_capture_uses_dynamic_page_and_position_metadata():
+    from types import SimpleNamespace
+
+    from sglang.srt.layers.attention.linear.gdn_backend import (
+        _capture_replayssm_conv_decode,
+        _capture_replayssm_conv_packed,
+    )
+
+    conv_inputs = torch.zeros(4, 5, 6)
+    base_conv = torch.full((4, 5, 3), -1.0)
+    layer_cache = SimpleNamespace(
+        replayssm_conv_inputs=conv_inputs,
+        replayssm_base_conv=base_conv,
+    )
+    conv_states = torch.arange(4 * 5 * 3, dtype=torch.float32).reshape(4, 5, 3)
+    raw_decode = torch.arange(2 * 5, dtype=torch.float32).reshape(2, 5)
+    _capture_replayssm_conv_decode(
+        layer_cache=layer_cache,
+        raw_mixed_qkv=raw_decode,
+        page_indices=torch.tensor([1, 2], dtype=torch.int32),
+        write_pos=torch.tensor([0, 2], dtype=torch.int32),
+        conv_states=conv_states,
+        conv_indices=torch.tensor([3, 1], dtype=torch.int32),
+    )
+    torch.testing.assert_close(conv_inputs[1, :, 0], raw_decode[0])
+    torch.testing.assert_close(conv_inputs[2, :, 2], raw_decode[1])
+    torch.testing.assert_close(base_conv[1], conv_states[3])
+    assert torch.equal(base_conv[2], torch.full((5, 3), -1.0))
+
+    raw_packed = 100 + torch.arange(4 * 5, dtype=torch.float32).reshape(4, 5)
+    _capture_replayssm_conv_packed(
+        layer_cache=layer_cache,
+        raw_mixed_qkv=raw_packed,
+        page_indices=torch.tensor([1, 3], dtype=torch.int32),
+        token_indices=torch.tensor([[0, 2], [1, 3]], dtype=torch.int64),
+        write_pos=torch.tensor([[1, 0], [2, 1]], dtype=torch.int32),
+        conv_states=conv_states,
+        conv_indices=torch.tensor([3, 2], dtype=torch.int32),
+    )
+    torch.testing.assert_close(conv_inputs[1, :, 1], raw_packed[0])
+    torch.testing.assert_close(conv_inputs[1, :, 2], raw_packed[1])
+    torch.testing.assert_close(conv_inputs[3, :, 0], raw_packed[2])
+    torch.testing.assert_close(conv_inputs[3, :, 1], raw_packed[3])
+    torch.testing.assert_close(base_conv[1], conv_states[3])
+    torch.testing.assert_close(base_conv[3], conv_states[2])
