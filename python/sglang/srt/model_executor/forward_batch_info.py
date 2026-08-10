@@ -453,6 +453,14 @@ class ForwardBatch(ForwardBatchDeepSeekMHAMixin):
     mamba_recovery_factor_lengths: Optional[torch.Tensor] = None
     mamba_recovery_factor_spans: Optional[List[Any]] = None
     mamba_recovery_bundles: Optional[List[Any]] = None
+    mamba_logical_cursors: Optional[List[Any]] = None
+    mamba_logical_factor_pages_cpu: Optional[List[int]] = None
+    mamba_logical_materialize_cursors: Optional[List[Any]] = None
+    mamba_logical_materialize_state_indices: Optional[torch.Tensor] = None
+    mamba_logical_conv_indices: Optional[torch.Tensor] = None
+    mamba_logical_checkpoint_indices: Optional[torch.Tensor] = None
+    mamba_logical_factor_pages: Optional[torch.Tensor] = None
+    mamba_logical_factor_lengths: Optional[torch.Tensor] = None
     # Non-None selects the factor-aware equal-length short-extend data path.
     mamba_factor_continuation_tokens: Optional[int] = None
     # Non-None keeps an exact matched checkpoint immutable while the equal-length
@@ -850,6 +858,12 @@ class ForwardBatch(ForwardBatchDeepSeekMHAMixin):
             mamba_recovery_factor_lengths=batch.mamba_recovery_factor_lengths,
             mamba_recovery_factor_spans=batch.mamba_recovery_factor_spans,
             mamba_recovery_bundles=batch.mamba_recovery_bundles,
+            mamba_logical_cursors=batch.mamba_logical_cursors,
+            mamba_logical_factor_pages_cpu=batch.mamba_logical_factor_pages_cpu,
+            mamba_logical_materialize_cursors=(batch.mamba_logical_materialize_cursors),
+            mamba_logical_materialize_state_indices=(
+                batch.mamba_logical_materialize_state_indices
+            ),
             mamba_factor_capture_tokens=mamba_factor_capture_tokens,
             encoder_lens=batch.encoder_lens,
             encoder_out_cache_loc=batch.encoder_out_cache_loc,

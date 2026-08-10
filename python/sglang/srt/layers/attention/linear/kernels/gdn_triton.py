@@ -103,6 +103,7 @@ class TritonGDNKernel(LinearAttnKernelBase):
         private_factor_page_indices: torch.Tensor,
         token_indices: torch.Tensor,
         write_pos: torch.Tensor,
+        fuse_first_two: bool = True,
     ) -> torch.Tensor:
         return fused_recurrent_gdn_replayssm_short_extend(
             mixed_qkv=mixed_qkv,
@@ -121,6 +122,7 @@ class TritonGDNKernel(LinearAttnKernelBase):
             token_indices=token_indices,
             write_pos=write_pos,
             use_qk_l2norm_in_kernel=True,
+            fuse_first_two=fuse_first_two,
         )
 
     def packed_decode(

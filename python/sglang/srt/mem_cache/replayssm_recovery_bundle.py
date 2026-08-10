@@ -42,6 +42,14 @@ class ReplaySSMRecoveryBundle:
     factor_span: ReplaySSMFactorSpan
 
 
+@dataclass(frozen=True)
+class ReplaySSMLogicalStateCursor:
+    """Generation-checked handle for one request-local logical state."""
+
+    slot_id: int
+    generation: int
+
+
 class ReplaySSMRecoveryBundlePool:
     """Own shared temporal checkpoints and endpoint-private conv snapshots.
 
@@ -319,3 +327,326 @@ class ReplaySSMRecoveryBundlePool:
             del self._checkpoint_by_source[source_key]
             self._checkpoint_source[checkpoint_id] = None
             self._free_checkpoints.append(checkpoint_id)
+
+
+class ReplaySSMLogicalStatePool:
+    """Own request-local state that has not materialized a temporal slot.
+
+    A cursor keeps one recovery-bundle reader reference, a private mutable conv
+    snapshot, and a bounded factor debt. The shared temporal checkpoint remains
+    immutable until ``materialize_many`` copies it to an active state slot.
+    """
+
+    def __init__(
+        self,
+        *,
+        capacity: int,
+        cache_len: int,
+        bundle_pool: ReplaySSMRecoveryBundlePool,
+        active_conv: list[torch.Tensor],
+        factor_d: torch.Tensor,
+        factor_k: torch.Tensor,
+        factor_g: torch.Tensor,
+    ) -> None:
+        if capacity < 1:
+            raise ValueError("logical state capacity must be at least one")
+        if cache_len < 2:
+            raise ValueError("logical state cache length must be at least two")
+        if not active_conv:
+            raise ValueError("at least one conv state tensor is required")
+        if factor_d.ndim != 5 or factor_k.ndim != 5:
+            raise ValueError("ReplaySSM d/k factor pools must be five-dimensional")
+        if factor_g.ndim not in (4, 5):
+            raise ValueError(
+                "ReplaySSM gate factor pool must be four- or five-dimensional"
+            )
+
+        self.capacity = capacity
+        self.cache_len = cache_len
+        self.bundle_pool = bundle_pool
+        self.factor_d = factor_d
+        self.factor_k = factor_k
+        self.factor_g = factor_g
+        self.conv = [
+            torch.empty(
+                (tensor.shape[0], capacity + 1) + tuple(tensor.shape[2:]),
+                dtype=tensor.dtype,
+                device=tensor.device,
+            )
+            for tensor in active_conv
+        ]
+        self._generation = [0] * (capacity + 1)
+        self.clear()
+
+    def acquire(
+        self, bundle: ReplaySSMRecoveryBundle, *, logical_seq_len: int
+    ) -> ReplaySSMLogicalStateCursor:
+        if logical_seq_len < 0:
+            raise ValueError("logical sequence length must be non-negative")
+        if not self._free_slots:
+            raise RuntimeError("ReplaySSM logical state cursor pool is exhausted")
+
+        self.bundle_pool.acquire(bundle)
+        slot = self._free_slots.pop()
+        self._generation[slot] += 1
+        cursor = ReplaySSMLogicalStateCursor(slot, self._generation[slot])
+        self._bundle[slot] = bundle
+        self._pending_len[slot] = bundle.factor_span.length
+        self._logical_seq_len[slot] = logical_seq_len
+        self._factor_page[slot] = None
+        self._conv_prepared[slot] = False
+        return cursor
+
+    def prepare_many(
+        self,
+        cursors: list[ReplaySSMLogicalStateCursor],
+        private_factor_pages: torch.Tensor | list[int],
+    ) -> None:
+        """Clone each immutable factor prefix into its request-owned page once."""
+        if not cursors:
+            return
+        if isinstance(private_factor_pages, torch.Tensor):
+            if private_factor_pages.ndim != 1 or private_factor_pages.numel() != len(
+                cursors
+            ):
+                raise ValueError(
+                    "private factor pages must be one-dimensional and match cursors"
+                )
+            pages = private_factor_pages.to(device="cpu", dtype=torch.long).tolist()
+        else:
+            pages = private_factor_pages
+            if len(pages) != len(cursors):
+                raise ValueError("private factor pages must match cursors")
+        for cursor, private_page in zip(cursors, pages):
+            self._validate(cursor)
+            slot = cursor.slot_id
+            bundle = self._bundle[slot]
+            assert bundle is not None
+            if not self._conv_prepared[slot]:
+                for dst, src in zip(self.conv, self.bundle_pool.conv):
+                    dst[:, slot].copy_(src[:, bundle.endpoint_id], non_blocking=True)
+                self._conv_prepared[slot] = True
+
+            prepared_page = self._factor_page[slot]
+            if prepared_page is not None:
+                if prepared_page != private_page:
+                    raise ValueError(
+                        f"logical cursor {slot} changed private factor page from "
+                        f"{prepared_page} to {private_page}"
+                    )
+                continue
+
+            span = bundle.factor_span
+            start = span.offset
+            end = start + self._pending_len[slot]
+            if end > self.cache_len:
+                raise ValueError("logical factor prefix exceeds the single-page bound")
+            self.factor_d[:, private_page, :, : end - start].copy_(
+                self.factor_d[:, span.page_id, :, start:end], non_blocking=True
+            )
+            self.factor_k[:, private_page, :, : end - start].copy_(
+                self.factor_k[:, span.page_id, :, start:end], non_blocking=True
+            )
+            self.factor_g[:, private_page, :, : end - start].copy_(
+                self.factor_g[:, span.page_id, :, start:end], non_blocking=True
+            )
+            self._factor_page[slot] = private_page
+
+    def describe_many(
+        self, cursors: list[ReplaySSMLogicalStateCursor], *, device: torch.device | str
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Return conv, checkpoint, factor-page, and pending indices."""
+        conv_slots = []
+        checkpoint_slots = []
+        factor_pages = []
+        pending_lens = []
+        for cursor in cursors:
+            self._validate(cursor)
+            slot = cursor.slot_id
+            bundle = self._bundle[slot]
+            factor_page = self._factor_page[slot]
+            assert bundle is not None
+            if factor_page is None:
+                raise ValueError(
+                    f"logical cursor {slot} has not prepared its factor page"
+                )
+            if not self._conv_prepared[slot]:
+                raise ValueError(
+                    f"logical cursor {slot} has not prepared its conv state"
+                )
+            conv_slots.append(slot)
+            checkpoint_slots.append(bundle.checkpoint.slot_id)
+            factor_pages.append(factor_page)
+            pending_lens.append(self._pending_len[slot])
+        return (
+            torch.tensor(conv_slots, dtype=torch.int32, device=device),
+            torch.tensor(checkpoint_slots, dtype=torch.int32, device=device),
+            torch.tensor(factor_pages, dtype=torch.int32, device=device),
+            torch.tensor(pending_lens, dtype=torch.int32, device=device),
+        )
+
+    def advance_many(
+        self, cursors: list[ReplaySSMLogicalStateCursor], token_count: int
+    ) -> None:
+        if token_count < 0:
+            raise ValueError("logical cursor token count must be non-negative")
+        for cursor in cursors:
+            self._validate(cursor)
+            slot = cursor.slot_id
+            next_pending = self._pending_len[slot] + token_count
+            if next_pending >= self.cache_len:
+                raise ValueError(
+                    f"logical cursor {slot} crossed materialization bound: "
+                    f"{self._pending_len[slot]} + {token_count} >= {self.cache_len}"
+                )
+            self._pending_len[slot] = next_pending
+            self._logical_seq_len[slot] += token_count
+
+    def materialize_many(
+        self,
+        cursors: list[ReplaySSMLogicalStateCursor],
+        *,
+        active_temporal: torch.Tensor,
+        active_conv: list[torch.Tensor],
+        active_slots: torch.Tensor,
+        dot_dtype: Optional[torch.dtype] = None,
+    ) -> None:
+        """Restore exact logical states into private active temporal slots."""
+        if not cursors:
+            return
+        if active_slots.ndim != 1 or active_slots.numel() != len(cursors):
+            raise ValueError("active slots must be one-dimensional and match cursors")
+        if len(active_conv) != len(self.conv):
+            raise ValueError("active conv tensor count does not match logical pool")
+
+        checkpoint_slots = []
+        conv_slots = []
+        endpoint_slots = []
+        conv_prepared = []
+        factor_pages = []
+        factor_lengths = []
+        for cursor in cursors:
+            self._validate(cursor)
+            slot = cursor.slot_id
+            bundle = self._bundle[slot]
+            assert bundle is not None
+            checkpoint_slots.append(bundle.checkpoint.slot_id)
+            conv_slots.append(slot)
+            endpoint_slots.append(bundle.endpoint_id)
+            conv_prepared.append(self._conv_prepared[slot])
+            factor_pages.append(
+                self._factor_page[slot]
+                if self._factor_page[slot] is not None
+                else bundle.factor_span.page_id
+            )
+            factor_lengths.append(self._pending_len[slot])
+
+        device = active_temporal.device
+        active_slots = active_slots.to(device=device, dtype=torch.long)
+        checkpoint_slots_tensor = torch.tensor(
+            checkpoint_slots, dtype=torch.long, device=device
+        )
+        conv_slots_tensor = torch.tensor(conv_slots, dtype=torch.long, device=device)
+        endpoint_slots_tensor = torch.tensor(
+            endpoint_slots, dtype=torch.long, device=device
+        )
+        factor_pages_tensor = torch.tensor(
+            factor_pages, dtype=torch.int32, device=device
+        )
+        factor_lengths_tensor = torch.tensor(
+            factor_lengths, dtype=torch.int32, device=device
+        )
+        active_temporal[:, active_slots] = self.bundle_pool.temporal[
+            :, checkpoint_slots_tensor
+        ]
+        prepared_positions = torch.tensor(
+            [index for index, prepared in enumerate(conv_prepared) if prepared],
+            dtype=torch.long,
+            device=device,
+        )
+        direct_positions = torch.tensor(
+            [index for index, prepared in enumerate(conv_prepared) if not prepared],
+            dtype=torch.long,
+            device=device,
+        )
+        for dst, logical_src, bundle_src in zip(
+            active_conv, self.conv, self.bundle_pool.conv
+        ):
+            if prepared_positions.numel() > 0:
+                dst[:, active_slots[prepared_positions]] = logical_src[
+                    :, conv_slots_tensor[prepared_positions]
+                ]
+            if direct_positions.numel() > 0:
+                dst[:, active_slots[direct_positions]] = bundle_src[
+                    :, endpoint_slots_tensor[direct_positions]
+                ]
+
+        from sglang.kernels.ops.attention.fla.replayssm_factor_recovery import (
+            recover_replayssm_factor_suffix_all_layers,
+        )
+
+        recover_replayssm_factor_suffix_all_layers(
+            checkpoint_state=active_temporal,
+            d_cache=self.factor_d,
+            k_cache=self.factor_k,
+            g_cache=self.factor_g,
+            state_indices=active_slots,
+            factor_page_indices=factor_pages_tensor,
+            factor_lengths=factor_lengths_tensor,
+            is_kda=False,
+            dot_dtype=dot_dtype,
+        )
+        for cursor in cursors:
+            self.release(cursor)
+
+    def release(self, cursor: ReplaySSMLogicalStateCursor) -> None:
+        self._validate(cursor)
+        slot = cursor.slot_id
+        bundle = self._bundle[slot]
+        assert bundle is not None
+        self.bundle_pool.release_reader(bundle)
+        self._bundle[slot] = None
+        self._pending_len[slot] = 0
+        self._logical_seq_len[slot] = 0
+        self._factor_page[slot] = None
+        self._conv_prepared[slot] = False
+        self._free_slots.append(slot)
+
+    def is_live(self, cursor: ReplaySSMLogicalStateCursor) -> bool:
+        try:
+            self._validate(cursor)
+        except ValueError:
+            return False
+        return True
+
+    def pending_len(self, cursor: ReplaySSMLogicalStateCursor) -> int:
+        self._validate(cursor)
+        return self._pending_len[cursor.slot_id]
+
+    def logical_seq_len(self, cursor: ReplaySSMLogicalStateCursor) -> int:
+        self._validate(cursor)
+        return self._logical_seq_len[cursor.slot_id]
+
+    def available_size(self) -> int:
+        return len(self._free_slots)
+
+    def clear(self) -> None:
+        for slot in range(1, self.capacity + 1):
+            self._generation[slot] += 1
+        self._free_slots = list(range(1, self.capacity + 1))
+        self._bundle: list[Optional[ReplaySSMRecoveryBundle]] = [None] * (
+            self.capacity + 1
+        )
+        self._pending_len = [0] * (self.capacity + 1)
+        self._logical_seq_len = [0] * (self.capacity + 1)
+        self._factor_page: list[Optional[int]] = [None] * (self.capacity + 1)
+        self._conv_prepared = [False] * (self.capacity + 1)
+
+    def _validate(self, cursor: ReplaySSMLogicalStateCursor) -> None:
+        slot = cursor.slot_id
+        if not 1 <= slot <= self.capacity:
+            raise ValueError(f"logical cursor slot {slot} is out of range")
+        if self._generation[slot] != cursor.generation:
+            raise ValueError(f"stale logical cursor reference for slot {slot}")
+        if self._bundle[slot] is None:
+            raise ValueError(f"logical cursor slot {slot} is not live")

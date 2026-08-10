@@ -2626,8 +2626,8 @@ class ServerArgs:
     linear_replayssm_factor_prefix_hit_mode: A[
         str,
         Arg(
-            help="Factor-backed prefix-hit data path: eager materializes the frozen suffix before prefill; continuation consumes a full frozen page directly in an equal-length short extend.",
-            choices=["eager", "continuation"],
+            help="Factor-backed prefix-hit data path: eager materializes the frozen suffix before prefill; continuation consumes a full frozen page directly in an equal-length short extend; logical keeps a shared checkpoint reference and delays private temporal-state allocation.",
+            choices=["eager", "continuation", "logical"],
         ),
         NS("exec.mamba"),
     ] = "eager"
@@ -6274,7 +6274,7 @@ class ServerArgs:
                 )
         elif self.linear_replayssm_factor_prefix_hit_mode != "eager":
             raise ValueError(
-                "--linear-replayssm-factor-prefix-hit-mode=continuation requires "
+                "--linear-replayssm-factor-prefix-hit-mode=continuation/logical requires "
                 "--enable-linear-replayssm-factor-prefix-cache."
             )
 
@@ -6292,6 +6292,11 @@ class ServerArgs:
                 raise ValueError(
                     "--linear-replayssm-recovery-endpoint-pool-size must be >= 1."
                 )
+        elif self.linear_replayssm_factor_prefix_hit_mode == "logical":
+            raise ValueError(
+                "--linear-replayssm-factor-prefix-hit-mode=logical requires "
+                "--enable-linear-replayssm-shared-checkpoint-prefix-cache."
+            )
 
         if self.linear_replayssm_metadata_mode in (
             "fused",

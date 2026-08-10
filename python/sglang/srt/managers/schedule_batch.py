@@ -87,6 +87,7 @@ from sglang.srt.mem_cache.allocation_sizing import get_alloc_reserve_per_decode
 from sglang.srt.mem_cache.allocator import BaseTokenToKVPoolAllocator
 from sglang.srt.mem_cache.base_prefix_cache import (
     BasePrefixCache,
+    EvictParams,
     MatchPrefixParams,
     zero_match_result,
 )
@@ -927,6 +928,10 @@ class Req(ReqDllmMixin):
         self.mamba_recovery_factor_span: Optional[Any] = None
         # Shared-checkpoint endpoint restored before its factor suffix is folded.
         self.mamba_recovery_bundle: Optional[Any] = None
+        # Request-local logical state backed by a shared checkpoint and factors.
+        self.mamba_logical_cursor: Optional[Any] = None
+        # Cursor staged for exact materialization into mamba_pool_idx.
+        self.mamba_logical_materialize_cursor: Optional[Any] = None
         # Exact materialized node from which a single-page sibling may share S_c.
         self.mamba_recovery_source_key: Optional[Any] = None
         self.mamba_recovery_source_prefix_len: Optional[int] = None
@@ -1681,6 +1686,8 @@ class Req(ReqDllmMixin):
         self.mamba_cow_src_index = None
         self.mamba_recovery_factor_span = None
         self.mamba_recovery_bundle = None
+        self.mamba_logical_cursor = None
+        self.mamba_logical_materialize_cursor = None
         self.mamba_recovery_source_key = None
         self.mamba_recovery_source_prefix_len = None
         self.mamba_needs_clear = False
@@ -2080,6 +2087,10 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
     mamba_recovery_factor_lengths: torch.Tensor = None
     mamba_recovery_factor_spans: Optional[List[Any]] = None
     mamba_recovery_bundles: Optional[List[Any]] = None
+    mamba_logical_cursors: Optional[List[Any]] = None
+    mamba_logical_factor_pages_cpu: Optional[List[int]] = None
+    mamba_logical_materialize_cursors: Optional[List[Any]] = None
+    mamba_logical_materialize_state_indices: Optional[torch.Tensor] = None
 
     # Encoder-decoder device tensors (host fields in the host metadata group)
     encoder_lens: Optional[torch.Tensor] = None
@@ -2353,6 +2364,7 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
         orig_seq_lens = [max(r.extend_range.end, len(r.origin_input_ids)) for r in reqs]
         prefix_lens = [len(r.prefix_indices) for r in reqs]
         extend_lens = [r.extend_range.length for r in reqs]
+        self._stage_replayssm_logical_states(reqs, extend_lens)
         extend_logprob_start_lens = [
             compute_extend_logprob_start_len(
                 logprob_start_len=r.logprob_start_len,
@@ -2591,7 +2603,12 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
             )
 
         # Collect mamba init info for deferred ops on forward stream
-        if any(req.mamba_pool_idx is not None for req in reqs):
+        if any(
+            req.mamba_pool_idx is not None
+            or req.mamba_logical_cursor is not None
+            or req.mamba_logical_materialize_cursor is not None
+            for req in reqs
+        ):
             self._collect_deferred_mamba_cow_and_clear(reqs)
 
         if self.model_config.is_encoder_decoder:
@@ -2699,6 +2716,10 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
         recovery_lengths = []
         recovery_spans = []
         recovery_bundles = []
+        logical_cursors = []
+        logical_factor_pages = []
+        materialize_cursors = []
+        materialize_state_tensors = []
         for req in reqs:
             if req.mamba_cow_src_index is not None:
                 cow_src_tensors.append(req.mamba_cow_src_index)
@@ -2725,6 +2746,17 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
                 recovery_spans.append(span)
                 recovery_bundles.append(None)
                 req.mamba_recovery_factor_span = None
+            if req.mamba_logical_cursor is not None:
+                logical_cursors.append(req.mamba_logical_cursor)
+                req_idx = int(req.req_pool_idx)
+                page = self.req_to_token_pool._replayssm_factor_page_by_req[req_idx]
+                assert page > 0
+                logical_factor_pages.append(page)
+            if req.mamba_logical_materialize_cursor is not None:
+                assert req.mamba_pool_idx is not None
+                materialize_cursors.append(req.mamba_logical_materialize_cursor)
+                materialize_state_tensors.append(req.mamba_pool_idx.unsqueeze(0))
+                req.mamba_logical_materialize_cursor = None
         self.mamba_cow_src_indices = (
             torch.cat(cow_src_tensors) if cow_src_tensors else None
         )
@@ -2747,6 +2779,59 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
         )
         self.mamba_recovery_factor_spans = recovery_spans or None
         self.mamba_recovery_bundles = recovery_bundles or None
+        if logical_cursors and len(logical_cursors) != len(reqs):
+            raise RuntimeError(
+                "ReplaySSM logical execution does not support mixed batches"
+            )
+        self.mamba_logical_cursors = logical_cursors or None
+        self.mamba_logical_factor_pages_cpu = logical_factor_pages or None
+        self.mamba_logical_materialize_cursors = materialize_cursors or None
+        self.mamba_logical_materialize_state_indices = (
+            torch.cat(materialize_state_tensors) if materialize_state_tensors else None
+        )
+
+    def _stage_replayssm_logical_states(self, reqs, incoming_tokens) -> None:
+        """Keep a supported all-logical batch lazy; stage every other row."""
+        logical_reqs = [req for req in reqs if req.mamba_logical_cursor is not None]
+        if not logical_reqs:
+            return
+        pool = self.req_to_token_pool
+        logical_pool = pool.replayssm_logical_state_pool
+        cache_len = pool.mamba_pool.linear_replayssm_cache_len
+        all_logical = len(logical_reqs) == len(reqs)
+        equal_short_extend = (
+            len(set(incoming_tokens)) == 1 and 1 <= incoming_tokens[0] <= 4
+        )
+        within_bound = all(
+            logical_pool.pending_len(req.mamba_logical_cursor) + tokens < cache_len
+            for req, tokens in zip(reqs, incoming_tokens)
+            if req.mamba_logical_cursor is not None
+        )
+        supported = (
+            all_logical
+            and equal_short_extend
+            and within_bound
+            and not pool.mamba_pool.replayssm_is_kda
+            and not get_server_args().enable_mamba_extra_buffer()
+        )
+        if supported:
+            return
+
+        for req in logical_reqs:
+            dst = pool.mamba_allocator.alloc(1)
+            if dst is None:
+                self.tree_cache.evict(EvictParams(num_tokens=0, mamba_num=1))
+                dst = pool.mamba_allocator.alloc(1)
+            if dst is None:
+                raise RuntimeError("Can not allocate state for logical materialization")
+            req.mamba_pool_idx = dst[0]
+            req.mamba_logical_materialize_cursor = req.mamba_logical_cursor
+            req.mamba_logical_cursor = None
+            req.mamba_needs_clear = False
+            if req.req_pool_idx is not None:
+                pool.req_index_to_mamba_index_mapping[req.req_pool_idx] = dst[0].to(
+                    dtype=torch.int32
+                )
 
     def prepare_for_split_prefill(self):
         self.prepare_for_extend()
@@ -3062,6 +3147,8 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
         if self.model_config.is_encoder_decoder:
             self.prepare_encoder_info_decode()
 
+        self._stage_replayssm_logical_states(self.reqs, [1] * len(self.reqs))
+
         # Allocate memory (DSV4-NPU c{4,128}_state alloc lens are computed inside
         # the allocator, triggered from mem_cache/common.py.)
         self.out_cache_loc = alloc_for_decode(self, token_per_req=1)
@@ -3078,6 +3165,18 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
         self.orig_seq_lens = self.orig_seq_lens + 1
         # Sum is recomputed lazily by ForwardBatch.init_new.
         self.seq_lens_sum = None
+
+        if any(
+            req.mamba_logical_cursor is not None
+            or req.mamba_logical_materialize_cursor is not None
+            for req in self.reqs
+        ) or (
+            self.mamba_logical_cursors is not None
+            or self.mamba_logical_materialize_cursors is not None
+        ):
+            # Run one empty collection after materialization so cursor metadata
+            # from the prior ForwardBatch cannot be replayed on physical decode.
+            self._collect_deferred_mamba_cow_and_clear(self.reqs)
 
         if self.hisparse_coordinator is not None:
             self.hisparse_coordinator.map_last_loc_to_buffer(
@@ -3175,6 +3274,10 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
         self.mamba_recovery_factor_lengths = None
         self.mamba_recovery_factor_spans = None
         self.mamba_recovery_bundles = None
+        self.mamba_logical_cursors = None
+        self.mamba_logical_factor_pages_cpu = None
+        self.mamba_logical_materialize_cursors = None
+        self.mamba_logical_materialize_state_indices = None
         self.return_logprob = any(req.return_logprob for req in self.reqs)
         if self.return_logprob:
             self.top_logprobs_nums = [self.top_logprobs_nums[i] for i in keep_indices]

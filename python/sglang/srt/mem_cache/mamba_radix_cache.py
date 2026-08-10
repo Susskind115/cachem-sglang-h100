@@ -555,6 +555,20 @@ class MambaRadixCache(KVCacheEventMixin, BasePrefixCache):
         self, req: Req, is_insert: bool = True, *, kv_len_to_handle: int
     ) -> None:
         """Cache request when it finishes."""
+        if req.mamba_logical_cursor is not None:
+            kv_indices = self.req_to_token_pool.req_to_token[
+                req.req_pool_idx, :kv_len_to_handle
+            ]
+            self.token_to_kv_pool_allocator.free_segment(
+                kv_indices[req.cache_protected_len :],
+                start_pos=req.cache_protected_len,
+            )
+            self.req_to_token_pool.release_replayssm_logical_cursor(
+                req.mamba_logical_cursor
+            )
+            req.mamba_logical_cursor = None
+            self.dec_lock_ref(req.last_node)
+            return
         if self.disable:
             kv_indices = self.req_to_token_pool.req_to_token[
                 req.req_pool_idx, :kv_len_to_handle
@@ -732,6 +746,10 @@ class MambaRadixCache(KVCacheEventMixin, BasePrefixCache):
             return
 
         token_ids = req.get_fill_ids()
+        if req.mamba_logical_cursor is not None:
+            # A logical request has no private temporal slot to donate. Retain
+            # the unmatched KV suffix on the request until materialization.
+            return _skip_cache_unfinished_req(req)
         cache_len = (
             req.mamba_last_track_seqlen
             if self.enable_mamba_extra_buffer
@@ -1248,9 +1266,27 @@ class MambaRadixCache(KVCacheEventMixin, BasePrefixCache):
         else:
             mamba_branching_seqlen = None
 
-        # Defer COW to forward stream: record source index, allocate destination
+        # Defer COW to forward stream: record source index, allocate destination.
+        # A logical bundle hit instead acquires only a request cursor; its private
+        # temporal state is allocated later at a materialization boundary.
         if cow_mamba and last_node.mamba_value is not None:
-            if req.mamba_pool_idx is None:
+            logical_hit = (
+                last_node.mamba_recovery_bundle is not None
+                and get_server_args().linear_replayssm_factor_prefix_hit_mode
+                == "logical"
+            )
+            if logical_hit:
+                assert req.mamba_logical_cursor is None
+                req.mamba_logical_cursor = (
+                    self.req_to_token_pool.acquire_replayssm_logical_cursor(
+                        last_node.mamba_recovery_bundle,
+                        logical_seq_len=sum(
+                            len(item) for item in value[:best_value_len]
+                        ),
+                    )
+                )
+                req.mamba_needs_clear = False
+            elif req.mamba_pool_idx is None:
                 dst_index = self.req_to_token_pool.mamba_allocator.alloc(1)
                 if dst_index is None:
                     self.inc_lock_ref(last_node)
@@ -1259,7 +1295,9 @@ class MambaRadixCache(KVCacheEventMixin, BasePrefixCache):
                     self.dec_lock_ref(last_node)
                     assert dst_index is not None, "Can not alloc mamba cache"
                 req.mamba_pool_idx = dst_index[0]
-            if last_node.mamba_recovery_bundle is not None:
+            if logical_hit:
+                pass
+            elif last_node.mamba_recovery_bundle is not None:
                 bundle = last_node.mamba_recovery_bundle
                 assert req.mamba_recovery_bundle is None
                 self.req_to_token_pool.acquire_replayssm_recovery_bundle(bundle)

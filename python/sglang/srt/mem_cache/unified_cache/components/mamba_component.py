@@ -197,7 +197,23 @@ class MambaComponent(TreeComponent):
             return result
         req = params.req
         assert req is not None
-        if req.mamba_pool_idx is None:
+        node = self.tree_core.node_by_id(result.best_match_node)
+        recovery_bundle = node.component_data[self.component_type].metadata.get(
+            _REPLAYSSM_RECOVERY_BUNDLE_KEY
+        )
+        logical_hit = (
+            recovery_bundle is not None
+            and get_server_args().linear_replayssm_factor_prefix_hit_mode == "logical"
+        )
+        if logical_hit:
+            assert req.mamba_logical_cursor is None
+            req.mamba_logical_cursor = (
+                self.cache.req_to_token_pool.acquire_replayssm_logical_cursor(
+                    recovery_bundle, logical_seq_len=len(result.device_indices)
+                )
+            )
+            req.mamba_needs_clear = False
+        elif req.mamba_pool_idx is None:
             dst_index = self.cache.req_to_token_pool.mamba_allocator.alloc(1)
             if dst_index is None:
                 # Pin the window via inc/dec_lock_ref so evict's SWA release
@@ -211,11 +227,9 @@ class MambaComponent(TreeComponent):
                 )
                 assert dst_index is not None, "Can not alloc mamba cache"
             req.mamba_pool_idx = dst_index[0]
-        node = self.tree_core.node_by_id(result.best_match_node)
-        recovery_bundle = node.component_data[self.component_type].metadata.get(
-            _REPLAYSSM_RECOVERY_BUNDLE_KEY
-        )
-        if recovery_bundle is not None:
+        if logical_hit:
+            pass
+        elif recovery_bundle is not None:
             assert req.mamba_recovery_bundle is None
             self.cache.req_to_token_pool.acquire_replayssm_recovery_bundle(
                 recovery_bundle
@@ -609,6 +623,11 @@ class MambaComponent(TreeComponent):
         token_ids_len: int,
         is_finished: bool,
     ) -> Optional[int]:
+        if not is_finished and req.mamba_logical_cursor is not None:
+            # The request has no private temporal slot to donate. Keep its new
+            # KV suffix request-local until the cursor materializes; the matched
+            # endpoint remains protected by the request's existing radix lock.
+            return 0
         if self.cache.enable_mamba_extra_buffer:
             cache_len = req.mamba_last_track_seqlen
         else:
@@ -719,6 +738,12 @@ class MambaComponent(TreeComponent):
         insert_params: Optional[InsertParams] = None,
     ) -> None:
         if is_finished:
+            if req.mamba_logical_cursor is not None:
+                self.cache.req_to_token_pool.release_replayssm_logical_cursor(
+                    req.mamba_logical_cursor
+                )
+                req.mamba_logical_cursor = None
+                return
             mamba_value_inserted = (
                 insert_result is not None and not insert_result.mamba_exist
             )

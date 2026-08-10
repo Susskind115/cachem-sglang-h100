@@ -143,6 +143,11 @@ def release_kv_cache(req: Req, tree_cache: BasePrefixCache, is_insert: bool = Tr
                 req.mamba_pool_idx.unsqueeze(-1)
             )
             req.mamba_pool_idx = None
+        if req.mamba_logical_cursor is not None:
+            tree_cache.req_to_token_pool.release_replayssm_logical_cursor(
+                req.mamba_logical_cursor
+            )
+            req.mamba_logical_cursor = None
         return
 
     effective_kv_committed_len = req.effective_kv_committed_len()

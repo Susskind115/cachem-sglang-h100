@@ -1551,17 +1551,55 @@ class ModelRunner:
         """Run deferred clear/COW on the forward stream, before the mamba layers
         read the pool, so the copies don't race the scheduler copy stream.
 
-        No-op unless this is an extend forward on a mamba model's target worker;
-        COW/clear only happen at prefix match on extend.
+        COW/clear only happen on extend. Logical cursor preparation also runs on
+        eager decode, because logical requests persist until materialization.
         """
         pool = self.req_to_token_pool
         if (
             not isinstance(pool, HybridReqToTokenPool)
             or self.is_draft_worker
-            or not forward_batch.forward_mode.is_extend()
             or forward_batch.forward_mode.is_target_verify()
             or forward_batch.forward_mode.is_draft_extend_v2()
         ):
+            return
+        if forward_batch.mamba_logical_materialize_cursors is not None:
+            physical_slots = pool.translate_mamba_indices(
+                forward_batch.mamba_logical_materialize_state_indices
+            ).to(torch.long)
+            pool.replayssm_logical_state_pool.materialize_many(
+                forward_batch.mamba_logical_materialize_cursors,
+                active_temporal=pool.mamba_pool.mamba_cache.temporal,
+                active_conv=pool.mamba_pool.mamba_cache.conv,
+                active_slots=physical_slots,
+                dot_dtype=self.dtype,
+            )
+            pool.mamba_pool.replayssm_write_pos[physical_slots] = 0
+            forward_batch.mamba_logical_materialize_cursors = None
+            forward_batch.mamba_logical_materialize_state_indices = None
+
+        if forward_batch.mamba_logical_cursors is not None:
+            logical_pool = pool.replayssm_logical_state_pool
+            logical_pool.prepare_many(
+                forward_batch.mamba_logical_cursors,
+                forward_batch.mamba_logical_factor_pages_cpu,
+            )
+            (
+                forward_batch.mamba_logical_conv_indices,
+                forward_batch.mamba_logical_checkpoint_indices,
+                forward_batch.mamba_logical_factor_pages,
+                forward_batch.mamba_logical_factor_lengths,
+            ) = logical_pool.describe_many(
+                forward_batch.mamba_logical_cursors, device=pool.device
+            )
+            if forward_batch.forward_mode.is_extend():
+                extend_lens = forward_batch.extend_seq_lens_cpu
+                if extend_lens is None or len(set(extend_lens)) != 1:
+                    raise RuntimeError(
+                        "logical ReplaySSM extend requires one equal token count"
+                    )
+                forward_batch.mamba_factor_continuation_tokens = extend_lens[0]
+
+        if not forward_batch.forward_mode.is_extend():
             return
         if (
             forward_batch.mamba_clear_indices is not None
@@ -1672,6 +1710,23 @@ class ModelRunner:
             forward_batch.mamba_recovery_bundles = None
 
     def _finalize_mamba_factor_continuation(self, forward_batch: ForwardBatch) -> None:
+        if forward_batch.mamba_logical_cursors is not None:
+            tokens = (
+                forward_batch.mamba_factor_continuation_tokens
+                if forward_batch.forward_mode.is_extend()
+                else 1
+            )
+            self.req_to_token_pool.replayssm_logical_state_pool.advance_many(
+                forward_batch.mamba_logical_cursors, tokens
+            )
+            forward_batch.mamba_logical_cursors = None
+            forward_batch.mamba_logical_factor_pages_cpu = None
+            forward_batch.mamba_logical_conv_indices = None
+            forward_batch.mamba_logical_checkpoint_indices = None
+            forward_batch.mamba_logical_factor_pages = None
+            forward_batch.mamba_logical_factor_lengths = None
+            forward_batch.mamba_factor_continuation_tokens = None
+            return
         tokens = forward_batch.mamba_factor_continuation_tokens
         if tokens is None:
             return
@@ -1715,6 +1770,8 @@ class ModelRunner:
             can_run_graph = bool(
                 mode_check()
                 and self.decode_cuda_graph_runner
+                and forward_batch.mamba_logical_cursors is None
+                and forward_batch.mamba_logical_materialize_cursors is None
                 and self.decode_cuda_graph_runner.can_run_graph(forward_batch)
             )
 

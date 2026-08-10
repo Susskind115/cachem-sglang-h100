@@ -875,14 +875,19 @@ def fused_recurrent_gdn_replayssm_short_extend(
     token_indices: torch.Tensor,
     write_pos: torch.Tensor,
     use_qk_l2norm_in_kernel: bool = True,
+    fuse_first_two: bool = True,
 ) -> torch.Tensor:
-    """Continue a short packed GDN extend from a full frozen factor page.
+    """Continue a short packed GDN extend from cached transition factors.
 
-    ``token_indices`` and ``write_pos`` have shape ``[T, B]``. Step zero reads
-    the immutable prefix page at ``write_pos == L - 1`` and therefore folds the
-    prefix plus the first new token into the private checkpoint. Later steps use
-    the request-owned mutable page and leave their updates buffered there. This
-    avoids an eager prefix materialization and the chunk-prefill state roundtrip.
+    ``token_indices`` and ``write_pos`` have shape ``[T, B]``. The eager
+    continuation path starts at ``write_pos == L - 1``, so step zero folds the
+    full prefix plus the first new token into a private checkpoint. The logical
+    path can start below the boundary and appends to a request-private clone of
+    a partial prefix page without materializing the shared checkpoint.
+
+    ``fuse_first_two`` is only valid when step zero flushes. A non-flush step
+    does not execute the fused next-token block, so partial logical prefixes
+    must leave it disabled.
     """
     if token_indices.ndim != 2 or write_pos.shape != token_indices.shape:
         raise ValueError("token_indices and write_pos must have the same [T, B] shape")
@@ -896,7 +901,7 @@ def fused_recurrent_gdn_replayssm_short_extend(
 
     _, hv, v_dim, _ = initial_state.shape
     out = mixed_qkv.new_empty(1, mixed_qkv.shape[0], hv, v_dim)
-    first_fuses_next = steps >= 2
+    first_fuses_next = fuse_first_two and steps >= 2
     _launch_fused_recurrent_linear_replayssm_decode(
         mixed_qkv=mixed_qkv,
         a=a,

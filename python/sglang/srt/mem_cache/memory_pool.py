@@ -1310,12 +1310,14 @@ class HybridReqToTokenPool(ReqToTokenPool):
             self._replayssm_factor_owner_by_req = [None] * req_pool_size
 
         self.replayssm_recovery_bundle_pool = None
+        self.replayssm_logical_state_pool = None
         if enable_linear_replayssm_shared_checkpoint_prefix_cache:
             if self.replayssm_factor_page_allocator is None:
                 raise ValueError(
                     "shared ReplaySSM checkpoints require dynamic factor pages"
                 )
             from sglang.srt.mem_cache.replayssm_recovery_bundle import (
+                ReplaySSMLogicalStatePool,
                 ReplaySSMRecoveryBundlePool,
             )
 
@@ -1325,6 +1327,15 @@ class HybridReqToTokenPool(ReqToTokenPool):
                 active_temporal=self.mamba_pool.mamba_cache.temporal,
                 active_conv=self.mamba_pool.mamba_cache.conv,
                 factor_allocator=self.replayssm_factor_page_allocator,
+            )
+            self.replayssm_logical_state_pool = ReplaySSMLogicalStatePool(
+                capacity=mamba_size,
+                cache_len=linear_replayssm_cache_len,
+                bundle_pool=self.replayssm_recovery_bundle_pool,
+                active_conv=self.mamba_pool.mamba_cache.conv,
+                factor_d=self.mamba_pool.mamba_cache.replayssm_d,
+                factor_k=self.mamba_pool.mamba_cache.replayssm_k,
+                factor_g=self.mamba_pool.mamba_cache.replayssm_g,
             )
 
         # Optional int8 checkpoint pool: the radix caches states here (int8) instead
@@ -1406,6 +1417,10 @@ class HybridReqToTokenPool(ReqToTokenPool):
         for req in reqs:
             if req.mamba_pool_idx is not None:  # for radix cache / continuing chunked
                 pass
+            elif req.mamba_logical_cursor is not None:
+                # Slot zero is a reserved dummy. Logical GDN dispatch replaces
+                # this mapping with independent conv/checkpoint indices.
+                req.mamba_needs_clear = False
             else:
                 mid = self.mamba_allocator.alloc(1)
                 assert mid is not None, (
@@ -1425,7 +1440,11 @@ class HybridReqToTokenPool(ReqToTokenPool):
                 if self.mamba_pool.replayssm_cache_base is not None:
                     self.mamba_pool.replayssm_cache_base[req.mamba_pool_idx] = 0
                     self.mamba_pool.replayssm_is_flush[req.mamba_pool_idx] = 0
-            mamba_indices.append(req.mamba_pool_idx)
+            mamba_indices.append(
+                req.mamba_pool_idx
+                if req.mamba_pool_idx is not None
+                else torch.zeros((), dtype=torch.int64, device=self.device)
+            )
             if self.enable_mamba_extra_buffer:
                 if req.mamba_ping_pong_track_buffer is None:
                     self._alloc_ping_pong_buffer(req)
@@ -1512,6 +1531,14 @@ class HybridReqToTokenPool(ReqToTokenPool):
 
     def acquire_replayssm_recovery_bundle(self, bundle) -> None:
         self.replayssm_recovery_bundle_pool.acquire(bundle)
+
+    def acquire_replayssm_logical_cursor(self, bundle, *, logical_seq_len: int):
+        return self.replayssm_logical_state_pool.acquire(
+            bundle, logical_seq_len=logical_seq_len
+        )
+
+    def release_replayssm_logical_cursor(self, cursor) -> None:
+        self.replayssm_logical_state_pool.release(cursor)
 
     def release_replayssm_recovery_bundle_reader(self, bundle) -> None:
         self.replayssm_recovery_bundle_pool.release_reader(bundle)
@@ -1759,6 +1786,7 @@ class HybridReqToTokenPool(ReqToTokenPool):
         self.req_index_to_mamba_index_mapping.zero_()
         if self.replayssm_factor_page_allocator is not None:
             if self.replayssm_recovery_bundle_pool is not None:
+                self.replayssm_logical_state_pool.clear()
                 self.replayssm_recovery_bundle_pool.clear()
             self.replayssm_factor_page_allocator.clear()
             self.req_index_to_replayssm_factor_page_mapping.zero_()

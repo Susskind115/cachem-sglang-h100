@@ -374,6 +374,20 @@ class GDNAttnBackend(MambaAttnBackendBase):
 
     def init_forward_metadata(self, forward_batch: ForwardBatch):
         super().init_forward_metadata(forward_batch)
+        logical = forward_batch.mamba_logical_cursors is not None
+        if logical:
+            self.forward_metadata.replayssm_logical_conv_indices = (
+                forward_batch.mamba_logical_conv_indices
+            )
+            self.forward_metadata.replayssm_logical_checkpoint_indices = (
+                forward_batch.mamba_logical_checkpoint_indices
+            )
+            self.forward_metadata.replayssm_factor_page_indices = (
+                forward_batch.mamba_logical_factor_pages
+            )
+            self.forward_metadata.replayssm_write_pos = (
+                forward_batch.mamba_logical_factor_lengths
+            )
         capture_tokens = forward_batch.mamba_factor_capture_tokens
         if (
             capture_tokens is not None
@@ -398,15 +412,23 @@ class GDNAttnBackend(MambaAttnBackendBase):
             self.forward_metadata.replayssm_continuation_token_indices = (
                 sequence_starts + token_offsets
             )
-            write_pos = (
-                torch.arange(
-                    continuation_tokens, device=self.device, dtype=torch.int32
-                )[:, None]
-                .expand(-1, batch_size)
-                .clone()
-                - 1
-            )
-            write_pos[0].copy_(forward_batch.mamba_recovery_factor_lengths)
+            if logical:
+                write_pos = (
+                    forward_batch.mamba_logical_factor_lengths[None, :]
+                    + torch.arange(
+                        continuation_tokens, device=self.device, dtype=torch.int32
+                    )[:, None]
+                )
+            else:
+                write_pos = (
+                    torch.arange(
+                        continuation_tokens, device=self.device, dtype=torch.int32
+                    )[:, None]
+                    .expand(-1, batch_size)
+                    .clone()
+                    - 1
+                )
+                write_pos[0].copy_(forward_batch.mamba_recovery_factor_lengths)
             self.forward_metadata.replayssm_continuation_write_pos = write_pos
         if self.forward_metadata.has_mamba_track_mask:
             self.forward_metadata.mamba_track_mask_indices = (
@@ -436,10 +458,27 @@ class GDNAttnBackend(MambaAttnBackendBase):
         **kwargs,
     ):
         layer_cache = self.req_to_token_pool.mamba2_layer_cache(layer.layer_id)
-        conv_states = layer_cache.conv[0]
-        ssm_states = layer_cache.temporal
+        logical = forward_batch.mamba_logical_cursors is not None
+        if logical:
+            layer_index = self.req_to_token_pool.mamba2_layer_index(layer.layer_id)
+            logical_pool = self.req_to_token_pool.replayssm_logical_state_pool
+            conv_states = logical_pool.conv[0][layer_index]
+            ssm_states = logical_pool.bundle_pool.temporal[layer_index]
+        else:
+            conv_states = layer_cache.conv[0]
+            ssm_states = layer_cache.temporal
         query_start_loc = self.forward_metadata.query_start_loc
         cache_indices = self.forward_metadata.mamba_cache_indices
+        conv_cache_indices = (
+            self.forward_metadata.replayssm_logical_conv_indices
+            if logical
+            else cache_indices
+        )
+        state_cache_indices = (
+            self.forward_metadata.replayssm_logical_checkpoint_indices
+            if logical
+            else cache_indices
+        )
         # GDN ReplaySSM (slice 1a): per-layer ring slices + the once-per-forward
         # per-row write cursor. All None unless --enable-linear-replayssm, so the
         # legacy dispatch below is byte-identical when the flag is off.
@@ -462,7 +501,7 @@ class GDNAttnBackend(MambaAttnBackendBase):
             layer.conv_weights,
             layer.bias,
             layer.activation,
-            conv_state_indices=cache_indices,
+            conv_state_indices=conv_cache_indices,
         )
 
         # Skip split + reshape + separate gating kernel by consuming
@@ -476,7 +515,7 @@ class GDNAttnBackend(MambaAttnBackendBase):
                 dt_bias=layer.dt_bias,
                 scale=layer.head_k_dim**-0.5,
                 ssm_states=ssm_states,
-                cache_indices=cache_indices,
+                cache_indices=state_cache_indices,
                 num_v_heads=layer.num_v_heads,
                 head_v_dim=layer.head_v_dim,
                 replayssm_d=replayssm_d,
@@ -486,9 +525,14 @@ class GDNAttnBackend(MambaAttnBackendBase):
                 replayssm_force_flush=replayssm_force_flush,
                 replayssm_factor_page_indices=replayssm_factor_page_indices,
             )
-            self._track_mamba_state_decode(
-                forward_batch, conv_states, ssm_states, cache_indices, layer.layer_id
-            )
+            if not logical:
+                self._track_mamba_state_decode(
+                    forward_batch,
+                    conv_states,
+                    ssm_states,
+                    cache_indices,
+                    layer.layer_id,
+                )
             return core_attn_out
 
         query, key, value = torch.split(
@@ -511,13 +555,14 @@ class GDNAttnBackend(MambaAttnBackendBase):
             A_log=layer.A_log,
             dt_bias=layer.dt_bias,
             ssm_states=ssm_states,
-            cache_indices=cache_indices,
+            cache_indices=state_cache_indices,
             query_start_loc=query_start_loc,
         )
 
-        self._track_mamba_state_decode(
-            forward_batch, conv_states, ssm_states, cache_indices, layer.layer_id
-        )
+        if not logical:
+            self._track_mamba_state_decode(
+                forward_batch, conv_states, ssm_states, cache_indices, layer.layer_id
+            )
 
         return core_attn_out
 
@@ -543,8 +588,19 @@ class GDNAttnBackend(MambaAttnBackendBase):
         retrieve_parent_token = forward_metadata.retrieve_parent_token
 
         mamba_cache_params = self.req_to_token_pool.mamba2_layer_cache(layer.layer_id)
-        conv_states = mamba_cache_params.conv[0]
-        ssm_states = mamba_cache_params.temporal
+        logical = forward_batch.mamba_logical_cursors is not None
+        if logical:
+            layer_index = self.req_to_token_pool.mamba2_layer_index(layer.layer_id)
+            logical_pool = self.req_to_token_pool.replayssm_logical_state_pool
+            conv_states = logical_pool.conv[0][layer_index]
+            ssm_states = logical_pool.bundle_pool.temporal[layer_index]
+            conv_cache_indices = forward_metadata.replayssm_logical_conv_indices
+            state_cache_indices = forward_metadata.replayssm_logical_checkpoint_indices
+        else:
+            conv_states = mamba_cache_params.conv[0]
+            ssm_states = mamba_cache_params.temporal
+            conv_cache_indices = cache_indices
+            state_cache_indices = cache_indices
         if is_target_verify:
             assert isinstance(mamba_cache_params, MambaPool.SpeculativeState)
             intermediate_state_cache = mamba_cache_params.intermediate_ssm
@@ -572,17 +628,19 @@ class GDNAttnBackend(MambaAttnBackendBase):
             and (not conv_states.is_contiguous() or not ssm_states.is_contiguous())
         )
         if needs_state_gather:
-            conv_states_contig = conv_states[cache_indices].contiguous()
-            ssm_states_contig = ssm_states[cache_indices].contiguous()
-            state_cache_indices = torch.arange(
+            conv_states_contig = conv_states[conv_cache_indices].contiguous()
+            ssm_states_contig = ssm_states[state_cache_indices].contiguous()
+            kernel_state_indices = torch.arange(
                 cache_indices.shape[0],
                 device=cache_indices.device,
                 dtype=cache_indices.dtype,
             )
+            kernel_conv_indices = kernel_state_indices
         else:
             conv_states_contig = conv_states
             ssm_states_contig = ssm_states
-            state_cache_indices = cache_indices
+            kernel_state_indices = state_cache_indices
+            kernel_conv_indices = conv_cache_indices
 
         if is_target_verify:
             batch_size = seq_len // forward_batch.spec_info.draft_token_num
@@ -621,7 +679,7 @@ class GDNAttnBackend(MambaAttnBackendBase):
                 activation=layer.activation,
                 conv_states=conv_states_contig,
                 has_initial_state=has_initial_states,
-                cache_indices=state_cache_indices,
+                cache_indices=kernel_conv_indices,
                 query_start_loc=query_start_loc,
                 seq_lens_cpu=forward_batch.extend_seq_lens_cpu,
             ).transpose(0, 1)[:seq_len]
@@ -638,20 +696,27 @@ class GDNAttnBackend(MambaAttnBackendBase):
                 dt_bias=layer.dt_bias,
                 scale=layer.head_k_dim**-0.5,
                 ssm_states=ssm_states_contig,
-                cache_indices=state_cache_indices,
+                cache_indices=kernel_state_indices,
                 replayssm_d=mamba_cache_params.replayssm_d,
                 replayssm_k=mamba_cache_params.replayssm_k,
                 replayssm_g=mamba_cache_params.replayssm_g,
-                frozen_factor_page_indices=(forward_batch.mamba_recovery_factor_pages),
+                frozen_factor_page_indices=(
+                    forward_batch.mamba_logical_factor_pages
+                    if logical
+                    else forward_batch.mamba_recovery_factor_pages
+                ),
                 private_factor_page_indices=(
                     forward_metadata.replayssm_factor_page_indices
                 ),
                 token_indices=(forward_metadata.replayssm_continuation_token_indices),
                 write_pos=forward_metadata.replayssm_continuation_write_pos,
+                # The two-token kernel fusion is valid only when step zero
+                # flushes a full page. Logical debt can end below that boundary.
+                fuse_first_two=not logical,
             )
             if needs_state_gather:
-                conv_states[cache_indices] = conv_states_contig
-                ssm_states[cache_indices] = ssm_states_contig
+                conv_states[conv_cache_indices] = conv_states_contig
+                ssm_states[state_cache_indices] = ssm_states_contig
             return core_attn_out
 
         actual_seq_len = mixed_qkv.shape[0]
@@ -692,7 +757,7 @@ class GDNAttnBackend(MambaAttnBackendBase):
                 A_log=layer.A_log,
                 dt_bias=layer.dt_bias,
                 ssm_states=ssm_states_contig,
-                cache_indices=state_cache_indices,
+                cache_indices=kernel_state_indices,
                 query_start_loc=query_start_loc,
                 factor_d=mamba_cache_params.replayssm_d,
                 factor_k=mamba_cache_params.replayssm_k,
@@ -700,7 +765,7 @@ class GDNAttnBackend(MambaAttnBackendBase):
                 factor_page_indices=(forward_metadata.replayssm_factor_page_indices),
             )
             if needs_state_gather:
-                conv_states[cache_indices] = conv_states_contig
+                conv_states[conv_cache_indices] = conv_states_contig
             return core_attn_out
 
         if is_target_verify:
@@ -781,7 +846,7 @@ class GDNAttnBackend(MambaAttnBackendBase):
                 g=g,
                 beta=beta,
                 ssm_states=ssm_states_contig,
-                cache_indices=state_cache_indices,
+                cache_indices=kernel_state_indices,
                 query_start_loc=query_start_loc,
                 state_checkpoint_cu_starts=(
                     forward_metadata.state_checkpoint_cu_starts

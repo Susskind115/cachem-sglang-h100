@@ -276,7 +276,8 @@ def alloc_req_slots(
             )
         else:
             factor = MAMBA_STATE_PER_REQ_NO_CACHE
-        mamba_state_needed = num_reqs * factor
+        physical_reqs = sum(req.mamba_logical_cursor is None for req in reqs)
+        mamba_state_needed = physical_reqs * factor
         if mamba_available_size < mamba_state_needed:
             if tree_cache is not None and tree_cache.supports_mamba():
                 mamba_num = max(0, mamba_state_needed - mamba_available_size)

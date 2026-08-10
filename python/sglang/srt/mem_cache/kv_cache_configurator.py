@@ -1675,6 +1675,12 @@ class KVCacheConfigurator:
         if get_memory().disable_radix_cache:
             return 1
 
+        if self.server_args.linear_replayssm_factor_prefix_hit_mode == "logical":
+            # Logical exact hits consume no active temporal slot. Keep one slot
+            # per request for miss/fallback admission; runtime eviction still
+            # handles cached physical checkpoints under pressure.
+            return 1
+
         skip_decode_lock = envs.SGLANG_OPT_MAMBA_SKIP_DECODE_LOCK.get()
         base = MAMBA_CACHE_SIZE_MAX_RUNNING_REQUESTS_RATIO - (
             MAMBA_CACHE_BASE_RATIO_DROP_ON_SKIP if skip_decode_lock else 0

@@ -435,6 +435,106 @@ class TestLinearReplaySSMDecode(CustomTestCase):
                 write_pos + 1,
             )
 
+    def test_logical_siblings_share_checkpoint_with_private_factor_debt(self):
+        """Logical siblings must not mutate their shared temporal checkpoint."""
+        from sglang.kernels.ops.attention.fla.fused_recurrent import (
+            fused_recurrent_gated_delta_rule_packed_decode,
+        )
+        from sglang.kernels.ops.attention.fla.fused_recurrent_linear_replayssm import (
+            fused_recurrent_linear_replayssm_decode,
+        )
+        from sglang.kernels.ops.attention.fla.replayssm_factor_recovery import (
+            recover_replayssm_factor_suffix_all_layers,
+        )
+
+        B, H, HV, K, V, L = 2, 2, 4, 32, 32, 16
+        device, dtype = "cuda", torch.float32
+        reference_indices = torch.arange(B, device=device, dtype=torch.int32)
+        shared_indices = torch.ones(B, device=device, dtype=torch.int32)
+        private_pages = torch.tensor([1, 2], device=device, dtype=torch.int32)
+        generator = torch.Generator(device=device).manual_seed(1201)
+        checkpoint = torch.randn(
+            HV, V, K, generator=generator, device=device, dtype=dtype
+        )
+        reference_state = checkpoint.unsqueeze(0).repeat(B, 1, 1, 1)
+        shared_state = torch.zeros(2, HV, V, K, device=device, dtype=dtype)
+        shared_state[1].copy_(checkpoint)
+        d_cache = torch.zeros(3, HV, L, V, device=device, dtype=dtype)
+        k_cache = torch.zeros(3, H, L, K, device=device, dtype=dtype)
+        g_cache = torch.zeros(3, HV, L, device=device, dtype=torch.float32)
+        A_log = (torch.randn(HV, generator=generator, device=device) * 0.2).contiguous()
+        dt_bias = (
+            torch.randn(HV, generator=generator, device=device) * 0.1
+        ).contiguous()
+
+        for pending_len in (4, 8):
+            reference_state.copy_(checkpoint.unsqueeze(0).expand_as(reference_state))
+            shared_state[1].copy_(checkpoint)
+            d_cache.zero_()
+            k_cache.zero_()
+            g_cache.zero_()
+
+            for step in range(pending_len + 1):
+                mixed, a, b = _build_inputs(
+                    B, H, HV, K, V, dtype, device, seed=1210 + pending_len * 10 + step
+                )
+                reference_out = mixed.new_empty(B, 1, HV, V)
+                fused_recurrent_gated_delta_rule_packed_decode(
+                    mixed_qkv=mixed,
+                    a=a,
+                    b=b,
+                    A_log=A_log,
+                    dt_bias=dt_bias,
+                    scale=K**-0.5,
+                    initial_state=reference_state,
+                    out=reference_out,
+                    ssm_state_indices=reference_indices,
+                    use_qk_l2norm_in_kernel=True,
+                )
+                logical_out = mixed.new_empty(B, 1, HV, V)
+                fused_recurrent_linear_replayssm_decode(
+                    mixed_qkv=mixed,
+                    a=a,
+                    b=b,
+                    A_log=A_log,
+                    dt_bias=dt_bias,
+                    scale=K**-0.5,
+                    initial_state=shared_state,
+                    d_cache=d_cache,
+                    k_cache=k_cache,
+                    g_cache=g_cache,
+                    out=logical_out,
+                    ssm_state_indices=shared_indices,
+                    write_pos=torch.full((B,), step, device=device, dtype=torch.int32),
+                    factor_page_indices=private_pages,
+                    use_qk_l2norm_in_kernel=True,
+                )
+                torch.testing.assert_close(
+                    logical_out,
+                    reference_out,
+                    atol=2e-3,
+                    rtol=2e-3,
+                    msg=f"pending_len={pending_len} step={step}",
+                )
+                self.assertTrue(torch.equal(shared_state[1], checkpoint))
+
+            materialized = torch.zeros(1, B + 1, HV, V, K, device=device, dtype=dtype)
+            materialized[:, 1:].copy_(checkpoint)
+            recover_replayssm_factor_suffix_all_layers(
+                checkpoint_state=materialized,
+                d_cache=d_cache.unsqueeze(0),
+                k_cache=k_cache.unsqueeze(0),
+                g_cache=g_cache.unsqueeze(0),
+                state_indices=torch.tensor([1, 2], device=device, dtype=torch.int32),
+                factor_page_indices=private_pages,
+                factor_lengths=torch.full(
+                    (B,), pending_len + 1, device=device, dtype=torch.int32
+                ),
+            )
+            torch.testing.assert_close(
+                materialized[0, 1:], reference_state, atol=3e-3, rtol=3e-3
+            )
+
     def test_factor_short_extend_reads_frozen_page_and_writes_private_tail(self):
         for state_dtype in (torch.float32, torch.bfloat16):
             for suffix_len in (1, 2, 3, 4):

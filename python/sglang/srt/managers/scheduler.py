@@ -3303,6 +3303,11 @@ class Scheduler(
                             req.mamba_recovery_factor_span
                         )
                         req.mamba_recovery_factor_span = None
+                    if req.mamba_logical_cursor is not None:
+                        self.req_to_token_pool.release_replayssm_logical_cursor(
+                            req.mamba_logical_cursor
+                        )
+                        req.mamba_logical_cursor = None
                     if req.mamba_pool_idx is not None and not getattr(
                         req, "session", None
                     ):
@@ -4420,7 +4425,10 @@ class Scheduler(
 
             # For mamba radix cache
             if (
-                req.mamba_pool_idx is not None
+                (
+                    req.mamba_pool_idx is not None
+                    or req.mamba_logical_cursor is not None
+                )
                 and self.disaggregation_mode != DisaggregationMode.DECODE
             ):
                 release_kv_cache(req, self.tree_cache, is_insert=False)
@@ -4438,6 +4446,7 @@ class Scheduler(
                 if (
                     req.req_pool_idx is not None
                     or getattr(req, "mamba_pool_idx", None) is not None
+                    or getattr(req, "mamba_logical_cursor", None) is not None
                 ):
                     release_kv_cache(req, self.tree_cache, is_insert=False)
                 logger.debug(f"Abort dLLM queued request. {req.rid=}")
