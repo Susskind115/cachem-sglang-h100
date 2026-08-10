@@ -200,6 +200,8 @@ def test_logical_cursor_prepares_private_state_and_survives_cache_eviction():
         factor_g=factor_g,
     )
     cursor = logical_pool.acquire(bundle, logical_seq_len=200)
+    logical_handle = logical_pool.logical_handle(cursor)
+    assert logical_pool.virtual_state_table.is_live(logical_handle)
     private_page = factor_allocator.alloc(1, owner="request")[0]
     logical_pool.prepare_many(
         cursors=[cursor], private_factor_pages=torch.tensor([private_page])
@@ -219,6 +221,7 @@ def test_logical_cursor_prepares_private_state_and_survives_cache_eviction():
     assert logical_pool.pending_len(cursor) == 12
     logical_pool.release(cursor)
     assert not logical_pool.is_live(cursor)
+    assert not logical_pool.virtual_state_table.is_live(logical_handle)
     assert bundle_pool.available_endpoint_size() == 1
     factor_allocator.free([private_page])
 
