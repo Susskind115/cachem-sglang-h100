@@ -2593,6 +2593,44 @@ class ServerArgs:
         ),
         NS("exec.mamba"),
     ] = "fixed"
+    linear_replayssm_factor_pool_size: A[
+        Optional[int],
+        "Number of independently addressed ReplaySSM factor pages in dynamic "
+        "mode. Defaults to the mamba state-slot count.",
+        NS("exec.mamba"),
+    ] = None
+    enable_linear_replayssm_factor_prefix_cache: A[
+        bool,
+        "Enable the exact-endpoint factor-backed prefix-cache prototype for "
+        "ReplaySSM dynamic factor pages. Prefix-hit behavior is selected by "
+        "--linear-replayssm-factor-prefix-hit-mode.",
+        NS("exec.mamba"),
+    ] = False
+    enable_linear_replayssm_shared_checkpoint_prefix_cache: A[
+        bool,
+        "Share one materialized ReplaySSM temporal checkpoint across exact "
+        "single-page sibling endpoints while retaining private conv snapshots "
+        "and factor pages.",
+        NS("exec.mamba"),
+    ] = False
+    linear_replayssm_shared_checkpoint_pool_size: A[
+        int,
+        "Maximum number of temporal checkpoints in the ReplaySSM recovery-bundle pool.",
+        NS("exec.mamba"),
+    ] = 2
+    linear_replayssm_recovery_endpoint_pool_size: A[
+        int,
+        "Maximum number of endpoint conv snapshots in the ReplaySSM recovery-bundle pool.",
+        NS("exec.mamba"),
+    ] = 64
+    linear_replayssm_factor_prefix_hit_mode: A[
+        str,
+        Arg(
+            help="Factor-backed prefix-hit data path: eager materializes the frozen suffix before prefill; continuation consumes a full frozen page directly in an equal-length short extend.",
+            choices=["eager", "continuation"],
+        ),
+        NS("exec.mamba"),
+    ] = "eager"
     linear_replayssm_metadata_mode: A[
         str,
         Arg(
@@ -6204,6 +6242,55 @@ class ServerArgs:
                 raise ValueError(
                     "--linear-replayssm-factor-pool-mode=static/dynamic is an AR "
                     "decode prototype and does not support speculative decoding."
+                )
+            if (
+                self.linear_replayssm_factor_pool_size is not None
+                and self.linear_replayssm_factor_pool_size < 1
+            ):
+                raise ValueError(
+                    "--linear-replayssm-factor-pool-size must be >= 1."
+                )
+        elif self.linear_replayssm_factor_pool_size is not None:
+            raise ValueError(
+                "--linear-replayssm-factor-pool-size requires "
+                "--linear-replayssm-factor-pool-mode=dynamic."
+            )
+
+        if self.enable_linear_replayssm_factor_prefix_cache:
+            if self.linear_replayssm_factor_pool_mode != "dynamic":
+                raise ValueError(
+                    "--enable-linear-replayssm-factor-prefix-cache requires "
+                    "--linear-replayssm-factor-pool-mode=dynamic."
+                )
+            if self.disable_radix_cache:
+                raise ValueError(
+                    "--enable-linear-replayssm-factor-prefix-cache requires the "
+                    "radix cache to be enabled."
+                )
+            if self.enable_hierarchical_cache:
+                raise ValueError(
+                    "--enable-linear-replayssm-factor-prefix-cache does not yet "
+                    "support HiCache because frozen factor spans are device-only."
+                )
+        elif self.linear_replayssm_factor_prefix_hit_mode != "eager":
+            raise ValueError(
+                "--linear-replayssm-factor-prefix-hit-mode=continuation requires "
+                "--enable-linear-replayssm-factor-prefix-cache."
+            )
+
+        if self.enable_linear_replayssm_shared_checkpoint_prefix_cache:
+            if not self.enable_linear_replayssm_factor_prefix_cache:
+                raise ValueError(
+                    "--enable-linear-replayssm-shared-checkpoint-prefix-cache "
+                    "requires --enable-linear-replayssm-factor-prefix-cache."
+                )
+            if self.linear_replayssm_shared_checkpoint_pool_size < 1:
+                raise ValueError(
+                    "--linear-replayssm-shared-checkpoint-pool-size must be >= 1."
+                )
+            if self.linear_replayssm_recovery_endpoint_pool_size < 1:
+                raise ValueError(
+                    "--linear-replayssm-recovery-endpoint-pool-size must be >= 1."
                 )
 
         if self.linear_replayssm_metadata_mode in (

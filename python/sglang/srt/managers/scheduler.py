@@ -3298,6 +3298,11 @@ class Scheduler(
                     # metadata before add_one_req() rejects the request.
                     req.mamba_cow_src_index = None
                     req.mamba_needs_clear = False
+                    if req.mamba_recovery_factor_span is not None:
+                        self.req_to_token_pool.release_replayssm_factor_reader(
+                            req.mamba_recovery_factor_span
+                        )
+                        req.mamba_recovery_factor_span = None
                     if req.mamba_pool_idx is not None and not getattr(
                         req, "session", None
                     ):

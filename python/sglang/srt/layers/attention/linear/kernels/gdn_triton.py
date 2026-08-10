@@ -12,6 +12,7 @@ if not is_cpu():
     )
     from sglang.kernels.ops.attention.fla.fused_recurrent_linear_replayssm import (
         fused_recurrent_gdn_replayssm_decode,
+        fused_recurrent_gdn_replayssm_short_extend,
     )
     from sglang.kernels.ops.attention.fla.fused_sigmoid_gating_recurrent import (
         fused_sigmoid_gating_delta_rule_update,
@@ -42,6 +43,85 @@ class TritonGDNKernel(LinearAttnKernelBase):
     """Triton-based kernel for GDN (Gated Delta Network) linear attention."""
 
     supports_packed_decode: bool = not is_cpu() and not is_npu()
+
+    def factor_capture_extend(
+        self,
+        q: torch.Tensor,
+        k: torch.Tensor,
+        v: torch.Tensor,
+        a: torch.Tensor,
+        b: torch.Tensor,
+        *,
+        A_log: torch.Tensor,
+        dt_bias: torch.Tensor,
+        ssm_states: torch.Tensor,
+        cache_indices: torch.Tensor,
+        query_start_loc: torch.Tensor,
+        factor_d: torch.Tensor,
+        factor_k: torch.Tensor,
+        factor_g: torch.Tensor,
+        factor_page_indices: torch.Tensor,
+    ) -> torch.Tensor:
+        return fused_sigmoid_gating_delta_rule_update(
+            A_log=A_log,
+            dt_bias=dt_bias,
+            q=q,
+            k=k,
+            v=v,
+            a=a,
+            b=b,
+            initial_state_source=ssm_states,
+            initial_state_indices=cache_indices,
+            cu_seqlens=query_start_loc,
+            use_qk_l2norm_in_kernel=True,
+            softplus_beta=1.0,
+            softplus_threshold=20.0,
+            is_kda=False,
+            disable_state_update=True,
+            cache_factor=True,
+            factor_d=factor_d,
+            factor_k=factor_k,
+            factor_g=factor_g,
+            factor_page_indices=factor_page_indices,
+        )
+
+    def factor_short_extend(
+        self,
+        mixed_qkv: torch.Tensor,
+        a: torch.Tensor,
+        b: torch.Tensor,
+        *,
+        A_log: torch.Tensor,
+        dt_bias: torch.Tensor,
+        scale: float,
+        ssm_states: torch.Tensor,
+        cache_indices: torch.Tensor,
+        replayssm_d: torch.Tensor,
+        replayssm_k: torch.Tensor,
+        replayssm_g: torch.Tensor,
+        frozen_factor_page_indices: torch.Tensor,
+        private_factor_page_indices: torch.Tensor,
+        token_indices: torch.Tensor,
+        write_pos: torch.Tensor,
+    ) -> torch.Tensor:
+        return fused_recurrent_gdn_replayssm_short_extend(
+            mixed_qkv=mixed_qkv,
+            a=a,
+            b=b,
+            A_log=A_log,
+            dt_bias=dt_bias,
+            scale=scale,
+            initial_state=ssm_states,
+            d_cache=replayssm_d,
+            k_cache=replayssm_k,
+            g_cache=replayssm_g,
+            ssm_state_indices=cache_indices,
+            frozen_factor_page_indices=frozen_factor_page_indices,
+            private_factor_page_indices=private_factor_page_indices,
+            token_indices=token_indices,
+            write_pos=write_pos,
+            use_qk_l2norm_in_kernel=True,
+        )
 
     def packed_decode(
         self,
@@ -93,9 +173,7 @@ class TritonGDNKernel(LinearAttnKernelBase):
         # boundary). None when radix tracking is off / flag off; the kernel
         # treats None as "no forced flush" (byte-identical to slice 1a/1b).
         replayssm_force_flush = kwargs.get("replayssm_force_flush")
-        replayssm_factor_page_indices = kwargs.get(
-            "replayssm_factor_page_indices"
-        )
+        replayssm_factor_page_indices = kwargs.get("replayssm_factor_page_indices")
         if (
             replayssm_d is not None
             and replayssm_k is not None

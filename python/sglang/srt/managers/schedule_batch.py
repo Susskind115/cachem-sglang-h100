@@ -923,6 +923,13 @@ class Req(ReqDllmMixin):
         self.mamba_branching_seqlen: Optional[int] = None
         # Deferred COW: source mamba pool index from radix cache node (copy on forward stream)
         self.mamba_cow_src_index: Optional[torch.Tensor] = None
+        # Frozen factor suffix to fold after the deferred COW on a prefix hit.
+        self.mamba_recovery_factor_span: Optional[Any] = None
+        # Shared-checkpoint endpoint restored before its factor suffix is folded.
+        self.mamba_recovery_bundle: Optional[Any] = None
+        # Exact materialized node from which a single-page sibling may share S_c.
+        self.mamba_recovery_source_key: Optional[Any] = None
+        self.mamba_recovery_source_prefix_len: Optional[int] = None
         # Deferred clear: newly allocated mamba slot needs zeroing on forward stream
         self.mamba_needs_clear: bool = False
         # Lazy extra buffer: skip radix cache insert when prealloc failed at
@@ -1672,6 +1679,10 @@ class Req(ReqDllmMixin):
         self.mamba_last_track_seqlen = None
         self.mamba_branching_seqlen = None
         self.mamba_cow_src_index = None
+        self.mamba_recovery_factor_span = None
+        self.mamba_recovery_bundle = None
+        self.mamba_recovery_source_key = None
+        self.mamba_recovery_source_prefix_len = None
         self.mamba_needs_clear = False
         self.already_computed = 0
         assert self.kv is None, "expect it is already released"
@@ -2064,6 +2075,11 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
     mamba_cow_src_indices: torch.Tensor = None
     mamba_cow_dst_indices: torch.Tensor = None
     mamba_clear_indices: torch.Tensor = None
+    mamba_recovery_state_indices: torch.Tensor = None
+    mamba_recovery_factor_pages: torch.Tensor = None
+    mamba_recovery_factor_lengths: torch.Tensor = None
+    mamba_recovery_factor_spans: Optional[List[Any]] = None
+    mamba_recovery_bundles: Optional[List[Any]] = None
 
     # Encoder-decoder device tensors (host fields in the host metadata group)
     encoder_lens: Optional[torch.Tensor] = None
@@ -2678,6 +2694,11 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
         cow_src_tensors = []
         cow_dst_tensors = []
         clear_tensors = []
+        recovery_state_tensors = []
+        recovery_pages = []
+        recovery_lengths = []
+        recovery_spans = []
+        recovery_bundles = []
         for req in reqs:
             if req.mamba_cow_src_index is not None:
                 cow_src_tensors.append(req.mamba_cow_src_index)
@@ -2687,6 +2708,23 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
             elif req.mamba_needs_clear:
                 clear_tensors.append(req.mamba_pool_idx.unsqueeze(0))
                 req.mamba_needs_clear = False
+            if req.mamba_recovery_bundle is not None:
+                bundle = req.mamba_recovery_bundle
+                span = bundle.factor_span
+                recovery_state_tensors.append(req.mamba_pool_idx.unsqueeze(0))
+                recovery_pages.append(span.page_id)
+                recovery_lengths.append(span.length)
+                recovery_spans.append(span)
+                recovery_bundles.append(bundle)
+                req.mamba_recovery_bundle = None
+            elif req.mamba_recovery_factor_span is not None:
+                span = req.mamba_recovery_factor_span
+                recovery_state_tensors.append(req.mamba_pool_idx.unsqueeze(0))
+                recovery_pages.append(span.page_id)
+                recovery_lengths.append(span.length)
+                recovery_spans.append(span)
+                recovery_bundles.append(None)
+                req.mamba_recovery_factor_span = None
         self.mamba_cow_src_indices = (
             torch.cat(cow_src_tensors) if cow_src_tensors else None
         )
@@ -2694,6 +2732,21 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
             torch.cat(cow_dst_tensors) if cow_dst_tensors else None
         )
         self.mamba_clear_indices = torch.cat(clear_tensors) if clear_tensors else None
+        self.mamba_recovery_state_indices = (
+            torch.cat(recovery_state_tensors) if recovery_state_tensors else None
+        )
+        self.mamba_recovery_factor_pages = (
+            torch.tensor(recovery_pages, dtype=torch.int32, device=self.device)
+            if recovery_pages
+            else None
+        )
+        self.mamba_recovery_factor_lengths = (
+            torch.tensor(recovery_lengths, dtype=torch.int32, device=self.device)
+            if recovery_lengths
+            else None
+        )
+        self.mamba_recovery_factor_spans = recovery_spans or None
+        self.mamba_recovery_bundles = recovery_bundles or None
 
     def prepare_for_split_prefill(self):
         self.prepare_for_extend()
@@ -3117,6 +3170,11 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
         self.mamba_cow_src_indices = None
         self.mamba_cow_dst_indices = None
         self.mamba_clear_indices = None
+        self.mamba_recovery_state_indices = None
+        self.mamba_recovery_factor_pages = None
+        self.mamba_recovery_factor_lengths = None
+        self.mamba_recovery_factor_spans = None
+        self.mamba_recovery_bundles = None
         self.return_logprob = any(req.return_logprob for req in self.reqs)
         if self.return_logprob:
             self.top_logprobs_nums = [self.top_logprobs_nums[i] for i in keep_indices]

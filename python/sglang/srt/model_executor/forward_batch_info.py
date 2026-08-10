@@ -448,6 +448,16 @@ class ForwardBatch(ForwardBatchDeepSeekMHAMixin):
     mamba_cow_src_indices: Optional[torch.Tensor] = None
     mamba_cow_dst_indices: Optional[torch.Tensor] = None
     mamba_clear_indices: Optional[torch.Tensor] = None
+    mamba_recovery_state_indices: Optional[torch.Tensor] = None
+    mamba_recovery_factor_pages: Optional[torch.Tensor] = None
+    mamba_recovery_factor_lengths: Optional[torch.Tensor] = None
+    mamba_recovery_factor_spans: Optional[List[Any]] = None
+    mamba_recovery_bundles: Optional[List[Any]] = None
+    # Non-None selects the factor-aware equal-length short-extend data path.
+    mamba_factor_continuation_tokens: Optional[int] = None
+    # Non-None keeps an exact matched checkpoint immutable while the equal-length
+    # short extend publishes an endpoint-private factor page.
+    mamba_factor_capture_tokens: Optional[int] = None
 
     # For input embeddings
     input_embeds: Optional[torch.Tensor] = None
@@ -785,6 +795,30 @@ class ForwardBatch(ForwardBatchDeepSeekMHAMixin):
         # block there). Use it directly.
         seq_lens_cpu = batch.seq_lens_cpu
 
+        mamba_factor_capture_tokens = None
+        server_args = model_runner.server_args
+        if (
+            server_args.enable_linear_replayssm_shared_checkpoint_prefix_cache
+            and server_args.linear_replayssm_factor_pool_mode == "dynamic"
+            and batch.forward_mode.is_extend()
+            and not batch.forward_mode.is_target_verify()
+            and not batch.forward_mode.is_draft_extend_v2()
+            and batch.mamba_recovery_factor_pages is None
+            and batch.reqs
+        ):
+            capture_lens = [req.extend_range.length for req in batch.reqs]
+            capture_len = capture_lens[0]
+            if (
+                len(set(capture_lens)) == 1
+                and 0 < capture_len < server_args.linear_replayssm_cache_len
+                and all(
+                    req.mamba_recovery_source_key is not None
+                    and req.mamba_recovery_source_prefix_len == len(req.prefix_indices)
+                    for req in batch.reqs
+                )
+            ):
+                mamba_factor_capture_tokens = capture_len
+
         # TODO(seq-lens-removal): the whole ScheduleBatch seq_lens family
         # (incl. seq_lens_sum) is slated for removal in favor of kv-committed
         # lengths, so this init_new-time backfill onto the ScheduleBatch is
@@ -811,6 +845,12 @@ class ForwardBatch(ForwardBatchDeepSeekMHAMixin):
             mamba_cow_src_indices=batch.mamba_cow_src_indices,
             mamba_cow_dst_indices=batch.mamba_cow_dst_indices,
             mamba_clear_indices=batch.mamba_clear_indices,
+            mamba_recovery_state_indices=batch.mamba_recovery_state_indices,
+            mamba_recovery_factor_pages=batch.mamba_recovery_factor_pages,
+            mamba_recovery_factor_lengths=batch.mamba_recovery_factor_lengths,
+            mamba_recovery_factor_spans=batch.mamba_recovery_factor_spans,
+            mamba_recovery_bundles=batch.mamba_recovery_bundles,
+            mamba_factor_capture_tokens=mamba_factor_capture_tokens,
             encoder_lens=batch.encoder_lens,
             encoder_out_cache_loc=batch.encoder_out_cache_loc,
             input_embeds=batch.input_embeds,
@@ -1373,9 +1413,9 @@ class ForwardBatch(ForwardBatchDeepSeekMHAMixin):
                 # branch handles decode rows padded to a 1-token extend.
                 if hybrid_ssm or self.seq_lens.shape[0] == 0:
                     dev = self.seq_lens.device
-                    assert (
-                        self.seq_lens.shape[0] == 0
-                    ), "extend-idle conversion expects an empty rank"
+                    assert self.seq_lens.shape[0] == 0, (
+                        "extend-idle conversion expects an empty rank"
+                    )
                     self.extend_num_tokens = num_tokens
                     self.extend_seq_lens = torch.tensor(
                         [num_tokens], dtype=torch.int32, device=dev

@@ -800,6 +800,18 @@ class KVCacheConfigurator:
             linear_replayssm_factor_pool_mode=(
                 get_exec().mamba.linear_replayssm_factor_pool_mode
             ),
+            linear_replayssm_factor_pool_size=(
+                get_exec().mamba.linear_replayssm_factor_pool_size
+            ),
+            enable_linear_replayssm_shared_checkpoint_prefix_cache=(
+                get_exec().mamba.enable_linear_replayssm_shared_checkpoint_prefix_cache
+            ),
+            linear_replayssm_shared_checkpoint_pool_size=(
+                get_exec().mamba.linear_replayssm_shared_checkpoint_pool_size
+            ),
+            linear_replayssm_recovery_endpoint_pool_size=(
+                get_exec().mamba.linear_replayssm_recovery_endpoint_pool_size
+            ),
             mamba_envelope_layout=get_memory().enable_page_major_kv_layout,
             # ReplaySSM spec-verify is for linear-attn models (GDN fold or KDA
             # fold); activate the pool machinery only for those, so any other

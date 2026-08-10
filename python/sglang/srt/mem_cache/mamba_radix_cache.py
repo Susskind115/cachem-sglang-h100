@@ -70,7 +70,6 @@ _MAMBA_DEBUG_ASSERTS = os.environ.get("SGLANG_MAMBA_DEBUG_ASSERTS", "0") == "1"
 
 
 class TreeNode:
-
     counter = 0
     last_access_time_counter_float = float64(1.0)
 
@@ -80,6 +79,8 @@ class TreeNode:
         self.key: RadixKey = None
         self.value: Optional[torch.Tensor] = None
         self.mamba_value: Optional[torch.Tensor] = None
+        self.mamba_factor_span = None
+        self.mamba_recovery_bundle = None
         self.mamba_host_value: Optional[torch.Tensor] = None
         # invariant: for any node, if mamba_lock_ref is locked, full_lock_ref must be locked;
         # if full_lock_ref is locked, mamba_lock_ref doesn't need to be locked. So,
@@ -235,9 +236,9 @@ class LRUList:
         Move a (existing) node to most recently used position
         """
         assert node.id in self.cache, f"Resetting node {node.id=} not in lru list"
-        assert (
-            not self.mamba or node.mamba_value is not None
-        ), f"Resetting mamba tombstone node in mamba lru list: {node.id=}"
+        assert not self.mamba or node.mamba_value is not None, (
+            f"Resetting mamba tombstone node in mamba lru list: {node.id=}"
+        )
         if self.mamba:
             node.mamba_last_access_time = get_last_access_time()
         self._remove_node(node)
@@ -251,9 +252,9 @@ class LRUList:
         prev_node = self.head
         while node != root_node:
             if not self.mamba or node.mamba_value is not None:
-                assert (
-                    node.id in self.cache
-                ), f"Resetting node {node.id=} not in lru list when resetting node and parents mru"
+                assert node.id in self.cache, (
+                    f"Resetting node {node.id=} not in lru list when resetting node and parents mru"
+                )
                 self._remove_node(node)
                 self._add_node_after(prev_node, node)
                 prev_node = node
@@ -263,12 +264,12 @@ class LRUList:
         """
         Insert a (new) node as most recently used
         """
-        assert (
-            not self.mamba or node.mamba_value is not None
-        ), f"Inserting mamba tombstone node in mamba lru list: {node.id=}"
-        assert (
-            node.id not in self.cache
-        ), f"Inserting node {node.id=} already in lru list, existing node: {self.cache[node.id].id=}"
+        assert not self.mamba or node.mamba_value is not None, (
+            f"Inserting mamba tombstone node in mamba lru list: {node.id=}"
+        )
+        assert node.id not in self.cache, (
+            f"Inserting node {node.id=} already in lru list, existing node: {self.cache[node.id].id=}"
+        )
         if self.mamba:
             node.mamba_last_access_time = get_last_access_time()
         self.cache[node.id] = node
@@ -279,9 +280,9 @@ class LRUList:
         Remove node from lru list
         """
         assert node.id in self.cache, f"Removing node {node.id=} not in lru list"
-        assert (
-            not self.mamba or node.mamba_value is not None
-        ), f"Removing mamba tombstone node from mamba lru list: {node.id=}"
+        assert not self.mamba or node.mamba_value is not None, (
+            f"Removing mamba tombstone node from mamba lru list: {node.id=}"
+        )
         del self.cache[node.id]
         self._remove_node(node)
 
@@ -304,9 +305,9 @@ class LRUList:
         Get the previous (i.e. more recently used) node that is not locked
         """
         if check_id:
-            assert (
-                node.id in self.cache
-            ), f"Getting prev of node {node.id=} not in lru list"
+            assert node.id in self.cache, (
+                f"Getting prev of node {node.id=} not in lru list"
+            )
         x = getattr(node, self.prv)  # x = node.prev
         while getattr(x, self.lock_ref) > 0:
             x = getattr(x, self.prv)  # x = x.prev
@@ -320,9 +321,9 @@ class LRUList:
         Get the previous (i.e. more recently used) leaf node that is not locked
         """
         if check_id:
-            assert (
-                node.id in self.cache
-            ), f"Getting prev of node {node.id=} not in lru list"
+            assert node.id in self.cache, (
+                f"Getting prev of node {node.id=} not in lru list"
+            )
         x = getattr(node, self.prv)  # x = node.prev
         while getattr(x, self.lock_ref) > 0 or len(x.children) > 0:
             x = getattr(x, self.prv)  # x = x.prev
@@ -393,28 +394,28 @@ class LRUList:
             # lists have independent recency, so they use different stamps)
             nodes.sort(key=lambda n: getattr(n, self.time_attr))
             # the root node is not in the lru list
-            assert len(nodes) == (
-                total_lru + (0 if self.mamba else 1)
-            ), f"len(nodes): {len(nodes)}, total_lru: {total_lru}"
+            assert len(nodes) == (total_lru + (0 if self.mamba else 1)), (
+                f"len(nodes): {len(nodes)}, total_lru: {total_lru}"
+            )
 
             x_lru = self._get_lru()
             for x in nodes:
                 if x == tree_cache.root_node:
                     # root node is not in the lru list
                     continue
-                assert (
-                    x_lru is not None and x_lru.id in self.cache
-                ), f"Incorrect LRU list, x_lru is None or not in cache: {x_lru=}, {x.id=}"
+                assert x_lru is not None and x_lru.id in self.cache, (
+                    f"Incorrect LRU list, x_lru is None or not in cache: {x_lru=}, {x.id=}"
+                )
 
-                assert (
-                    x == x_lru
-                ), f"Incorrect LRU list, {self.mamba=}, x: {x.id=} != x_lru: {x_lru.id=}, {getattr(x, self.time_attr)=}, {getattr(x_lru, self.time_attr)=}"
-                assert (
-                    x_lru.full_lock_ref == 0
-                ), f"x_lru should not be locked when idle, {x_lru.full_lock_ref=}, {x_lru.id=}"
-                assert (
-                    x_lru.mamba_lock_ref == 0
-                ), f"x_lru should not be locked when idle, {x_lru.mamba_lock_ref=}, {x_lru.id=}"
+                assert x == x_lru, (
+                    f"Incorrect LRU list, {self.mamba=}, x: {x.id=} != x_lru: {x_lru.id=}, {getattr(x, self.time_attr)=}, {getattr(x_lru, self.time_attr)=}"
+                )
+                assert x_lru.full_lock_ref == 0, (
+                    f"x_lru should not be locked when idle, {x_lru.full_lock_ref=}, {x_lru.id=}"
+                )
+                assert x_lru.mamba_lock_ref == 0, (
+                    f"x_lru should not be locked when idle, {x_lru.mamba_lock_ref=}, {x_lru.id=}"
+                )
                 x_lru = getattr(x, self.prv)
 
             if self.mamba:
@@ -424,9 +425,9 @@ class LRUList:
                 evictable_size = tree_cache.full_evictable_size()
                 lru_list_evictable_size = self.sanity_check_evictable_size()
 
-            assert (
-                evictable_size == lru_list_evictable_size
-            ), f"{self.mamba=}, total nodes: {total_nodes}, total lru: {total_lru}, evictable size: {evictable_size} != lru list evictable size: {lru_list_evictable_size}"
+            assert evictable_size == lru_list_evictable_size, (
+                f"{self.mamba=}, total nodes: {total_nodes}, total lru: {total_lru}, evictable size: {evictable_size} != lru list evictable size: {lru_list_evictable_size}"
+            )
         except Exception as e:
             if get_parallel().tp_rank == 0:
                 msg = f"Mamba Radix tree sanity check failed, ping @yizhang2077: {e}"
@@ -451,6 +452,9 @@ class MambaRadixCache(KVCacheEventMixin, BasePrefixCache):
         self.req_to_token_pool: HybridReqToTokenPool = params.req_to_token_pool
         self.token_to_kv_pool_allocator = params.token_to_kv_pool_allocator
         self.mamba_cache_chunk_size = get_server_args().mamba_cache_chunk_size
+        self.enable_replayssm_factor_prefix_cache = (
+            get_server_args().enable_linear_replayssm_factor_prefix_cache
+        )
 
         self.page_size = params.page_size
         self.disable = params.disable
@@ -460,9 +464,9 @@ class MambaRadixCache(KVCacheEventMixin, BasePrefixCache):
         self.kv_event_queue = []
 
         if not self.enable_mamba_extra_buffer:
-            assert (
-                self.page_size == 1
-            ), f"Page size must be 1 for MambaRadixCache v1, got {self.page_size}"
+            assert self.page_size == 1, (
+                f"Page size must be 1 for MambaRadixCache v1, got {self.page_size}"
+            )
 
         if self.token_to_kv_pool_allocator:
             self.device = self.token_to_kv_pool_allocator.device
@@ -529,12 +533,21 @@ class MambaRadixCache(KVCacheEventMixin, BasePrefixCache):
         key = params.key
         value = params.value
         mamba_value = params.mamba_value
+        mamba_factor_span = params.mamba_factor_span
+        mamba_recovery_bundle = params.mamba_recovery_bundle
         prev_prefix_len = params.prev_prefix_len
 
         if value is None:
             value = torch.tensor([x for x in key.raw_token_ids()], dtype=torch.int64)
         prefix_len, mamba_exist = self._insert_helper(
-            self.root_node, key, value, mamba_value, params.chunked, prev_prefix_len
+            self.root_node,
+            key,
+            value,
+            mamba_value,
+            mamba_factor_span,
+            mamba_recovery_bundle,
+            params.chunked,
+            prev_prefix_len,
         )
         return InsertResult(prefix_len=prefix_len, mamba_exist=mamba_exist)
 
@@ -555,19 +568,34 @@ class MambaRadixCache(KVCacheEventMixin, BasePrefixCache):
             req.req_pool_idx, :kv_len_to_handle
         ]
 
+        recovery_bundle = None
         if is_insert:
+            factor_span = None
             if self.enable_mamba_extra_buffer:
                 cache_len = req.mamba_last_track_seqlen
             else:
                 cache_len = len(token_ids)
                 # ReplaySSM (no_buffer): `temporal[slot]` lags the live state by
-                # the slot's unflushed ring depth (`write_pos`), so cap the
-                # donate to the last flush boundary (where temporal is current)
-                # and reset the cursor, keeping the donated checkpoint consistent
-                # with its key length. page_size is asserted == 1, so no realign.
+                # the slot's unflushed ring depth (`write_pos`). Dynamic factor
+                # pages can transfer that immutable suffix to the exact endpoint;
+                # other modes keep the baseline behavior and truncate to the last
+                # materialized checkpoint.
                 write_pos_buf = self.req_to_token_pool.mamba_pool.replayssm_write_pos
                 if write_pos_buf is not None:
-                    cache_len -= int(write_pos_buf[req.mamba_pool_idx].item())
+                    pending_len = int(write_pos_buf[req.mamba_pool_idx].item())
+                    if (
+                        pending_len > 0
+                        and self.enable_replayssm_factor_prefix_cache
+                        and self.req_to_token_pool.replayssm_factor_page_allocator
+                        is not None
+                    ):
+                        factor_span = (
+                            self.req_to_token_pool.freeze_replayssm_factor_page(
+                                req, valid_length=pending_len
+                            )
+                        )
+                    else:
+                        cache_len -= pending_len
                     write_pos_buf[req.mamba_pool_idx] = 0
             if cache_len is None:
                 cache_len = 0
@@ -588,13 +616,29 @@ class MambaRadixCache(KVCacheEventMixin, BasePrefixCache):
                 page_aligned_len = len(kv_indices)
                 page_aligned_kv_indices = kv_indices.to(dtype=torch.int64, copy=True)
 
-            assert (
-                cache_len == page_aligned_len
-            ), f"It is required {cache_len=}, {page_aligned_len=}, {kv_len_to_handle=}, {len(req.origin_input_ids)=}, {len(req.output_ids)=} ping @yizhang2077 if you see this"
+            assert cache_len == page_aligned_len, (
+                f"It is required {cache_len=}, {page_aligned_len=}, {kv_len_to_handle=}, {len(req.origin_input_ids)=}, {len(req.output_ids)=} ping @yizhang2077 if you see this"
+            )
+
+            if factor_span is not None:
+                recovery_bundle = (
+                    self.req_to_token_pool.try_commit_replayssm_recovery_bundle(
+                        req, factor_span=factor_span, cache_len=cache_len
+                    )
+                )
+                if recovery_bundle is not None:
+                    factor_span = None
 
             # Radix Cache takes one ref in memory pool
             # insert the token_ids and kv_indices into the radix tree
-            if self.enable_mamba_extra_buffer:
+            if recovery_bundle is not None:
+                mamba_value = torch.tensor(
+                    [recovery_bundle.endpoint_id],
+                    dtype=torch.int64,
+                    device=self.device,
+                )
+                mamba_ping_pong_track_buffer_to_keep = None
+            elif self.enable_mamba_extra_buffer:
                 mamba_ping_pong_track_buffer_to_keep = (
                     self.req_to_token_pool.get_mamba_ping_pong_keep_idx(req)
                 )
@@ -630,10 +674,18 @@ class MambaRadixCache(KVCacheEventMixin, BasePrefixCache):
                     key=RadixKey(token_ids[:page_aligned_len], req.extra_key),
                     value=page_aligned_kv_indices,
                     mamba_value=mamba_value,
+                    mamba_factor_span=factor_span,
+                    mamba_recovery_bundle=recovery_bundle,
                     prev_prefix_len=req.cache_protected_len,
                 )
             )
             mamba_exist = result.mamba_exist
+            if mamba_exist and factor_span is not None:
+                self.req_to_token_pool.release_replayssm_factor_cache(factor_span)
+            if mamba_exist and recovery_bundle is not None:
+                self.req_to_token_pool.release_replayssm_recovery_bundle_cache(
+                    recovery_bundle
+                )
             if mamba_exist and self.int8_ckpt_pool is not None:
                 # state already cached -> the int8 slot we just allocated is a duplicate
                 self.int8_ckpt_pool.free(mamba_value)
@@ -651,7 +703,11 @@ class MambaRadixCache(KVCacheEventMixin, BasePrefixCache):
         # slot), so the active mamba slot must always be returned to the active pool.
         free_mamba_cache = (
             True
-            if (self.enable_mamba_extra_buffer or self.int8_ckpt_pool is not None)
+            if (
+                self.enable_mamba_extra_buffer
+                or self.int8_ckpt_pool is not None
+                or recovery_bundle is not None
+            )
             else mamba_exist
         )
 
@@ -698,9 +754,9 @@ class MambaRadixCache(KVCacheEventMixin, BasePrefixCache):
             page_aligned_len = len(kv_indices)
             page_aligned_kv_indices = kv_indices.to(dtype=torch.int64, copy=True)
 
-        assert page_aligned_len == len(
-            kv_indices
-        ), f"page_aligned_len != len(kv_indices), {page_aligned_len=}, {len(kv_indices)=}, {cache_len=}, {self.page_size=}, {self.mamba_cache_chunk_size=}"
+        assert page_aligned_len == len(kv_indices), (
+            f"page_aligned_len != len(kv_indices), {page_aligned_len=}, {len(kv_indices)=}, {cache_len=}, {self.page_size=}, {self.mamba_cache_chunk_size=}"
+        )
 
         page_aligned_token_ids = token_ids[:page_aligned_len]
 
@@ -760,12 +816,12 @@ class MambaRadixCache(KVCacheEventMixin, BasePrefixCache):
         if not mamba_exist:
             assert torch.equal(new_last_node.mamba_value, mamba_value_donated)
 
-        assert (
-            req.cache_protected_len <= len(new_indices) + self.page_size - 1
-        ), f"{req.cache_protected_len=}, {len(new_indices)=}, {len(page_aligned_token_ids)=}, {mamba_exist=}"
-        assert new_prefix_len <= len(
-            new_indices
-        ), f"{new_prefix_len=}, {len(new_indices)=}"
+        assert req.cache_protected_len <= len(new_indices) + self.page_size - 1, (
+            f"{req.cache_protected_len=}, {len(new_indices)=}, {len(page_aligned_token_ids)=}, {mamba_exist=}"
+        )
+        assert new_prefix_len <= len(new_indices), (
+            f"{new_prefix_len=}, {len(new_indices)=}"
+        )
 
         self.req_to_token_pool.write(
             (req.req_pool_idx, slice(req.cache_protected_len, len(new_indices))),
@@ -795,9 +851,9 @@ class MambaRadixCache(KVCacheEventMixin, BasePrefixCache):
     def _evict_leaf_node(
         self, x: TreeNode, is_evict_mamba: bool
     ) -> Tuple[int, int, TreeNode, TreeNode]:
-        assert (
-            x.full_lock_ref == 0 and x.mamba_lock_ref == 0
-        ), f"evict leaf node invalid with {x.id=} {x.full_lock_ref=} {x.mamba_lock_ref=}"
+        assert x.full_lock_ref == 0 and x.mamba_lock_ref == 0, (
+            f"evict leaf node invalid with {x.id=} {x.full_lock_ref=} {x.mamba_lock_ref=}"
+        )
 
         assert x.mamba_value is not None, f"leaf node mamba value is not None, {x.id=}"
         # 1. a leaf node, free full tokens and mamba
@@ -805,7 +861,7 @@ class MambaRadixCache(KVCacheEventMixin, BasePrefixCache):
         # Tree values are page-aligned copies of a kv row: page-exact segment.
         self.token_to_kv_pool_allocator.free_segment(x.value, start_pos=0)
         full_num_evicted = len(x.value)
-        self._free_mamba_value(x.mamba_value)
+        self._free_mamba_node_payload(x)
         mamba_num_evicted = len(x.mamba_value)
 
         # 2. get the next node, update the lru lists
@@ -840,7 +896,7 @@ class MambaRadixCache(KVCacheEventMixin, BasePrefixCache):
             num_tokens_evicted=full_num_evicted, mamba_num_evicted=mamba_num_evicted
         )
 
-    def evict_mamba(self, mamba_num: int) -> int:
+    def evict_mamba(self, mamba_num: int, *, factor_pages: bool = False) -> int:
         """Evict mamba states. Returns the number of mamba states evicted."""
         if self.disable or mamba_num <= 0:
             return 0
@@ -850,15 +906,30 @@ class MambaRadixCache(KVCacheEventMixin, BasePrefixCache):
         # evict lru leaf nodes until mamba_num_tokens is reached
         while mamba_num_evicted < mamba_num and (self.mamba_lru_list.in_list(x)):
             assert x.mamba_value is not None, f"node has no mamba value, {x.id=}"
-            assert (
-                len(x.mamba_value) == 1
-            ), f"node has abnormal mamba length, {x.id=}, {len(x.mamba_value)=}"
+            assert len(x.mamba_value) == 1, (
+                f"node has abnormal mamba length, {x.id=}, {len(x.mamba_value)=}"
+            )
             assert x != self.root_node, f"root node is not evictable, {x.id=}"
             assert x.mamba_lock_ref == 0, f"node is in use by mamba kv indices, {x.id=}"
 
+            has_factor = (
+                x.mamba_recovery_bundle is not None or x.mamba_factor_span is not None
+            )
+            bundle_pool = self.req_to_token_pool.replayssm_recovery_bundle_pool
+            is_checkpoint_source = (
+                bundle_pool is not None
+                and bundle_pool.has_checkpoint_source(("legacy", x.id))
+            )
+            if (factor_pages and not has_factor) or (
+                not factor_pages
+                and (x.mamba_recovery_bundle is not None or is_checkpoint_source)
+            ):
+                x = self.mamba_lru_list.get_prev_no_lock(x)
+                continue
+
             if len(x.children) > 0:
                 # 1. an internal node, free mamba tokens.
-                self._free_mamba_value(x.mamba_value)
+                self._free_mamba_node_payload(x)
                 mamba_num_evicted += len(x.mamba_value)
 
                 # 2. get the next node, update the lru lists
@@ -875,6 +946,10 @@ class MambaRadixCache(KVCacheEventMixin, BasePrefixCache):
 
         return mamba_num_evicted
 
+    def evict_replayssm_factor_pages(self, num_pages: int) -> int:
+        """Evict nodes that own ReplaySSM factor pages, oldest first."""
+        return self.evict_mamba(num_pages, factor_pages=True)
+
     def evict_full(self, full_num_tokens: int) -> int:
         """Evict full KV cache. Returns the number of tokens evicted."""
         if self.disable or full_num_tokens <= 0:
@@ -885,9 +960,9 @@ class MambaRadixCache(KVCacheEventMixin, BasePrefixCache):
         x = self.full_lru_list.get_leaf_lru_no_lock()
 
         while full_num_evicted < full_num_tokens and self.full_lru_list.in_list(x):
-            assert (
-                x != self.root_node
-            ), f"root node should not exist in full lru list, {x.id=}"
+            assert x != self.root_node, (
+                f"root node should not exist in full lru list, {x.id=}"
+            )
             full_num_evicted_delta, _, x, x_next = self._evict_leaf_node(x, False)
             full_num_evicted += full_num_evicted_delta
 
@@ -918,9 +993,9 @@ class MambaRadixCache(KVCacheEventMixin, BasePrefixCache):
 
         while node != self.root_node:
             # lock full from node to root
-            assert (
-                node.full_lock_ref >= 0
-            ), f"inc_lock_ref on node with {node.full_lock_ref=}, {node.id=}"
+            assert node.full_lock_ref >= 0, (
+                f"inc_lock_ref on node with {node.full_lock_ref=}, {node.id=}"
+            )
             if node.full_lock_ref == 0:
                 self.full_evictable_size_ -= len(node.value)
                 self.full_protected_size_ += len(node.value)
@@ -940,18 +1015,18 @@ class MambaRadixCache(KVCacheEventMixin, BasePrefixCache):
             return DecLockRefResult()
 
         if node.mamba_value is not None:
-            assert (
-                node.mamba_lock_ref > 0
-            ), f"dec_lock_ref on node with {node.mamba_lock_ref=}, {node.id=}"
+            assert node.mamba_lock_ref > 0, (
+                f"dec_lock_ref on node with {node.mamba_lock_ref=}, {node.id=}"
+            )
             if node.mamba_lock_ref == 1:
                 self.mamba_evictable_size_ += len(node.mamba_value)
                 self.mamba_protected_size_ -= len(node.mamba_value)
             node.mamba_lock_ref -= 1
 
         while node != self.root_node:
-            assert (
-                node.full_lock_ref > 0
-            ), f"dec_lock_ref on node with {node.full_lock_ref=}, {node.id=}"
+            assert node.full_lock_ref > 0, (
+                f"dec_lock_ref on node with {node.full_lock_ref=}, {node.id=}"
+            )
             if node.full_lock_ref == 1:
                 self.full_evictable_size_ += len(node.value)
                 self.full_protected_size_ -= len(node.value)
@@ -1065,6 +1140,20 @@ class MambaRadixCache(KVCacheEventMixin, BasePrefixCache):
         else:
             self.req_to_token_pool.mamba_allocator.free(mamba_value)
 
+    def _free_mamba_node_payload(self, node: TreeNode) -> None:
+        if node.mamba_recovery_bundle is not None:
+            self.req_to_token_pool.release_replayssm_recovery_bundle_cache(
+                node.mamba_recovery_bundle
+            )
+            node.mamba_recovery_bundle = None
+        else:
+            self._free_mamba_value(node.mamba_value)
+        if node.mamba_factor_span is not None:
+            self.req_to_token_pool.release_replayssm_factor_cache(
+                node.mamba_factor_span
+            )
+            node.mamba_factor_span = None
+
     def _match_prefix_helper(
         self, key: RadixKey
     ) -> Tuple[List[torch.Tensor], TreeNode, int]:
@@ -1170,14 +1259,40 @@ class MambaRadixCache(KVCacheEventMixin, BasePrefixCache):
                     self.dec_lock_ref(last_node)
                     assert dst_index is not None, "Can not alloc mamba cache"
                 req.mamba_pool_idx = dst_index[0]
-            req.mamba_cow_src_index = last_node.mamba_value
-            req.mamba_needs_clear = False
+            if last_node.mamba_recovery_bundle is not None:
+                bundle = last_node.mamba_recovery_bundle
+                assert req.mamba_recovery_bundle is None
+                self.req_to_token_pool.acquire_replayssm_recovery_bundle(bundle)
+                req.mamba_recovery_bundle = bundle
+                req.mamba_needs_clear = False
+            else:
+                req.mamba_cow_src_index = last_node.mamba_value
+                req.mamba_needs_clear = False
+            if (
+                last_node.mamba_factor_span is not None
+                and last_node.mamba_recovery_bundle is None
+            ):
+                assert req.mamba_recovery_factor_span is None
+                self.req_to_token_pool.acquire_replayssm_factor_span(
+                    last_node.mamba_factor_span
+                )
+                req.mamba_recovery_factor_span = last_node.mamba_factor_span
 
         value = value[:best_value_len]
         if value:
             value = torch.cat(value)
         else:
             value = torch.empty((0,), dtype=torch.int64, device=self.device)
+
+        if (
+            cow_mamba
+            and last_node.mamba_value is not None
+            and last_node.mamba_factor_span is None
+            and last_node.mamba_recovery_bundle is None
+            and self.req_to_token_pool.replayssm_recovery_bundle_pool is not None
+        ):
+            req.mamba_recovery_source_key = ("legacy", last_node.id)
+            req.mamba_recovery_source_prefix_len = len(value)
 
         return MatchResult(
             device_indices=value,
@@ -1193,6 +1308,8 @@ class MambaRadixCache(KVCacheEventMixin, BasePrefixCache):
         new_node.children = {key[split_len:].child_key(self.page_size): child}
         new_node.parent = child.parent
         new_node.mamba_value = None  # mamba cache can not be split
+        new_node.mamba_factor_span = None
+        new_node.mamba_recovery_bundle = None
         new_node.full_lock_ref = child.full_lock_ref
         new_node.mamba_lock_ref = 0
         new_node.key = child.key[:split_len]
@@ -1225,6 +1342,8 @@ class MambaRadixCache(KVCacheEventMixin, BasePrefixCache):
         key: RadixKey,
         value,
         mamba_value,
+        mamba_factor_span=None,
+        mamba_recovery_bundle=None,
         chunked: bool = False,
         prev_prefix_len: int = 0,
     ) -> Tuple[int, bool]:
@@ -1275,6 +1394,8 @@ class MambaRadixCache(KVCacheEventMixin, BasePrefixCache):
             new_node.key = key
             new_node.value = value.clone()
             new_node.mamba_value = mamba_value
+            new_node.mamba_factor_span = mamba_factor_span
+            new_node.mamba_recovery_bundle = mamba_recovery_bundle
             self.full_lru_list.insert_mru(new_node)
             self.mamba_lru_list.insert_mru(new_node)
             node.children[child_key] = new_node
@@ -1283,6 +1404,8 @@ class MambaRadixCache(KVCacheEventMixin, BasePrefixCache):
             self._record_store_event(new_node)
         elif node.mamba_value is None:  # add for mamba tombstone
             node.mamba_value = mamba_value
+            node.mamba_factor_span = mamba_factor_span
+            node.mamba_recovery_bundle = mamba_recovery_bundle
             self.full_lru_list.reset_node_mru(node)
             self.mamba_lru_list.insert_mru(node)
             self.mamba_evictable_size_ += len(mamba_value)
@@ -1305,9 +1428,9 @@ class MambaRadixCache(KVCacheEventMixin, BasePrefixCache):
             # if locked, means node is in use, skip
             if node.parent.full_lock_ref > 0:
                 break
-            assert (
-                node.parent.mamba_lock_ref == 0
-            ), f"tombstone mamba_lock_ref should always be 0, {node.parent.full_lock_ref=}, {node.parent.mamba_lock_ref=}, {node.parent.id=}"
+            assert node.parent.mamba_lock_ref == 0, (
+                f"tombstone mamba_lock_ref should always be 0, {node.parent.full_lock_ref=}, {node.parent.mamba_lock_ref=}, {node.parent.id=}"
+            )
             # delete tombstone node evicts full tokens
             self._record_remove_event(node.parent)
             self.token_to_kv_pool_allocator.free_segment(node.parent.value, start_pos=0)
@@ -1319,9 +1442,9 @@ class MambaRadixCache(KVCacheEventMixin, BasePrefixCache):
         return node, full_num_evicted
 
     def _delete_leaf(self, node: TreeNode) -> None:
-        assert (
-            node.mamba_value is not None
-        ), f"Invariant violated: leaf node is a tombstone, {node.id=}"
+        assert node.mamba_value is not None, (
+            f"Invariant violated: leaf node is a tombstone, {node.id=}"
+        )
         assert len(node.children) == 0, f"leaf node has children, {node.id=}"
         key = node.key.child_key(self.page_size)
         v = node.parent.children.pop(key, None)
@@ -1334,11 +1457,12 @@ class MambaRadixCache(KVCacheEventMixin, BasePrefixCache):
         assert len(node.children) != 0, f"Cannot tombstone a leaf node, {node.id=}"
         self.mamba_evictable_size_ -= len(node.mamba_value)
         node.mamba_value = None
+        node.mamba_factor_span = None
 
     def _delete_tombstone_leaf(self, node: TreeNode) -> None:
-        assert (
-            node.mamba_value is None
-        ), f"Deleting a unexpected non-tombstone leaf node, {node.id=}"
+        assert node.mamba_value is None, (
+            f"Deleting a unexpected non-tombstone leaf node, {node.id=}"
+        )
         assert len(node.children) == 0, f"leaf node has children, {node.id=}"
         key = node.key.child_key(self.page_size)
         v = node.parent.children.pop(key, None)
@@ -1385,9 +1509,9 @@ class MambaRadixCache(KVCacheEventMixin, BasePrefixCache):
             for key, child in current_node.children.items():
                 stack.append((child, current_indent + 2))
 
-                assert key == child.key.child_key(
-                    self.page_size
-                ), f"{key=}, {child.key.child_key(self.page_size)=}"
+                assert key == child.key.child_key(self.page_size), (
+                    f"{key=}, {child.key.child_key(self.page_size)=}"
+                )
 
     def _total_size_helper(self) -> Tuple[int, int]:
         total_size = 0

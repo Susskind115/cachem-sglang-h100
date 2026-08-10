@@ -60,6 +60,7 @@ from sglang.srt.layers.radix_attention import RadixAttention
 from sglang.srt.mem_cache.allocator.mamba import (
     MambaSlotAllocator,
     ReplaySSMFactorPageAllocator,
+    ReplaySSMFactorSpan,
 )
 from sglang.srt.mem_cache.index_key_cache import IndexKeyCache
 from sglang.srt.mem_cache.kv_vmm_backing import KvVmmBufferOwner
@@ -471,6 +472,7 @@ class MambaPool:
         enable_linear_replayssm: bool = False,
         linear_replayssm_cache_len: int = 16,
         linear_replayssm_factor_pool_mode: str = "fixed",
+        linear_replayssm_factor_pool_size: Optional[int] = None,
         envelope_layout: bool = False,
         enable_linear_replayssm_spec: bool = False,
     ):
@@ -499,6 +501,18 @@ class MambaPool:
                 "paged ReplaySSM factor pools require enable_linear_replayssm=True"
             )
         self.linear_replayssm_factor_pool_mode = linear_replayssm_factor_pool_mode
+        if (
+            linear_replayssm_factor_pool_size is not None
+            and linear_replayssm_factor_pool_mode != "dynamic"
+        ):
+            raise ValueError("an independent factor pool size requires dynamic mode")
+        self.linear_replayssm_factor_pool_size = (
+            size
+            if linear_replayssm_factor_pool_size is None
+            else linear_replayssm_factor_pool_size
+        )
+        if self.linear_replayssm_factor_pool_size < 1:
+            raise ValueError("factor pool size must be at least one")
         # ReplaySSM: the decode ring (--enable-linear-replayssm) allocates the
         # chunked (d, k) records + write_pos; the spec-verify flag
         # (--enable-linear-replayssm-spec) always uses fold-every-commit and
@@ -527,9 +541,9 @@ class MambaPool:
                 # mamba layers/slots share one contiguous byte buffer; conv and
                 # temporal are strided views into it (see mem_cache/layout/
                 # page_major.py). Only the standard CUDA Triton path is supported.
-                assert not _is_npu and not (
-                    _is_cpu and _cpu_has_amx_support
-                ), "envelope_layout mamba is only supported on the CUDA path"
+                assert not _is_npu and not (_is_cpu and _cpu_has_amx_support), (
+                    "envelope_layout mamba is only supported on the CUDA path"
+                )
                 max_slots = size + 1
                 entry_bytes = mamba_entry_bytes(
                     layer_num=num_mamba_layers,
@@ -593,6 +607,11 @@ class MambaPool:
                 h_k = getattr(cache_params.shape, "num_k_heads_per_tp", hv)
                 L = linear_replayssm_cache_len
                 num_slots = size + 1
+                num_factor_slots = (
+                    self.linear_replayssm_factor_pool_size + 1
+                    if linear_replayssm_factor_pool_mode == "dynamic"
+                    else num_slots
+                )
                 # Ring dtype. DECODE ring (--enable-linear-replayssm): records
                 # follow the SSM dtype -- its flush folds `d` directly into the
                 # state. SPEC-verify ring (--enable-linear-replayssm-spec): d/k feed
@@ -621,12 +640,12 @@ class MambaPool:
                     record_len = L
                 if not self.replayssm_spec_fold or cache_params.is_kda:
                     replayssm_d = torch.zeros(
-                        size=(num_mamba_layers, num_slots, hv, L, v_dim),
+                        size=(num_mamba_layers, num_factor_slots, hv, L, v_dim),
                         dtype=ring_dtype,
                         device=device,
                     )
                     replayssm_k = torch.zeros(
-                        size=(num_mamba_layers, num_slots, h_k, L, k_dim),
+                        size=(num_mamba_layers, num_factor_slots, h_k, L, k_dim),
                         dtype=ring_dtype,
                         device=device,
                     )
@@ -634,9 +653,9 @@ class MambaPool:
                 # gate -> [.., record_len]; per-K VECTOR for the KDA gate ->
                 # [.., record_len, K] (k_dim == temporal_state_shape[-1] for both).
                 g_shape = (
-                    (num_mamba_layers, num_slots, hv, record_len, k_dim)
+                    (num_mamba_layers, num_factor_slots, hv, record_len, k_dim)
                     if cache_params.is_kda
-                    else (num_mamba_layers, num_slots, hv, record_len)
+                    else (num_mamba_layers, num_factor_slots, hv, record_len)
                 )
                 replayssm_g = torch.zeros(
                     size=g_shape,
@@ -666,17 +685,29 @@ class MambaPool:
                                 f"2 * {speculative_num_draft_tokens} (early-flush margin)"
                             )
                     replayssm_rawv = torch.zeros(
-                        size=(num_mamba_layers, num_slots, hv, record_len, v_dim),
+                        size=(
+                            num_mamba_layers,
+                            num_factor_slots,
+                            hv,
+                            record_len,
+                            v_dim,
+                        ),
                         dtype=conv_dtype,
                         device=device,
                     )
                     replayssm_rawk = torch.zeros(
-                        size=(num_mamba_layers, num_slots, h_k, record_len, k_dim),
+                        size=(
+                            num_mamba_layers,
+                            num_factor_slots,
+                            h_k,
+                            record_len,
+                            k_dim,
+                        ),
                         dtype=conv_dtype,
                         device=device,
                     )
                     replayssm_beta = torch.zeros(
-                        size=(num_mamba_layers, num_slots, hv, record_len),
+                        size=(num_mamba_layers, num_factor_slots, hv, record_len),
                         dtype=torch.float32,
                         device=device,
                     )
@@ -830,7 +861,8 @@ class MambaPool:
                 logger.info(
                     f"GDN ReplaySSM ring buffers allocated "
                     f"(record_len={record_len}, fold={self.replayssm_spec_fold}, "
-                    f"factor_pool_mode={self.linear_replayssm_factor_pool_mode}): "
+                    f"factor_pool_mode={self.linear_replayssm_factor_pool_mode}, "
+                    f"factor_pool_size={self.linear_replayssm_factor_pool_size}): "
                     f"d={get_tensor_size_bytes(replayssm_d) / GB if replayssm_d is not None else 0.0:.3f}GB, "
                     f"k={get_tensor_size_bytes(replayssm_k) / GB if replayssm_k is not None else 0.0:.3f}GB, "
                     f"g={get_tensor_size_bytes(replayssm_g) / GB:.3f}GB "
@@ -1173,6 +1205,10 @@ class HybridReqToTokenPool(ReqToTokenPool):
         enable_linear_replayssm: bool = False,
         linear_replayssm_cache_len: int = 16,
         linear_replayssm_factor_pool_mode: str = "fixed",
+        linear_replayssm_factor_pool_size: Optional[int] = None,
+        enable_linear_replayssm_shared_checkpoint_prefix_cache: bool = False,
+        linear_replayssm_shared_checkpoint_pool_size: int = 2,
+        linear_replayssm_recovery_endpoint_pool_size: int = 64,
         mamba_envelope_layout: bool = False,
         enable_linear_replayssm_spec: bool = False,
     ):
@@ -1201,6 +1237,16 @@ class HybridReqToTokenPool(ReqToTokenPool):
             enable_linear_replayssm=enable_linear_replayssm,
             linear_replayssm_cache_len=linear_replayssm_cache_len,
             linear_replayssm_factor_pool_mode=linear_replayssm_factor_pool_mode,
+            linear_replayssm_factor_pool_size=linear_replayssm_factor_pool_size,
+            enable_linear_replayssm_shared_checkpoint_prefix_cache=(
+                enable_linear_replayssm_shared_checkpoint_prefix_cache
+            ),
+            linear_replayssm_shared_checkpoint_pool_size=(
+                linear_replayssm_shared_checkpoint_pool_size
+            ),
+            linear_replayssm_recovery_endpoint_pool_size=(
+                linear_replayssm_recovery_endpoint_pool_size
+            ),
             mamba_envelope_layout=mamba_envelope_layout,
             enable_linear_replayssm_spec=enable_linear_replayssm_spec,
         )
@@ -1218,6 +1264,10 @@ class HybridReqToTokenPool(ReqToTokenPool):
         enable_linear_replayssm: bool = False,
         linear_replayssm_cache_len: int = 16,
         linear_replayssm_factor_pool_mode: str = "fixed",
+        linear_replayssm_factor_pool_size: Optional[int] = None,
+        enable_linear_replayssm_shared_checkpoint_prefix_cache: bool = False,
+        linear_replayssm_shared_checkpoint_pool_size: int = 2,
+        linear_replayssm_recovery_endpoint_pool_size: int = 64,
         mamba_envelope_layout: bool = False,
         enable_linear_replayssm_spec: bool = False,
     ):
@@ -1233,6 +1283,7 @@ class HybridReqToTokenPool(ReqToTokenPool):
             enable_linear_replayssm=enable_linear_replayssm,
             linear_replayssm_cache_len=linear_replayssm_cache_len,
             linear_replayssm_factor_pool_mode=linear_replayssm_factor_pool_mode,
+            linear_replayssm_factor_pool_size=linear_replayssm_factor_pool_size,
             envelope_layout=mamba_envelope_layout,
             enable_linear_replayssm_spec=enable_linear_replayssm_spec,
         )
@@ -1246,15 +1297,35 @@ class HybridReqToTokenPool(ReqToTokenPool):
         self.replayssm_factor_page_allocator = None
         self.req_index_to_replayssm_factor_page_mapping = None
         self._replayssm_factor_page_by_req = None
+        self._replayssm_factor_owner_by_req = None
         if factor_pool_mode == "dynamic":
             self.replayssm_factor_page_allocator = ReplaySSMFactorPageAllocator(
-                size=mamba_size
+                size=self.mamba_pool.linear_replayssm_factor_pool_size
             )
             req_pool_size = self.req_to_token.shape[0]
             self.req_index_to_replayssm_factor_page_mapping = torch.zeros(
                 req_pool_size, dtype=torch.int32, device=self.device
             )
             self._replayssm_factor_page_by_req = [-1] * req_pool_size
+            self._replayssm_factor_owner_by_req = [None] * req_pool_size
+
+        self.replayssm_recovery_bundle_pool = None
+        if enable_linear_replayssm_shared_checkpoint_prefix_cache:
+            if self.replayssm_factor_page_allocator is None:
+                raise ValueError(
+                    "shared ReplaySSM checkpoints require dynamic factor pages"
+                )
+            from sglang.srt.mem_cache.replayssm_recovery_bundle import (
+                ReplaySSMRecoveryBundlePool,
+            )
+
+            self.replayssm_recovery_bundle_pool = ReplaySSMRecoveryBundlePool(
+                checkpoint_capacity=linear_replayssm_shared_checkpoint_pool_size,
+                endpoint_capacity=linear_replayssm_recovery_endpoint_pool_size,
+                active_temporal=self.mamba_pool.mamba_cache.temporal,
+                active_conv=self.mamba_pool.mamba_cache.conv,
+                factor_allocator=self.replayssm_factor_page_allocator,
+            )
 
         # Optional int8 checkpoint pool: the radix caches states here (int8) instead
         # of holding them in the active bf16 pool -> ~2x cached-prefix capacity at
@@ -1337,9 +1408,9 @@ class HybridReqToTokenPool(ReqToTokenPool):
                 pass
             else:
                 mid = self.mamba_allocator.alloc(1)
-                assert (
-                    mid is not None
-                ), f"Not enough space for mamba cache, try to increase --mamba-full-memory-ratio or --max-mamba-cache-size. {mid=}, {self.mamba_pool.size=}, {self.mamba_allocator.available_size()=}, {len(reqs)=}"
+                assert mid is not None, (
+                    f"Not enough space for mamba cache, try to increase --mamba-full-memory-ratio or --max-mamba-cache-size. {mid=}, {self.mamba_pool.size=}, {self.mamba_allocator.available_size()=}, {len(reqs)=}"
+                )
                 req.mamba_pool_idx = mid[0]
                 req.mamba_needs_clear = True
                 # GDN ReplaySSM: a freshly (re)assigned slot starts an empty
@@ -1361,7 +1432,8 @@ class HybridReqToTokenPool(ReqToTokenPool):
                 mamba_ping_pong_track_buffers.append(req.mamba_ping_pong_track_buffer)
 
         if self.replayssm_factor_page_allocator is not None and new_reqs:
-            pages = self.replayssm_factor_page_allocator.alloc(len(new_reqs))
+            owners = [("request", req.rid) for req in new_reqs]
+            pages = self.replayssm_factor_page_allocator.alloc_for_owners(owners)
             assert pages is not None, (
                 "Not enough ReplaySSM factor pages: "
                 f"need={len(new_reqs)}, "
@@ -1372,6 +1444,8 @@ class HybridReqToTokenPool(ReqToTokenPool):
             for req_idx, page in zip(req_indices, pages):
                 assert self._replayssm_factor_page_by_req[req_idx] == -1
                 self._replayssm_factor_page_by_req[req_idx] = page
+            for req_idx, owner in zip(req_indices, owners):
+                self._replayssm_factor_owner_by_req[req_idx] = owner
             req_indices_tensor = torch.tensor(
                 req_indices, dtype=torch.long, device=self.device
             )
@@ -1379,13 +1453,13 @@ class HybridReqToTokenPool(ReqToTokenPool):
             self.req_index_to_replayssm_factor_page_mapping[req_indices_tensor] = (
                 pages_tensor
             )
-        assert len(select_index) == len(
-            mamba_indices
-        ), "Not enough space for mamba cache, try to increase --mamba-full-memory-ratio or --max-mamba-cache-size."
+        assert len(select_index) == len(mamba_indices), (
+            "Not enough space for mamba cache, try to increase --mamba-full-memory-ratio or --max-mamba-cache-size."
+        )
         if self.enable_mamba_extra_buffer:
-            assert len(select_index) == len(
-                mamba_ping_pong_track_buffers
-            ), "Not enough space for mamba ping pong idx, try to increase --mamba-full-memory-ratio."
+            assert len(select_index) == len(mamba_ping_pong_track_buffers), (
+                "Not enough space for mamba ping pong idx, try to increase --mamba-full-memory-ratio."
+            )
         mamba_index_tensor = torch.stack(mamba_indices).to(dtype=torch.int32)
         self.req_index_to_mamba_index_mapping[select_index] = mamba_index_tensor
         if self.enable_mamba_extra_buffer:
@@ -1408,6 +1482,87 @@ class HybridReqToTokenPool(ReqToTokenPool):
             return mamba_indices
         assert self.req_index_to_replayssm_factor_page_mapping is not None
         return self.req_index_to_replayssm_factor_page_mapping[req_indices]
+
+    def freeze_replayssm_factor_page(
+        self, req: Req, *, valid_length: int
+    ) -> ReplaySSMFactorSpan:
+        """Donate a request's mutable factor page to the prefix cache."""
+        allocator = self.replayssm_factor_page_allocator
+        if allocator is None:
+            raise RuntimeError("ReplaySSM factor donation requires dynamic page mode")
+        req_idx = int(req.req_pool_idx)
+        page = self._replayssm_factor_page_by_req[req_idx]
+        owner = self._replayssm_factor_owner_by_req[req_idx]
+        if page == -1 or owner is None:
+            raise RuntimeError(f"request row {req_idx} has no mutable factor page")
+        span = allocator.freeze(page, owner=owner, length=valid_length)
+        self._replayssm_factor_page_by_req[req_idx] = -1
+        self._replayssm_factor_owner_by_req[req_idx] = None
+        self.req_index_to_replayssm_factor_page_mapping[req_idx] = 0
+        return span
+
+    def acquire_replayssm_factor_span(self, span: ReplaySSMFactorSpan) -> None:
+        self.replayssm_factor_page_allocator.acquire(span)
+
+    def release_replayssm_factor_reader(self, span: ReplaySSMFactorSpan) -> None:
+        self.replayssm_factor_page_allocator.release_reader(span)
+
+    def release_replayssm_factor_cache(self, span: ReplaySSMFactorSpan) -> None:
+        self.replayssm_factor_page_allocator.release_cache(span)
+
+    def acquire_replayssm_recovery_bundle(self, bundle) -> None:
+        self.replayssm_recovery_bundle_pool.acquire(bundle)
+
+    def release_replayssm_recovery_bundle_reader(self, bundle) -> None:
+        self.replayssm_recovery_bundle_pool.release_reader(bundle)
+
+    def release_replayssm_recovery_bundle_cache(self, bundle) -> None:
+        self.replayssm_recovery_bundle_pool.release_cache(bundle)
+
+    def try_commit_replayssm_recovery_bundle(
+        self, req: Req, *, factor_span: ReplaySSMFactorSpan, cache_len: int
+    ):
+        """Commit only a no-flush sibling suffix; otherwise keep the old path."""
+        bundle_pool = self.replayssm_recovery_bundle_pool
+        source_key = req.mamba_recovery_source_key
+        source_prefix_len = req.mamba_recovery_source_prefix_len
+        if (
+            bundle_pool is None
+            or source_key is None
+            or source_prefix_len is None
+            or cache_len - source_prefix_len != factor_span.length
+        ):
+            return None
+        active_slot = self.translate_mamba_indices(req.mamba_pool_idx.view(-1))
+        return bundle_pool.commit(
+            source_key=source_key,
+            active_temporal=self.mamba_pool.mamba_cache.temporal,
+            active_conv=self.mamba_pool.mamba_cache.conv,
+            active_slot=int(active_slot[0]),
+            factor_span=factor_span,
+        )
+
+    def restore_replayssm_recovery_bundle(
+        self, bundle, dst_index: torch.Tensor
+    ) -> None:
+        physical = self.translate_mamba_indices(dst_index.view(-1))
+        self.replayssm_recovery_bundle_pool.restore(
+            bundle,
+            active_temporal=self.mamba_pool.mamba_cache.temporal,
+            active_conv=self.mamba_pool.mamba_cache.conv,
+            active_slot=int(physical[0]),
+        )
+
+    def restore_replayssm_recovery_bundles(
+        self, bundles: list, dst_indices: torch.Tensor
+    ) -> None:
+        physical = self.translate_mamba_indices(dst_indices.view(-1))
+        self.replayssm_recovery_bundle_pool.restore_many(
+            bundles,
+            active_temporal=self.mamba_pool.mamba_cache.temporal,
+            active_conv=self.mamba_pool.mamba_cache.conv,
+            active_slots=physical,
+        )
 
     def translate_mamba_indices(self, mamba_indices: torch.Tensor) -> torch.Tensor:
         """Virtual->physical mamba-slot translate. Identity for a static pool
@@ -1541,7 +1696,9 @@ class HybridReqToTokenPool(ReqToTokenPool):
                 assert mamba_ping_pong_track_buffer_to_keep in [
                     0,
                     1,
-                ], f"mamba_ping_pong_track_buffer_to_keep must be 0 or 1, {mamba_ping_pong_track_buffer_to_keep=}"
+                ], (
+                    f"mamba_ping_pong_track_buffer_to_keep must be 0 or 1, {mamba_ping_pong_track_buffer_to_keep=}"
+                )
                 # Avoid Python-list advanced indexing on a device tensor.
                 # The ping-pong buffer size is either 2 (normal) or 1 (spec decode).
                 if self.mamba_ping_pong_track_buffer_size == 2:
@@ -1582,10 +1739,11 @@ class HybridReqToTokenPool(ReqToTokenPool):
         if self.replayssm_factor_page_allocator is not None:
             req_idx = int(req.req_pool_idx)
             page = self._replayssm_factor_page_by_req[req_idx]
-            assert page != -1, f"request row {req_idx} has no ReplaySSM factor page"
-            self.replayssm_factor_page_allocator.free([page])
-            self._replayssm_factor_page_by_req[req_idx] = -1
-            self.req_index_to_replayssm_factor_page_mapping[req_idx] = 0
+            if page != -1:
+                self.replayssm_factor_page_allocator.free([page])
+                self._replayssm_factor_page_by_req[req_idx] = -1
+                self._replayssm_factor_owner_by_req[req_idx] = None
+                self.req_index_to_replayssm_factor_page_mapping[req_idx] = 0
         super().free(req)
 
     def clear(self):
@@ -1600,10 +1758,15 @@ class HybridReqToTokenPool(ReqToTokenPool):
             self.mamba_ckpt_pool.clear()
         self.req_index_to_mamba_index_mapping.zero_()
         if self.replayssm_factor_page_allocator is not None:
+            if self.replayssm_recovery_bundle_pool is not None:
+                self.replayssm_recovery_bundle_pool.clear()
             self.replayssm_factor_page_allocator.clear()
             self.req_index_to_replayssm_factor_page_mapping.zero_()
             self._replayssm_factor_page_by_req[:] = [-1] * len(
                 self._replayssm_factor_page_by_req
+            )
+            self._replayssm_factor_owner_by_req[:] = [None] * len(
+                self._replayssm_factor_owner_by_req
             )
         if self.enable_mamba_extra_buffer:
             self.req_index_to_mamba_ping_pong_track_buffer_mapping.zero_()
@@ -1866,7 +2029,9 @@ class MHATokenToKVPool(KVCache):
         self.v_head_dim = (
             swa_v_head_dim
             if swa_v_head_dim is not None
-            else v_head_dim if v_head_dim is not None else head_dim
+            else v_head_dim
+            if v_head_dim is not None
+            else head_dim
         )
 
         # Layout: NHD (default) | HND (SGLANG_USE_HND_KVCACHE) | vectorized_5d (ROCm AITER).
@@ -2889,9 +3054,9 @@ class MHATokenToKVPool(KVCache):
         if N == 0:
             return
 
-        assert (
-            self._kv_copy_config is not None
-        ), "KV copy not initialized. Set enable_kv_cache_copy=True in __init__"
+        assert self._kv_copy_config is not None, (
+            "KV copy not initialized. Set enable_kv_cache_copy=True in __init__"
+        )
 
         cfg = self._kv_copy_config
         cap = int(cfg.get("num_locs_upper", 256))
@@ -3690,9 +3855,9 @@ class HybridLinearKVPool(KVCache):
                 TokenToKVPoolClass = current_platform.get_mha_kv_pool_cls()
                 quant_method_kwarg = {}
             elif _is_npu:
-                assert not is_float4_e2m1fn_x2(
-                    dtype
-                ), "FP4 is not supported on NPU yet."
+                assert not is_float4_e2m1fn_x2(dtype), (
+                    "FP4 is not supported on NPU yet."
+                )
                 from sglang.srt.hardware_backend.npu.memory_pool_npu import (
                     NPUMHATokenToKVPool,
                 )
@@ -4454,13 +4619,13 @@ class DSATokenToKVPool(MLATokenToKVPool):
 
         if _is_hip:
             if aiter_can_use_preshuffle_paged_mqa():
-                assert (
-                    self.page_size % 16 == 0
-                ), f"HIP preshuffle requires page_size to be a multiple of 16, got {self.page_size}"
+                assert self.page_size % 16 == 0, (
+                    f"HIP preshuffle requires page_size to be a multiple of 16, got {self.page_size}"
+                )
             else:
-                assert (
-                    self.page_size == 1
-                ), f"HIP legacy DSA path requires page_size == 1, got {self.page_size}"
+                assert self.page_size == 1, (
+                    f"HIP legacy DSA path requires page_size == 1, got {self.page_size}"
+                )
         else:
             assert self.page_size == 64
         self.index_key_cache = self._create_index_key_cache()

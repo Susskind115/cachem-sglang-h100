@@ -22,7 +22,8 @@ free-slot bookkeeping.
 
 from __future__ import annotations
 
-from typing import Iterable, Iterator, Optional
+from dataclasses import dataclass
+from typing import Hashable, Iterable, Iterator, Optional
 
 import torch
 
@@ -97,6 +98,16 @@ class MambaSlotAllocator:
         )
 
 
+@dataclass(frozen=True)
+class ReplaySSMFactorSpan:
+    """Immutable reference to a frozen suffix in one ReplaySSM factor page."""
+
+    page_id: int
+    generation: int
+    offset: int
+    length: int
+
+
 class ReplaySSMFactorPageAllocator:
     """Host-side allocator for fixed-size ReplaySSM factor pages.
 
@@ -108,32 +119,161 @@ class ReplaySSMFactorPageAllocator:
         if size < 1:
             raise ValueError(f"factor page pool size must be >= 1, got {size}")
         self.size = size
+        self._generation = [0] * (size + 1)
         self.clear()
 
     def available_size(self) -> int:
         return len(self._free_pages)
 
-    def alloc(self, need_size: int) -> Optional[list[int]]:
+    def alloc(
+        self, need_size: int, owner: Optional[Hashable] = None
+    ) -> Optional[list[int]]:
         if need_size < 0:
             raise ValueError(f"need_size must be >= 0, got {need_size}")
         if need_size > len(self._free_pages):
             return None
         pages = [self._free_pages.pop() for _ in range(need_size)]
         self._free_set.difference_update(pages)
+        for page in pages:
+            self._generation[page] += 1
+            self._state[page] = "mutable"
+            self._owner[page] = owner
         return pages
+
+    def alloc_for_owners(self, owners: Iterable[Hashable]) -> Optional[list[int]]:
+        owners = list(owners)
+        pages = self.alloc(len(owners))
+        if pages is not None:
+            for page, owner in zip(pages, owners):
+                self._owner[page] = owner
+        return pages
+
+    def bind_owner(self, page: int, owner: Hashable) -> None:
+        self._validate_page(page)
+        if self._state[page] != "mutable":
+            raise ValueError(f"factor page {page} is not mutable")
+        current = self._owner[page]
+        if current is not None and current != owner:
+            raise ValueError(
+                f"factor page {page} is already owned by {current!r}, got {owner!r}"
+            )
+        self._owner[page] = owner
+
+    def freeze(
+        self,
+        page: int,
+        *,
+        owner: Hashable,
+        length: int,
+        offset: int = 0,
+    ) -> ReplaySSMFactorSpan:
+        """Transfer a request-owned mutable page to one immutable cache ref."""
+        self._validate_page(page)
+        if self._state[page] != "mutable":
+            raise ValueError(f"factor page {page} is not mutable")
+        if self._owner[page] != owner:
+            raise ValueError(
+                f"factor page {page} owner mismatch: expected {self._owner[page]!r}, "
+                f"got {owner!r}"
+            )
+        if offset < 0 or length <= 0:
+            raise ValueError(
+                f"factor span requires offset >= 0 and length > 0, got {offset=}, {length=}"
+            )
+        self._state[page] = "frozen"
+        self._owner[page] = None
+        self._cache_refs[page] = 1
+        return ReplaySSMFactorSpan(
+            page_id=page,
+            generation=self._generation[page],
+            offset=offset,
+            length=length,
+        )
+
+    def acquire(self, span: ReplaySSMFactorSpan) -> None:
+        self._validate_span(span)
+        self._reader_refs[span.page_id] += 1
+
+    def release_reader(self, span: ReplaySSMFactorSpan) -> None:
+        self._validate_span(span, allow_orphan=True)
+        page = span.page_id
+        if self._reader_refs[page] == 0:
+            raise ValueError(f"factor page {page} reader ref released twice")
+        self._reader_refs[page] -= 1
+        self._maybe_reclaim(page)
+
+    def add_cache_ref(self, span: ReplaySSMFactorSpan) -> None:
+        self._validate_span(span)
+        self._cache_refs[span.page_id] += 1
+
+    def release_cache(self, span: ReplaySSMFactorSpan) -> None:
+        self._validate_span(span, allow_orphan=True)
+        page = span.page_id
+        if self._cache_refs[page] == 0:
+            raise ValueError(f"factor page {page} cache ref released twice")
+        self._cache_refs[page] -= 1
+        self._maybe_reclaim(page)
+
+    def is_live(self, span: ReplaySSMFactorSpan) -> bool:
+        try:
+            self._validate_span(span, allow_orphan=True)
+        except ValueError:
+            return False
+        return True
+
+    def ref_counts(self, span: ReplaySSMFactorSpan) -> tuple[int, int]:
+        self._validate_span(span, allow_orphan=True)
+        return self._cache_refs[span.page_id], self._reader_refs[span.page_id]
 
     def free(self, pages: Iterable[int]):
         for page in pages:
             page = int(page)
-            if not 1 <= page <= self.size:
-                raise ValueError(
-                    f"factor page must be in [1, {self.size}], got {page}"
-                )
-            if page in self._free_set:
+            self._validate_page(page)
+            if self._state[page] == "free":
                 raise ValueError(f"factor page {page} was freed twice")
-            self._free_pages.append(page)
-            self._free_set.add(page)
+            if self._state[page] != "mutable":
+                raise ValueError(
+                    f"factor page {page} is frozen; release its cache ref instead"
+                )
+            self._reclaim(page)
+
+    def _validate_page(self, page: int) -> None:
+        if not 1 <= page <= self.size:
+            raise ValueError(f"factor page must be in [1, {self.size}], got {page}")
+
+    def _validate_span(
+        self, span: ReplaySSMFactorSpan, *, allow_orphan: bool = False
+    ) -> None:
+        self._validate_page(span.page_id)
+        page = span.page_id
+        if self._state[page] != "frozen":
+            raise ValueError(f"factor span references non-frozen page {page}")
+        if self._generation[page] != span.generation:
+            raise ValueError(
+                f"stale factor span for page {page}: generation {span.generation}, "
+                f"current {self._generation[page]}"
+            )
+        if not allow_orphan and self._cache_refs[page] == 0:
+            raise ValueError(f"factor page {page} has no cache owner")
+
+    def _maybe_reclaim(self, page: int) -> None:
+        if self._cache_refs[page] == 0 and self._reader_refs[page] == 0:
+            self._reclaim(page)
+
+    def _reclaim(self, page: int) -> None:
+        self._state[page] = "free"
+        self._owner[page] = None
+        self._cache_refs[page] = 0
+        self._reader_refs[page] = 0
+        self._free_pages.append(page)
+        self._free_set.add(page)
 
     def clear(self):
+        for page in range(1, self.size + 1):
+            self._generation[page] += 1
         self._free_pages = list(range(1, self.size + 1))
         self._free_set = set(self._free_pages)
+        self._state = ["reserved"] + ["free"] * self.size
+        self._owner: list[Optional[Hashable]] = [None] * (self.size + 1)
+        self._cache_refs = [0] * (self.size + 1)
+        self._reader_refs = [0] * (self.size + 1)

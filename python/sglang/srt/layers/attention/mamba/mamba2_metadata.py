@@ -49,6 +49,10 @@ class ForwardMetadata:
     # d/k/g use mamba_cache_indices. CUDA Graph captures a backend-owned static
     # buffer and refreshes only its contents before replay.
     replayssm_factor_page_indices: Optional[torch.Tensor] = None
+    # Short-extend continuation metadata. Rows are steps, columns are requests;
+    # values select packed extend tokens and the factor cursor for that step.
+    replayssm_continuation_token_indices: Optional[torch.Tensor] = None
+    replayssm_continuation_write_pos: Optional[torch.Tensor] = None
     # For topk > 1 eagle
     retrieve_next_token: Optional[torch.Tensor] = None
     retrieve_next_sibling: Optional[torch.Tensor] = None

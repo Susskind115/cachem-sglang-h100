@@ -943,6 +943,10 @@ class UnifiedHybridReqToTokenPool(HybridReqToTokenPool):
         enable_linear_replayssm: bool = False,
         linear_replayssm_cache_len: int = 16,
         linear_replayssm_factor_pool_mode: str = "fixed",
+        linear_replayssm_factor_pool_size: Optional[int] = None,
+        enable_linear_replayssm_shared_checkpoint_prefix_cache: bool = False,
+        linear_replayssm_shared_checkpoint_pool_size: int = 2,
+        linear_replayssm_recovery_endpoint_pool_size: int = 64,
         enable_linear_replayssm_spec: bool = False,
     ):
         # mamba_envelope_layout / speculative_eagle_topk / enable_linear_replayssm /
@@ -950,6 +954,10 @@ class UnifiedHybridReqToTokenPool(HybridReqToTokenPool):
         # enable_linear_replayssm_spec: accepted to match the parent signature but
         # NOT forwarded — the shared pool's conv/temporal state are fixed-shape views
         # (replayssm/spec are gated off under unified).
+        assert not enable_linear_replayssm_shared_checkpoint_prefix_cache, (
+            "ReplaySSM recovery bundles are not supported by the unified memory "
+            "pool layout"
+        )
         assert mamba_size == self._shared_mamba_size, (
             f"UnifiedHybridReqToTokenPool._init_mamba_pool: mamba_size={mamba_size} "
             f"!= unified_buffer.max_slots({self._mamba_sub_pool_name!r}) - 1 "
@@ -971,6 +979,8 @@ class UnifiedHybridReqToTokenPool(HybridReqToTokenPool):
         self.mamba_allocator = None
         self.mamba_map = {layer_id: i for i, layer_id in enumerate(mamba_layer_ids)}
         self.mamba_ckpt_pool = None  # int8 ckpt pool unused; None = feature off
+        self.replayssm_factor_page_allocator = None
+        self.replayssm_recovery_bundle_pool = None
         self.device = device
         # Sized by req_to_token's first dim (size + 1; row 0 is padding); self.size
         # would under-size by one row.

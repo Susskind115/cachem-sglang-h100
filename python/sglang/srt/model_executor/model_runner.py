@@ -447,9 +447,9 @@ class ModelRunner:
         )
 
         if self.ps.pp_size > 1:
-            assert (
-                self.support_pp
-            ), "Pipeline Parallel is not compatible with this model."
+            assert self.support_pp, (
+                "Pipeline Parallel is not compatible with this model."
+            )
 
         # For weight updates
         self.init_weight_updater()
@@ -1589,9 +1589,111 @@ class ModelRunner:
                     pool.translate_mamba_indices(forward_batch.mamba_cow_src_indices),
                     pool.translate_mamba_indices(forward_batch.mamba_cow_dst_indices),
                 )
+        if (
+            forward_batch.mamba_recovery_factor_pages is not None
+            and len(forward_batch.mamba_recovery_factor_pages) > 0
+        ):
+            spans = forward_batch.mamba_recovery_factor_spans
+            bundles = forward_batch.mamba_recovery_bundles
+            if bundles is not None:
+                bundle_positions = [
+                    index for index, bundle in enumerate(bundles) if bundle is not None
+                ]
+                if bundle_positions:
+                    if len(bundle_positions) == len(bundles):
+                        dst_indices = forward_batch.mamba_recovery_state_indices
+                    else:
+                        positions = torch.tensor(
+                            bundle_positions,
+                            dtype=torch.long,
+                            device=forward_batch.mamba_recovery_state_indices.device,
+                        )
+                        dst_indices = forward_batch.mamba_recovery_state_indices[
+                            positions
+                        ]
+                    pool.restore_replayssm_recovery_bundles(
+                        [bundles[index] for index in bundle_positions], dst_indices
+                    )
+            extend_lens = forward_batch.extend_seq_lens_cpu
+            cache_len = pool.mamba_pool.linear_replayssm_cache_len
+            use_continuation = (
+                self.server_args.linear_replayssm_factor_prefix_hit_mode
+                == "continuation"
+                and not pool.mamba_pool.replayssm_is_kda
+                and spans is not None
+                and len(spans) == forward_batch.batch_size
+                and all(
+                    span.offset == 0 and span.length == cache_len - 1 for span in spans
+                )
+                and extend_lens is not None
+                and len(extend_lens) == forward_batch.batch_size
+                and len(set(extend_lens)) == 1
+                and 1 <= extend_lens[0] <= min(cache_len, 4)
+                # State tracking consumes chunk-kernel checkpoints. Keep it on
+                # the eager recovery fallback until continuation can publish the
+                # same intermediate snapshots.
+                and forward_batch.mamba_track_mask is None
+            )
+            if use_continuation:
+                forward_batch.mamba_factor_continuation_tokens = extend_lens[0]
+            else:
+                from sglang.kernels.ops.attention.fla.replayssm_factor_recovery import (
+                    recover_replayssm_factor_suffix_all_layers,
+                )
+
+                state = pool.mamba_pool.mamba_cache
+                recover_replayssm_factor_suffix_all_layers(
+                    checkpoint_state=state.temporal,
+                    d_cache=state.replayssm_d,
+                    k_cache=state.replayssm_k,
+                    g_cache=state.replayssm_g,
+                    state_indices=pool.translate_mamba_indices(
+                        forward_batch.mamba_recovery_state_indices
+                    ),
+                    factor_page_indices=forward_batch.mamba_recovery_factor_pages,
+                    factor_lengths=forward_batch.mamba_recovery_factor_lengths,
+                    is_kda=pool.mamba_pool.replayssm_is_kda,
+                    dot_dtype=self.dtype,
+                )
+                for index, span in enumerate(spans):
+                    bundle = bundles[index] if bundles is not None else None
+                    if bundle is not None:
+                        pool.release_replayssm_recovery_bundle_reader(bundle)
+                    else:
+                        pool.release_replayssm_factor_reader(span)
         forward_batch.mamba_clear_indices = None
         forward_batch.mamba_cow_src_indices = None
         forward_batch.mamba_cow_dst_indices = None
+        if forward_batch.mamba_factor_continuation_tokens is None:
+            forward_batch.mamba_recovery_state_indices = None
+            forward_batch.mamba_recovery_factor_pages = None
+            forward_batch.mamba_recovery_factor_lengths = None
+            forward_batch.mamba_recovery_factor_spans = None
+            forward_batch.mamba_recovery_bundles = None
+
+    def _finalize_mamba_factor_continuation(self, forward_batch: ForwardBatch) -> None:
+        tokens = forward_batch.mamba_factor_continuation_tokens
+        if tokens is None:
+            return
+        pool = self.req_to_token_pool
+        assert isinstance(pool, HybridReqToTokenPool)
+        state_indices = pool.translate_mamba_indices(
+            forward_batch.mamba_recovery_state_indices
+        ).to(torch.long)
+        pool.mamba_pool.replayssm_write_pos[state_indices] = tokens - 1
+        bundles = forward_batch.mamba_recovery_bundles
+        for index, span in enumerate(forward_batch.mamba_recovery_factor_spans):
+            bundle = bundles[index] if bundles is not None else None
+            if bundle is not None:
+                pool.release_replayssm_recovery_bundle_reader(bundle)
+            else:
+                pool.release_replayssm_factor_reader(span)
+        forward_batch.mamba_recovery_state_indices = None
+        forward_batch.mamba_recovery_factor_pages = None
+        forward_batch.mamba_recovery_factor_lengths = None
+        forward_batch.mamba_recovery_factor_spans = None
+        forward_batch.mamba_recovery_bundles = None
+        forward_batch.mamba_factor_continuation_tokens = None
 
     def _forward_raw(
         self,
@@ -1657,6 +1759,7 @@ class ModelRunner:
                 )
             elif (
                 forward_batch.forward_mode.is_extend(include_draft_extend_v2=True)
+                and forward_batch.mamba_factor_continuation_tokens is None
                 and not isinstance(self.prefill_cuda_graph_runner, EagerRunner)
                 and self.prefill_cuda_graph_runner is not None
                 and self.prefill_cuda_graph_runner.can_run_graph(forward_batch)
@@ -1684,6 +1787,8 @@ class ModelRunner:
                 ret = self.eager_runner.execute(
                     forward_batch, pp_proxy_tensors=pp_proxy_tensors
                 )
+
+            self._finalize_mamba_factor_continuation(forward_batch)
 
             if (
                 forward_batch.global_num_tokens_cpu is not None

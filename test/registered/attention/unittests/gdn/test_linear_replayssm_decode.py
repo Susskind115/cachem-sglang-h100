@@ -435,6 +435,198 @@ class TestLinearReplaySSMDecode(CustomTestCase):
                 write_pos + 1,
             )
 
+    def test_factor_short_extend_reads_frozen_page_and_writes_private_tail(self):
+        for state_dtype in (torch.float32, torch.bfloat16):
+            for suffix_len in (1, 2, 3, 4):
+                with self.subTest(state_dtype=state_dtype, suffix_len=suffix_len):
+                    self._assert_factor_short_extend_suffix(suffix_len, state_dtype)
+
+    def _assert_factor_short_extend_suffix(self, suffix_len, state_dtype):
+        from sglang.kernels.ops.attention.fla.fused_recurrent import (
+            fused_recurrent_gated_delta_rule_packed_decode,
+        )
+        from sglang.kernels.ops.attention.fla.fused_recurrent_linear_replayssm import (
+            fused_recurrent_gdn_replayssm_short_extend,
+            fused_recurrent_linear_replayssm_decode,
+        )
+        from sglang.kernels.ops.attention.fla.replayssm_factor_recovery import (
+            recover_replayssm_factor_suffix_all_layers,
+        )
+
+        B, H, HV, K, V, L = 2, 2, 4, 32, 32, 4
+        device, dtype = "cuda", torch.float32
+        state_indices = torch.tensor([1, 2], device=device, dtype=torch.int32)
+        frozen_pages = torch.tensor([4, 3], device=device, dtype=torch.int32)
+        private_pages = torch.tensor([2, 1], device=device, dtype=torch.int32)
+        generator = torch.Generator(device=device).manual_seed(901)
+        initial = torch.zeros(3, HV, V, K, device=device, dtype=state_dtype)
+        initial[1:].normal_(generator=generator)
+        ref_state = initial.clone()
+        continuation_state = initial.clone()
+        d_cache = torch.zeros(5, HV, L, V, device=device, dtype=dtype)
+        k_cache = torch.zeros(5, H, L, K, device=device, dtype=dtype)
+        g_cache = torch.zeros(5, HV, L, device=device, dtype=torch.float32)
+        A_log = (torch.randn(HV, generator=generator, device=device) * 0.2).contiguous()
+        dt_bias = (
+            torch.randn(HV, generator=generator, device=device) * 0.1
+        ).contiguous()
+
+        # Produce an immutable L-1 factor suffix while the checkpoint stays at
+        # its original value, and advance the materialized reference in parallel.
+        for step in range(L - 1):
+            mixed, a, b = _build_inputs(B, H, HV, K, V, dtype, device, seed=910 + step)
+            ref_out = mixed.new_empty(B, 1, HV, V)
+            fused_recurrent_gated_delta_rule_packed_decode(
+                mixed_qkv=mixed,
+                a=a,
+                b=b,
+                A_log=A_log,
+                dt_bias=dt_bias,
+                scale=K**-0.5,
+                initial_state=ref_state,
+                out=ref_out,
+                ssm_state_indices=state_indices,
+                use_qk_l2norm_in_kernel=True,
+            )
+            replay_out = mixed.new_empty(B, 1, HV, V)
+            fused_recurrent_linear_replayssm_decode(
+                mixed_qkv=mixed,
+                a=a,
+                b=b,
+                A_log=A_log,
+                dt_bias=dt_bias,
+                scale=K**-0.5,
+                initial_state=continuation_state,
+                d_cache=d_cache,
+                k_cache=k_cache,
+                g_cache=g_cache,
+                out=replay_out,
+                ssm_state_indices=state_indices,
+                write_pos=torch.full((B,), step, device=device, dtype=torch.int32),
+                factor_page_indices=frozen_pages,
+                use_qk_l2norm_in_kernel=True,
+            )
+
+        frozen_d = d_cache[frozen_pages.long()].clone()
+        frozen_k = k_cache[frozen_pages.long()].clone()
+        frozen_g = g_cache[frozen_pages.long()].clone()
+
+        suffix_inputs = [
+            _build_inputs(B, H, HV, K, V, dtype, device, seed=920 + step)
+            for step in range(suffix_len)
+        ]
+        expected_steps = []
+        for mixed, a, b in suffix_inputs:
+            out = mixed.new_empty(B, 1, HV, V)
+            fused_recurrent_gated_delta_rule_packed_decode(
+                mixed_qkv=mixed,
+                a=a,
+                b=b,
+                A_log=A_log,
+                dt_bias=dt_bias,
+                scale=K**-0.5,
+                initial_state=ref_state,
+                out=out,
+                ssm_state_indices=state_indices,
+                use_qk_l2norm_in_kernel=True,
+            )
+            expected_steps.append(out[:, 0])
+
+        mixed = torch.stack([item[0] for item in suffix_inputs], dim=1).reshape(
+            B * suffix_len, -1
+        )
+        a = torch.stack([item[1] for item in suffix_inputs], dim=1).reshape(
+            B * suffix_len, HV
+        )
+        b = torch.stack([item[2] for item in suffix_inputs], dim=1).reshape(
+            B * suffix_len, HV
+        )
+        token_indices = (
+            torch.arange(B * suffix_len, device=device, dtype=torch.int64)
+            .reshape(B, suffix_len)
+            .T.contiguous()
+        )
+        write_pos = torch.tensor(
+            [[L - 1] * B] + [[step] * B for step in range(max(0, suffix_len - 1))],
+            device=device,
+            dtype=torch.int32,
+        )
+        sequential_state = continuation_state.clone()
+        sequential_d = d_cache.clone()
+        sequential_k = k_cache.clone()
+        sequential_g = g_cache.clone()
+        sequential_out = mixed.new_empty(1, B * suffix_len, HV, V)
+        for step in range(suffix_len):
+            fused_recurrent_linear_replayssm_decode(
+                mixed_qkv=mixed,
+                a=a,
+                b=b,
+                A_log=A_log,
+                dt_bias=dt_bias,
+                scale=K**-0.5,
+                initial_state=sequential_state,
+                d_cache=sequential_d,
+                k_cache=sequential_k,
+                g_cache=sequential_g,
+                out=sequential_out,
+                ssm_state_indices=state_indices,
+                write_pos=write_pos[step],
+                factor_page_indices=(frozen_pages if step == 0 else private_pages),
+                token_indices=token_indices[step],
+                use_qk_l2norm_in_kernel=True,
+            )
+        actual = fused_recurrent_gdn_replayssm_short_extend(
+            mixed_qkv=mixed,
+            a=a,
+            b=b,
+            A_log=A_log,
+            dt_bias=dt_bias,
+            scale=K**-0.5,
+            initial_state=continuation_state,
+            d_cache=d_cache,
+            k_cache=k_cache,
+            g_cache=g_cache,
+            ssm_state_indices=state_indices,
+            frozen_factor_page_indices=frozen_pages,
+            private_factor_page_indices=private_pages,
+            token_indices=token_indices,
+            write_pos=write_pos,
+        )
+        self.assertTrue(torch.equal(actual, sequential_out))
+        self.assertTrue(torch.equal(continuation_state, sequential_state))
+        self.assertTrue(torch.equal(d_cache, sequential_d))
+        self.assertTrue(torch.equal(k_cache, sequential_k))
+        self.assertTrue(torch.equal(g_cache, sequential_g))
+        expected = torch.stack(expected_steps, dim=1).reshape(1, B * suffix_len, HV, V)
+        torch.testing.assert_close(actual, expected, atol=2e-3, rtol=2e-3)
+        self.assertTrue(torch.equal(d_cache[frozen_pages.long()], frozen_d))
+        self.assertTrue(torch.equal(k_cache[frozen_pages.long()], frozen_k))
+        self.assertTrue(torch.equal(g_cache[frozen_pages.long()], frozen_g))
+
+        # Step zero is materialized into the checkpoint. Any remaining suffix
+        # tokens live on the private page and must recover the reference state.
+        pending_factors = suffix_len - 1
+        if pending_factors:
+            recover_replayssm_factor_suffix_all_layers(
+                checkpoint_state=continuation_state.unsqueeze(0),
+                d_cache=d_cache.unsqueeze(0),
+                k_cache=k_cache.unsqueeze(0),
+                g_cache=g_cache.unsqueeze(0),
+                state_indices=state_indices,
+                factor_page_indices=private_pages,
+                factor_lengths=torch.full(
+                    (B,), pending_factors, device=device, dtype=torch.int32
+                ),
+            )
+        state_atol = 4e-3 if state_dtype == torch.bfloat16 else 2e-3
+        state_rtol = 2e-2 if state_dtype == torch.bfloat16 else 2e-3
+        torch.testing.assert_close(
+            continuation_state[state_indices.long()],
+            ref_state[state_indices.long()],
+            atol=state_atol,
+            rtol=state_rtol,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

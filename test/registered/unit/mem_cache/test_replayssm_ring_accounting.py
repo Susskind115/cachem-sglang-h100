@@ -111,6 +111,48 @@ class TestReplaySSMFactorPageAllocator(CustomTestCase):
         with self.assertRaisesRegex(ValueError, "must be in"):
             allocator.free([0])
 
+    def test_freeze_reader_and_deferred_eviction(self):
+        allocator = ReplaySSMFactorPageAllocator(size=1)
+        page = allocator.alloc_for_owners([("req", 7)])[0]
+        span = allocator.freeze(page, owner=("req", 7), length=11)
+
+        allocator.acquire(span)
+        self.assertEqual(allocator.ref_counts(span), (1, 1))
+        allocator.release_cache(span)
+        self.assertEqual(allocator.available_size(), 0)
+        self.assertEqual(allocator.ref_counts(span), (0, 1))
+
+        allocator.release_reader(span)
+        self.assertEqual(allocator.available_size(), 1)
+        self.assertFalse(allocator.is_live(span))
+
+    def test_generation_rejects_stale_span_after_reuse(self):
+        allocator = ReplaySSMFactorPageAllocator(size=1)
+        page = allocator.alloc_for_owners(["first"])[0]
+        stale = allocator.freeze(page, owner="first", length=3)
+        allocator.release_cache(stale)
+
+        reused = allocator.alloc_for_owners(["second"])[0]
+        current = allocator.freeze(reused, owner="second", length=2)
+        self.assertEqual(stale.page_id, current.page_id)
+        self.assertNotEqual(stale.generation, current.generation)
+        with self.assertRaisesRegex(ValueError, "stale factor span"):
+            allocator.acquire(stale)
+
+    def test_owner_and_release_protocol(self):
+        allocator = ReplaySSMFactorPageAllocator(size=2)
+        page = allocator.alloc(1)[0]
+        allocator.bind_owner(page, (4, 9))
+        with self.assertRaisesRegex(ValueError, "owner mismatch"):
+            allocator.freeze(page, owner=(4, 8), length=1)
+
+        span = allocator.freeze(page, owner=(4, 9), length=1)
+        with self.assertRaisesRegex(ValueError, "frozen"):
+            allocator.free([page])
+        allocator.release_cache(span)
+        with self.assertRaisesRegex(ValueError, "non-frozen"):
+            allocator.release_cache(span)
+
 
 if __name__ == "__main__":
     import sys

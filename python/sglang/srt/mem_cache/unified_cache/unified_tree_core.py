@@ -639,7 +639,9 @@ class UnifiedTreeCore(UnifiedTreeCoreInterface):
             action,
         )
 
-    def _match_prefix_helper(self, key: RadixKey) -> tuple[
+    def _match_prefix_helper(
+        self, key: RadixKey
+    ) -> tuple[
         list[torch.Tensor],
         UnifiedTreeNode,
         UnifiedTreeNode,
@@ -1992,7 +1994,9 @@ class UnifiedTreeCore(UnifiedTreeCoreInterface):
         if host_lru.in_list(node):
             host_lru.remove_node(node)
         self.lru_lists[component_type].insert_mru(node)
-        self.component_evictable_size_[component_type] += len(value)
+        self.component_evictable_size_[component_type] += self.components_by_type[
+            component_type
+        ].value_len(node)
 
     def get_component_device_value(
         self, node_id: NodeId, component_type: ComponentType
@@ -2209,7 +2213,7 @@ class UnifiedTreeCore(UnifiedTreeCoreInterface):
                     continue
                 cd = n.component_data[ct]
                 if cd.value is not None:
-                    toks = len(cd.value)
+                    toks = self.components_by_type[ct].value_len(n)
                     if cd.lock_ref > 0:
                         protected += toks
                     else:
@@ -2369,9 +2373,7 @@ class UnifiedTreeCore(UnifiedTreeCoreInterface):
             for ct in self.component_types:
                 if ct == BASE_COMPONENT_TYPE:
                     continue
-                value = node.component_data[ct].value
-                if value is not None:
-                    total_aux_size += len(value)
+                total_aux_size += self.components_by_type[ct].value_len(node)
             for child in node.children.values():
                 stack.append(child)
         return total_size, total_aux_size

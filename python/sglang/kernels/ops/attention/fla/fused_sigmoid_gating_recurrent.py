@@ -65,8 +65,16 @@ def fused_sigmoid_gating_delta_rule_update_kernel(
     stride_rawk_slot: tl.constexpr = 0,
     stride_g_slot: tl.constexpr = 0,
     stride_beta_slot: tl.constexpr = 0,
+    factor_d=None,
+    factor_k=None,
+    factor_g=None,
+    factor_page_indices=None,
+    stride_factor_d_page: tl.constexpr = 0,
+    stride_factor_k_page: tl.constexpr = 0,
+    stride_factor_g_page: tl.constexpr = 0,
     MAX_CACHE_LEN: tl.constexpr = 0,
     CACHE_RING: tl.constexpr = False,
+    CACHE_FACTOR: tl.constexpr = False,
 ):
     """
     Fused kernel that combines sigmoid gating computation with recurrent delta rule update.
@@ -267,6 +275,29 @@ def fused_sigmoid_gating_delta_rule_update_kernel(
             b_q = b_q / (tl.sqrt(tl.sum(b_q * b_q) + 1e-6))
             b_k = b_k / (tl.sqrt(tl.sum(b_k * b_k) + 1e-6))
 
+        if CACHE_FACTOR:
+            factor_page = tl.load(factor_page_indices + i_n).to(tl.int64)
+            factor_valid = factor_page >= 0 and step_idx < MAX_CACHE_LEN
+            if i_v == 0:
+                tl.store(
+                    factor_g
+                    + factor_page * stride_factor_g_page
+                    + i_hv * MAX_CACHE_LEN
+                    + step_idx,
+                    b_g,
+                    mask=factor_valid,
+                )
+                if i_hv % (HV // H) == 0:
+                    tl.store(
+                        factor_k
+                        + factor_page * stride_factor_k_page
+                        + i_h * MAX_CACHE_LEN * K
+                        + step_idx * K
+                        + o_k,
+                        b_k.to(factor_k.dtype.element_ty),
+                        mask=factor_valid & mask_k,
+                    )
+
         b_q = b_q * scale
 
         # Apply gating to hidden state: h *= exp(g)
@@ -283,6 +314,19 @@ def fused_sigmoid_gating_delta_rule_update_kernel(
 
         # Update hidden state: h += k[:, None] * v[None, :]
         b_h += b_k[:, None] * b_v[None, :]
+
+        if CACHE_FACTOR:
+            factor_page = tl.load(factor_page_indices + i_n).to(tl.int64)
+            factor_valid = factor_page >= 0 and step_idx < MAX_CACHE_LEN
+            tl.store(
+                factor_d
+                + factor_page * stride_factor_d_page
+                + i_hv * MAX_CACHE_LEN * V
+                + step_idx * V
+                + o_v,
+                b_v.to(factor_d.dtype.element_ty),
+                mask=factor_valid & mask_v,
+            )
 
         # Compute output: o = sum(h * q, dim=0)
         b_o = tl.sum(b_h * b_q[:, None], 0)
@@ -360,6 +404,11 @@ def fused_sigmoid_gating_delta_rule_update(
     replayssm_rawk: Optional[torch.Tensor] = None,
     replayssm_g: Optional[torch.Tensor] = None,
     replayssm_beta: Optional[torch.Tensor] = None,
+    cache_factor: bool = False,
+    factor_d: Optional[torch.Tensor] = None,
+    factor_k: Optional[torch.Tensor] = None,
+    factor_g: Optional[torch.Tensor] = None,
+    factor_page_indices: Optional[torch.Tensor] = None,
 ):
     """
     Fused triton implementation of sigmoid gating delta rule update.
@@ -436,9 +485,36 @@ def fused_sigmoid_gating_delta_rule_update(
         stride_rawk_slot = replayssm_rawk.stride(0)
         stride_g_slot = replayssm_g.stride(0)
         stride_beta_slot = replayssm_beta.stride(0)
+        if cache_factor:
+            raise ValueError("cache_ring and cache_factor are mutually exclusive")
+    elif cache_factor:
+        stride_rawv_slot = stride_rawk_slot = stride_g_slot = stride_beta_slot = 0
+        assert (
+            factor_d is not None
+            and factor_k is not None
+            and factor_g is not None
+            and factor_page_indices is not None
+        ), "cache_factor requires factor d/k/g buffers and page indices"
+        assert factor_d.dim() == 4 and factor_k.dim() == 4 and factor_g.dim() == 3, (
+            "GDN factor buffers must be per-layer [page, head, token, dim] views"
+        )
+        assert factor_page_indices.shape == (N,), (
+            f"factor_page_indices must have shape {(N,)}, "
+            f"got {tuple(factor_page_indices.shape)}"
+        )
+        max_cache_len = factor_d.shape[-2]
+        assert factor_k.shape[-2] == max_cache_len
+        assert factor_g.shape[-1] == max_cache_len
+        stride_factor_d_page = factor_d.stride(0)
+        stride_factor_k_page = factor_k.stride(0)
+        stride_factor_g_page = factor_g.stride(0)
     else:
         max_cache_len = 0
         stride_rawv_slot = stride_rawk_slot = stride_g_slot = stride_beta_slot = 0
+    if not cache_factor:
+        stride_factor_d_page = 0
+        stride_factor_k_page = 0
+        stride_factor_g_page = 0
 
     fused_sigmoid_gating_delta_rule_update_kernel[grid](
         A_log=A_log,
@@ -497,8 +573,16 @@ def fused_sigmoid_gating_delta_rule_update(
         stride_rawk_slot=stride_rawk_slot,
         stride_g_slot=stride_g_slot,
         stride_beta_slot=stride_beta_slot,
+        factor_d=factor_d,
+        factor_k=factor_k,
+        factor_g=factor_g,
+        factor_page_indices=factor_page_indices,
+        stride_factor_d_page=stride_factor_d_page,
+        stride_factor_k_page=stride_factor_k_page,
+        stride_factor_g_page=stride_factor_g_page,
         MAX_CACHE_LEN=max_cache_len,
         CACHE_RING=cache_ring,
+        CACHE_FACTOR=cache_factor,
         num_warps=num_warps,
         num_stages=num_stages,
     )

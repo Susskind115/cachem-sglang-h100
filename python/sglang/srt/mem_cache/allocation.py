@@ -281,6 +281,33 @@ def alloc_req_slots(
             if tree_cache is not None and tree_cache.supports_mamba():
                 mamba_num = max(0, mamba_state_needed - mamba_available_size)
                 tree_cache.evict(EvictParams(num_tokens=0, mamba_num=mamba_num))
+        factor_allocator = req_to_token_pool.replayssm_factor_page_allocator
+        if factor_allocator is not None:
+            # Dynamic factor pages have an independent capacity. Bundle-backed
+            # endpoints do not consume full state slots, so state pressure no
+            # longer guarantees factor pressure; reclaim through the same mamba
+            # LRU until every newly admitted request can own one mutable page.
+            while factor_allocator.available_size() < num_reqs:
+                if tree_cache is None or not tree_cache.supports_mamba():
+                    break
+                before = factor_allocator.available_size()
+                need = num_reqs - before
+                factor_evict = getattr(tree_cache, "evict_replayssm_factor_pages", None)
+                evicted = (
+                    factor_evict(max(1, need))
+                    if factor_evict is not None
+                    else tree_cache.evict(
+                        EvictParams(num_tokens=0, mamba_num=max(1, need))
+                    ).mamba_num_evicted
+                )
+                if evicted == 0 or factor_allocator.available_size() == before:
+                    break
+            if factor_allocator.available_size() < num_reqs:
+                raise RuntimeError(
+                    "ReplaySSM factor page pool is exhausted after radix eviction: "
+                    f"need={num_reqs}, available={factor_allocator.available_size()}, "
+                    f"capacity={factor_allocator.size}."
+                )
     req_pool_indices = req_to_token_pool.alloc(reqs)
     if req_pool_indices is None:
         raise RuntimeError(

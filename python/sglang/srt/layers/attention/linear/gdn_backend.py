@@ -192,6 +192,12 @@ class GDNKernelDispatcher:
         self.supports_packed_decode = getattr(
             self.decode_kernel, "supports_packed_decode", False
         )
+        self.supports_factor_short_extend = isinstance(
+            self.decode_kernel, TritonGDNKernel
+        )
+        self.supports_factor_capture_extend = isinstance(
+            self.extend_kernel, TritonGDNKernel
+        )
 
         rank0_log(
             f"GDN kernel dispatcher: decode={self.decode_kernel.__class__.__name__}, "
@@ -265,6 +271,16 @@ class GDNKernelDispatcher:
             query_start_loc=query_start_loc,
             **kwargs,
         )
+
+    def factor_short_extend(self, *args, **kwargs) -> torch.Tensor:
+        if not self.supports_factor_short_extend:
+            raise RuntimeError("factor short-extend requires the Triton GDN backend")
+        return self.decode_kernel.factor_short_extend(*args, **kwargs)
+
+    def factor_capture_extend(self, *args, **kwargs) -> torch.Tensor:
+        if not self.supports_factor_capture_extend:
+            raise RuntimeError("factor capture requires the Triton GDN prefill backend")
+        return self.extend_kernel.factor_capture_extend(*args, **kwargs)
 
     def extend(
         self,
@@ -340,9 +356,9 @@ class GDNAttnBackend(MambaAttnBackendBase):
             model_runner.req_to_token_pool.mamba_pool.mamba_cache.conv[0].shape
         )
         if not is_cpu() and not is_npu():
-            assert (
-                self.conv_states_shape[-1] < FLA_CHUNK_SIZE
-            ), f"{self.conv_states_shape[-1]=} should be less than {FLA_CHUNK_SIZE}"
+            assert self.conv_states_shape[-1] < FLA_CHUNK_SIZE, (
+                f"{self.conv_states_shape[-1]=} should be less than {FLA_CHUNK_SIZE}"
+            )
 
         decode_backend = get_linear_attn_decode_backend()
         prefill_backend = get_linear_attn_prefill_backend()
@@ -358,6 +374,40 @@ class GDNAttnBackend(MambaAttnBackendBase):
 
     def init_forward_metadata(self, forward_batch: ForwardBatch):
         super().init_forward_metadata(forward_batch)
+        capture_tokens = forward_batch.mamba_factor_capture_tokens
+        if (
+            capture_tokens is not None
+            and self.kernel_dispatcher.supports_factor_capture_extend
+        ):
+            slots = self.forward_metadata.mamba_cache_indices.to(torch.long)
+            valid_slots = slots[slots >= 0]
+            if valid_slots.numel() > 0:
+                self.req_to_token_pool.mamba_pool.replayssm_write_pos[valid_slots] = (
+                    capture_tokens
+                )
+        continuation_tokens = forward_batch.mamba_factor_continuation_tokens
+        if continuation_tokens is not None:
+            batch_size = forward_batch.batch_size
+            token_offsets = torch.arange(
+                continuation_tokens, device=self.device, dtype=torch.int64
+            )[:, None]
+            sequence_starts = (
+                torch.arange(batch_size, device=self.device, dtype=torch.int64)
+                * continuation_tokens
+            )[None, :]
+            self.forward_metadata.replayssm_continuation_token_indices = (
+                sequence_starts + token_offsets
+            )
+            write_pos = (
+                torch.arange(
+                    continuation_tokens, device=self.device, dtype=torch.int32
+                )[:, None]
+                .expand(-1, batch_size)
+                .clone()
+                - 1
+            )
+            write_pos[0].copy_(forward_batch.mamba_recovery_factor_lengths)
+            self.forward_metadata.replayssm_continuation_write_pos = write_pos
         if self.forward_metadata.has_mamba_track_mask:
             self.forward_metadata.mamba_track_mask_indices = (
                 forward_batch.mamba_track_mask.nonzero(as_tuple=True)[0]
@@ -576,6 +626,34 @@ class GDNAttnBackend(MambaAttnBackendBase):
                 seq_lens_cpu=forward_batch.extend_seq_lens_cpu,
             ).transpose(0, 1)[:seq_len]
 
+        if forward_batch.mamba_factor_continuation_tokens is not None:
+            assert self.kernel_dispatcher.supports_factor_short_extend
+            assert not forward_metadata.has_mamba_track_mask
+            assert forward_metadata.replayssm_factor_page_indices is not None
+            core_attn_out = self.kernel_dispatcher.factor_short_extend(
+                mixed_qkv=mixed_qkv,
+                a=a,
+                b=b,
+                A_log=layer.A_log,
+                dt_bias=layer.dt_bias,
+                scale=layer.head_k_dim**-0.5,
+                ssm_states=ssm_states_contig,
+                cache_indices=state_cache_indices,
+                replayssm_d=mamba_cache_params.replayssm_d,
+                replayssm_k=mamba_cache_params.replayssm_k,
+                replayssm_g=mamba_cache_params.replayssm_g,
+                frozen_factor_page_indices=(forward_batch.mamba_recovery_factor_pages),
+                private_factor_page_indices=(
+                    forward_metadata.replayssm_factor_page_indices
+                ),
+                token_indices=(forward_metadata.replayssm_continuation_token_indices),
+                write_pos=forward_metadata.replayssm_continuation_write_pos,
+            )
+            if needs_state_gather:
+                conv_states[cache_indices] = conv_states_contig
+                ssm_states[cache_indices] = ssm_states_contig
+            return core_attn_out
+
         actual_seq_len = mixed_qkv.shape[0]
         qkv_dim = layer.q_dim + layer.k_dim + layer.v_dim
         if (is_cuda() or is_hip()) and qkv_dim <= MAX_FUSED_QKV_SPLIT_DIM:
@@ -597,6 +675,33 @@ class GDNAttnBackend(MambaAttnBackendBase):
             query = query.view(1, actual_seq_len, layer.num_q_heads, layer.head_q_dim)
             key = key.view(1, actual_seq_len, layer.num_k_heads, layer.head_k_dim)
             value = value.view(1, actual_seq_len, layer.num_v_heads, layer.head_v_dim)
+
+        if (
+            forward_batch.mamba_factor_capture_tokens is not None
+            and self.kernel_dispatcher.supports_factor_capture_extend
+        ):
+            assert not is_target_verify
+            assert not forward_metadata.has_mamba_track_mask
+            assert forward_metadata.replayssm_factor_page_indices is not None
+            core_attn_out = self.kernel_dispatcher.factor_capture_extend(
+                q=query,
+                k=key,
+                v=value,
+                a=a,
+                b=b,
+                A_log=layer.A_log,
+                dt_bias=layer.dt_bias,
+                ssm_states=ssm_states_contig,
+                cache_indices=state_cache_indices,
+                query_start_loc=query_start_loc,
+                factor_d=mamba_cache_params.replayssm_d,
+                factor_k=mamba_cache_params.replayssm_k,
+                factor_g=mamba_cache_params.replayssm_g,
+                factor_page_indices=(forward_metadata.replayssm_factor_page_indices),
+            )
+            if needs_state_gather:
+                conv_states[cache_indices] = conv_states_contig
+            return core_attn_out
 
         if is_target_verify:
             # ReplaySSM verify protocols: fold-every-commit (ring-write during
