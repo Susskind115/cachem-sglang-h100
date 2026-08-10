@@ -11,6 +11,7 @@ from sglang.srt.mem_cache.replayssm_recovery_bundle import (
 )
 from sglang.srt.mem_cache.replayssm_virtual_state import (
     ReplaySSMVirtualStateStore,
+    extend_replayssm_virtual_state,
     split_replayssm_virtual_state,
     virtual_state_from_recovery_bundle,
 )
@@ -504,6 +505,116 @@ def test_cache_owned_virtual_handle_generation_reuse_stress():
     for handle in stale_handles:
         with pytest.raises(ValueError, match="stale|not live"):
             store.resolve(handle, allow_orphan=True)
+    bundle_pool.release_cache(bundle)
+
+
+def test_virtual_state_publication_adopts_private_tail_ownership():
+    factor_allocator = ReplaySSMFactorPageAllocator(size=3)
+    temporal = torch.randn(1, 3, 2, 4, 4)
+    conv = [torch.randn(1, 3, 6, 3)]
+    bundle_pool = ReplaySSMRecoveryBundlePool(
+        checkpoint_capacity=1,
+        endpoint_capacity=1,
+        active_temporal=temporal,
+        active_conv=conv,
+        factor_allocator=factor_allocator,
+    )
+    base = _freeze_factor(factor_allocator, "base", 6)
+    bundle = bundle_pool.commit(
+        source_key="checkpoint",
+        active_temporal=temporal,
+        active_conv=conv,
+        active_slot=1,
+        factor_span=base,
+        checkpoint_seq_len=64,
+        logical_seq_len=70,
+    )
+    assert bundle is not None
+    descriptor = split_replayssm_virtual_state(
+        virtual_state_from_recovery_bundle(
+            bundle, conv_window_length=conv[0].shape[-1]
+        ),
+        prefix_pending_len=4,
+    ).prefix
+    tail = factor_allocator.freeze(
+        factor_allocator.alloc(1, owner="request")[0],
+        owner="request",
+        offset=4,
+        length=2,
+    )
+    extended = extend_replayssm_virtual_state(descriptor, tail_span=tail)
+    store = ReplaySSMVirtualStateStore(
+        capacity=1,
+        max_factor_spans=3,
+        bundle_pool=bundle_pool,
+        factor_allocator=factor_allocator,
+    )
+
+    handle = store.publish(extended, adopted_spans=(tail,))
+
+    assert handle is not None
+    assert store.resolve(handle) == extended
+    assert factor_allocator.ref_counts(base) == (2, 0)
+    assert factor_allocator.ref_counts(tail) == (1, 0)
+    store.acquire(handle)
+    store.release_cache(handle)
+    assert factor_allocator.ref_counts(base) == (1, 1)
+    assert factor_allocator.ref_counts(tail) == (0, 1)
+    store.release_reader(handle)
+    assert not factor_allocator.is_live(tail)
+    assert factor_allocator.ref_counts(base) == (1, 0)
+    bundle_pool.release_cache(bundle)
+
+
+def test_full_virtual_state_table_leaves_tail_ownership_with_caller():
+    factor_allocator = ReplaySSMFactorPageAllocator(size=3)
+    temporal = torch.randn(1, 3, 2, 4, 4)
+    conv = [torch.randn(1, 3, 6, 3)]
+    bundle_pool = ReplaySSMRecoveryBundlePool(
+        checkpoint_capacity=1,
+        endpoint_capacity=1,
+        active_temporal=temporal,
+        active_conv=conv,
+        factor_allocator=factor_allocator,
+    )
+    base = _freeze_factor(factor_allocator, "base", 6)
+    bundle = bundle_pool.commit(
+        source_key="checkpoint",
+        active_temporal=temporal,
+        active_conv=conv,
+        active_slot=1,
+        factor_span=base,
+        checkpoint_seq_len=64,
+        logical_seq_len=70,
+    )
+    assert bundle is not None
+    descriptor = split_replayssm_virtual_state(
+        virtual_state_from_recovery_bundle(
+            bundle, conv_window_length=conv[0].shape[-1]
+        ),
+        prefix_pending_len=4,
+    ).prefix
+    store = ReplaySSMVirtualStateStore(
+        capacity=1,
+        max_factor_spans=3,
+        bundle_pool=bundle_pool,
+        factor_allocator=factor_allocator,
+    )
+    occupied = store.publish(descriptor)
+    assert occupied is not None
+    tail = factor_allocator.freeze(
+        factor_allocator.alloc(1, owner="request")[0],
+        owner="request",
+        offset=4,
+        length=2,
+    )
+    extended = extend_replayssm_virtual_state(descriptor, tail_span=tail)
+
+    assert store.publish(extended, adopted_spans=(tail,)) is None
+    assert factor_allocator.ref_counts(tail) == (1, 0)
+    factor_allocator.release_cache(tail)
+    assert not factor_allocator.is_live(tail)
+    store.release_cache(occupied)
     bundle_pool.release_cache(bundle)
 
 

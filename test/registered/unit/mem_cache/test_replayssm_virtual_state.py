@@ -7,6 +7,7 @@ from sglang.srt.mem_cache.replayssm_virtual_state import (
     ReplaySSMConvRecoveryKind,
     ReplaySSMVirtualStateDescriptor,
     ReplaySSMVirtualStateTable,
+    extend_replayssm_virtual_state,
     reconstruct_replayssm_conv_window,
     slice_replayssm_factor_spans,
     split_replayssm_virtual_state,
@@ -114,6 +115,37 @@ def test_factor_chain_slice_changes_only_descriptors():
     sliced = slice_replayssm_factor_spans(spans, start=3, length=6)
     assert sliced == (_span(3, 7, 2), _span(7, 1, 4))
     assert spans == (_span(3, 4, 5), _span(7, 1, 6))
+
+
+def test_virtual_state_extension_builds_multi_page_endpoint_without_copy():
+    descriptor = ReplaySSMVirtualStateDescriptor(
+        checkpoint=ReplaySSMCheckpointRef(slot_id=2, generation=8),
+        factor_spans=(_span(3, 5, 2),),
+        conv_recovery=ReplaySSMConvRecoveryDescriptor(
+            kind=ReplaySSMConvRecoveryKind.BASE_WINDOW,
+            window_length=3,
+            base_conv_slot=3,
+            base_conv_generation=13,
+            base_tail_length=1,
+            input_spans=(_span(3, 5, 2),),
+        ),
+        pending_len=2,
+        logical_seq_len=102,
+    )
+    tail = _span(9, 2, 2)
+
+    extended = extend_replayssm_virtual_state(descriptor, tail_span=tail)
+
+    assert extended.factor_spans == (_span(3, 5, 2), tail)
+    assert extended.pending_len == 4
+    assert extended.logical_seq_len == 104
+    assert extended.conv_recovery.kind == ReplaySSMConvRecoveryKind.BASE_WINDOW
+    assert extended.conv_recovery.base_tail_length == 0
+    assert extended.conv_recovery.input_spans == (
+        _span(3, 6, 1),
+        _span(9, 2, 2),
+    )
+    assert descriptor.factor_spans == (_span(3, 5, 2),)
 
 
 @pytest.mark.parametrize(

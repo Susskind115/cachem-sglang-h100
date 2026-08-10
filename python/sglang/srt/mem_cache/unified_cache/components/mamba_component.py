@@ -284,7 +284,10 @@ class MambaComponent(TreeComponent):
         assert params.mamba_value is not None
         cd = node.component_data[self.component_type]
         physical_size = (
-            0 if params.mamba_recovery_bundle is not None else len(params.mamba_value)
+            0
+            if params.mamba_recovery_bundle is not None
+            or params.mamba_virtual_state is not None
+            else len(params.mamba_value)
         )
         if is_new_leaf:
             cd.value = params.mamba_value
@@ -294,6 +297,8 @@ class MambaComponent(TreeComponent):
                 cd.metadata[_REPLAYSSM_RECOVERY_BUNDLE_KEY] = (
                     params.mamba_recovery_bundle
                 )
+            if params.mamba_virtual_state is not None:
+                cd.metadata[_REPLAYSSM_VIRTUAL_STATE_KEY] = params.mamba_virtual_state
             self.tree_core.lru_lists[self.component_type].insert_mru(node)
             self.tree_core.component_evictable_size_[self.component_type] += (
                 physical_size
@@ -308,6 +313,8 @@ class MambaComponent(TreeComponent):
                 cd.metadata[_REPLAYSSM_RECOVERY_BUNDLE_KEY] = (
                     params.mamba_recovery_bundle
                 )
+            if params.mamba_virtual_state is not None:
+                cd.metadata[_REPLAYSSM_VIRTUAL_STATE_KEY] = params.mamba_virtual_state
             # move from host LRU to device LRU
             host_lru = self.tree_core.host_lru_lists[self.component_type]
             if host_lru.in_list(node):
@@ -710,11 +717,24 @@ class MambaComponent(TreeComponent):
         token_ids_len: int,
         is_finished: bool,
     ) -> Optional[int]:
-        if not is_finished and req.mamba_logical_cursor is not None:
-            # The request has no private temporal slot to donate. Keep its new
-            # KV suffix request-local until the cursor materializes; the matched
-            # endpoint remains protected by the request's existing radix lock.
-            return 0
+        if req.mamba_logical_cursor is not None:
+            if not is_finished:
+                # Unfinished logical cursors keep their private tail request-local.
+                return 0
+            handle = (
+                self.cache.req_to_token_pool.try_publish_replayssm_logical_endpoint(
+                    req, cache_len=token_ids_len
+                )
+            )
+            if handle is None:
+                return 0
+            insert_params.mamba_virtual_state = handle
+            insert_params.mamba_value = torch.tensor(
+                [handle.object_id],
+                dtype=torch.int64,
+                device=self.cache.req_to_token_pool.device,
+            )
+            return token_ids_len
         if self.cache.enable_mamba_extra_buffer:
             cache_len = req.mamba_last_track_seqlen
         else:
@@ -826,6 +846,17 @@ class MambaComponent(TreeComponent):
     ) -> None:
         if is_finished:
             if req.mamba_logical_cursor is not None:
+                mamba_value_inserted = (
+                    insert_result is not None and not insert_result.mamba_exist
+                )
+                if (
+                    insert_params is not None
+                    and insert_params.mamba_virtual_state is not None
+                    and not mamba_value_inserted
+                ):
+                    self.cache.req_to_token_pool.release_replayssm_virtual_state_cache(
+                        insert_params.mamba_virtual_state
+                    )
                 self.cache.req_to_token_pool.release_replayssm_logical_cursor(
                     req.mamba_logical_cursor
                 )

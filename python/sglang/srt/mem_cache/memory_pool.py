@@ -1390,7 +1390,7 @@ class HybridReqToTokenPool(ReqToTokenPool):
             )
             self.replayssm_virtual_state_store = ReplaySSMVirtualStateStore(
                 capacity=self.replayssm_factor_page_allocator.size,
-                max_factor_spans=1,
+                max_factor_spans=linear_replayssm_cache_len,
                 bundle_pool=self.replayssm_recovery_bundle_pool,
                 factor_allocator=self.replayssm_factor_page_allocator,
             )
@@ -1571,7 +1571,7 @@ class HybridReqToTokenPool(ReqToTokenPool):
         return self.req_index_to_replayssm_factor_page_mapping[req_indices]
 
     def freeze_replayssm_factor_page(
-        self, req: Req, *, valid_length: int
+        self, req: Req, *, valid_length: int, offset: int = 0
     ) -> ReplaySSMFactorSpan:
         """Donate a request's mutable factor page to the prefix cache."""
         allocator = self.replayssm_factor_page_allocator
@@ -1582,7 +1582,7 @@ class HybridReqToTokenPool(ReqToTokenPool):
         owner = self._replayssm_factor_owner_by_req[req_idx]
         if page == -1 or owner is None:
             raise RuntimeError(f"request row {req_idx} has no mutable factor page")
-        span = allocator.freeze(page, owner=owner, length=valid_length)
+        span = allocator.freeze(page, owner=owner, offset=offset, length=valid_length)
         self._replayssm_factor_page_by_req[req_idx] = -1
         self._replayssm_factor_owner_by_req[req_idx] = None
         self.req_index_to_replayssm_factor_page_mapping[req_idx] = 0
@@ -1607,6 +1607,52 @@ class HybridReqToTokenPool(ReqToTokenPool):
 
     def publish_replayssm_virtual_state(self, descriptor):
         return self.replayssm_virtual_state_store.publish(descriptor)
+
+    def try_publish_replayssm_logical_endpoint(self, req: Req, *, cache_len: int):
+        """Freeze a logical request's private tail into one cache-owned endpoint."""
+        cursor = req.mamba_logical_cursor
+        logical_pool = self.replayssm_logical_state_pool
+        store = self.replayssm_virtual_state_store
+        if cursor is None or logical_pool is None or store is None:
+            return None
+
+        descriptor = logical_pool.state_descriptor(cursor)
+        pending_len = logical_pool.pending_len(cursor)
+        logical_seq_len = logical_pool.logical_seq_len(cursor)
+        tail_length = pending_len - descriptor.pending_len
+        if (
+            tail_length <= 0
+            or pending_len >= logical_pool.cache_len
+            or logical_seq_len != cache_len
+        ):
+            return None
+
+        req_idx = int(req.req_pool_idx)
+        private_page = self._replayssm_factor_page_by_req[req_idx]
+        if private_page != logical_pool.factor_page(cursor):
+            raise ValueError("logical cursor and request factor pages do not match")
+
+        tail_span = self.freeze_replayssm_factor_page(
+            req, valid_length=tail_length, offset=descriptor.pending_len
+        )
+        from sglang.srt.mem_cache.replayssm_virtual_state import (
+            extend_replayssm_virtual_state,
+        )
+
+        extended = extend_replayssm_virtual_state(descriptor, tail_span=tail_span)
+        if extended.logical_seq_len != cache_len:
+            self.release_replayssm_factor_cache(tail_span)
+            raise ValueError(
+                "published logical endpoint length does not match cache key"
+            )
+        try:
+            handle = store.publish(extended, adopted_spans=(tail_span,))
+        except Exception:
+            self.release_replayssm_factor_cache(tail_span)
+            raise
+        if handle is None:
+            self.release_replayssm_factor_cache(tail_span)
+        return handle
 
     def acquire_replayssm_virtual_cursor(self, handle, *, logical_seq_len: int):
         store = self.replayssm_virtual_state_store

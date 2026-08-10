@@ -67,6 +67,7 @@ class InsertParams:
     mamba_value: Optional[torch.Tensor] = None
     mamba_factor_span: Optional[Any] = None
     mamba_recovery_bundle: Optional[Any] = None
+    mamba_virtual_state: Optional[Any] = None
 
     # SWA specific
     prev_prefix_len: int = 0

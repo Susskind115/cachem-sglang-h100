@@ -665,12 +665,6 @@ class UnifiedRadixCache(BasePrefixCache):
         if self.session.try_cache_finished_req(req, is_insert=is_insert, **kwargs):
             return
 
-        if req.mamba_logical_cursor is not None:
-            # The single-page POC retains the matched endpoint and drops only
-            # this request's uncached suffix. Publishing the extended logical
-            # endpoint requires the later multi-page descriptor mechanism.
-            is_insert = False
-
         if self.disable:
             kv_indices = self.req_to_token_pool.req_to_token[
                 req.req_pool_idx, :kv_len_to_handle

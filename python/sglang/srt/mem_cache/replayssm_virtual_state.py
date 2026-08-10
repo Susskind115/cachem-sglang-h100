@@ -338,8 +338,18 @@ class ReplaySSMVirtualStateStore:
         return tuple(unique.values())
 
     def publish(
-        self, descriptor: ReplaySSMVirtualStateDescriptor
+        self,
+        descriptor: ReplaySSMVirtualStateDescriptor,
+        *,
+        adopted_spans: tuple[ReplaySSMFactorSpan, ...] = (),
     ) -> ReplaySSMLogicalStateHandle | None:
+        """Publish a descriptor, optionally adopting existing cache ownership.
+
+        An adopted page already carries the cache ref created when a request
+        freezes its mutable tail. Successful publication transfers that ref to
+        this store instead of incrementing it. Failure leaves ownership with the
+        caller.
+        """
         if descriptor.conv_recovery.kind != ReplaySSMConvRecoveryKind.BASE_WINDOW:
             raise ValueError(
                 "cache-owned virtual state requires base-window conv recovery"
@@ -348,14 +358,27 @@ class ReplaySSMVirtualStateStore:
             return None
         self.bundle_pool.checkpoint_ref_count(descriptor.checkpoint)
         spans = self._unique_factor_spans(descriptor)
+        span_keys = {(span.page_id, span.generation) for span in spans}
+        adopted_keys = {(span.page_id, span.generation) for span in adopted_spans}
+        if len(adopted_keys) != len(adopted_spans):
+            raise ValueError("adopted factor pages must be unique")
+        if not adopted_keys.issubset(span_keys):
+            raise ValueError("adopted factor page is absent from the descriptor")
         for span in spans:
             if not self.factor_allocator.is_live(span):
                 raise ValueError("virtual state references a stale factor page")
+            if (
+                span.page_id,
+                span.generation,
+            ) in adopted_keys and self.factor_allocator.ref_counts(span)[0] == 0:
+                raise ValueError("adopted factor page has no cache owner")
 
         self.bundle_pool.acquire_checkpoint(descriptor.checkpoint)
         acquired_spans = []
         try:
             for span in spans:
+                if (span.page_id, span.generation) in adopted_keys:
+                    continue
                 self.factor_allocator.add_cache_ref(span)
                 acquired_spans.append(span)
             handle = self.table.publish(descriptor)
@@ -447,6 +470,40 @@ def slice_replayssm_factor_spans(
     if remaining_length:
         raise AssertionError("factor chain slicing did not consume the request")
     return tuple(result)
+
+
+def extend_replayssm_virtual_state(
+    descriptor: ReplaySSMVirtualStateDescriptor,
+    *,
+    tail_span: ReplaySSMFactorSpan,
+) -> ReplaySSMVirtualStateDescriptor:
+    """Append one immutable factor tail and describe the exact new endpoint."""
+    if tail_span.length < 1:
+        raise ValueError("virtual-state extension requires a non-empty factor tail")
+    factor_spans = descriptor.factor_spans + (tail_span,)
+    pending_len = descriptor.pending_len + tail_span.length
+    window_length = descriptor.conv_recovery.window_length
+    input_length = min(pending_len, window_length)
+    input_spans = slice_replayssm_factor_spans(
+        factor_spans, start=pending_len - input_length, length=input_length
+    )
+    base_tail_length = window_length - input_length
+    first_span = factor_spans[0]
+    return ReplaySSMVirtualStateDescriptor(
+        checkpoint=descriptor.checkpoint,
+        factor_spans=factor_spans,
+        conv_recovery=ReplaySSMConvRecoveryDescriptor(
+            kind=ReplaySSMConvRecoveryKind.BASE_WINDOW,
+            window_length=window_length,
+            base_conv_slot=(first_span.page_id if base_tail_length else None),
+            base_conv_generation=(first_span.generation if base_tail_length else None),
+            base_tail_length=base_tail_length,
+            input_spans=input_spans,
+        ),
+        pending_len=pending_len,
+        logical_seq_len=descriptor.logical_seq_len + tail_span.length,
+        layout_version=descriptor.layout_version,
+    )
 
 
 def virtual_state_from_recovery_bundle(

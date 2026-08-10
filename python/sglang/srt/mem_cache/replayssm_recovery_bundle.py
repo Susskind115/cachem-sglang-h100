@@ -403,7 +403,7 @@ class ReplaySSMLogicalStatePool:
         )
 
         self.virtual_state_table = ReplaySSMVirtualStateTable(
-            capacity=capacity, max_factor_spans=1
+            capacity=capacity, max_factor_spans=cache_len
         )
         self.conv_window_length = active_conv[0].shape[-1]
         self.conv = [
@@ -821,6 +821,13 @@ class ReplaySSMLogicalStatePool:
     def state_descriptor(self, cursor: ReplaySSMLogicalStateCursor):
         self._validate(cursor)
         return self._descriptor(cursor.slot_id)
+
+    def factor_page(self, cursor: ReplaySSMLogicalStateCursor) -> int:
+        self._validate(cursor)
+        page = self._factor_page[cursor.slot_id]
+        if page is None:
+            raise ValueError("logical cursor has not prepared its private factor page")
+        return page
 
     def available_size(self) -> int:
         return len(self._free_slots)

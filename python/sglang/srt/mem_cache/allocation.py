@@ -301,7 +301,11 @@ def alloc_req_slots(
                         EvictParams(num_tokens=0, mamba_num=max(1, need))
                     ).mamba_num_evicted
                 )
-                if evicted == 0 or factor_allocator.available_size() == before:
+                # One physical page can be referenced by several radix nodes.
+                # Evicting one owner may therefore make cache progress without
+                # immediately increasing the free-page count. Keep walking the
+                # finite LRU until a page is reclaimed or no owner can move.
+                if evicted == 0:
                     break
             if factor_allocator.available_size() < num_reqs:
                 raise RuntimeError(

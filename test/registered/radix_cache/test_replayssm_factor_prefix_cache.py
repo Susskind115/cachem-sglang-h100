@@ -8,6 +8,7 @@ from sglang.kernels.ops.attention.fla.replayssm_factor_recovery import (
 from sglang.srt.configs.mamba_utils import Mamba2CacheParams, Mamba2StateShape
 from sglang.srt.environ import envs
 from sglang.srt.managers.schedule_batch import Req
+from sglang.srt.mem_cache.allocation import alloc_req_slots
 from sglang.srt.mem_cache.allocator import TokenToKVPoolAllocator
 from sglang.srt.mem_cache.base_prefix_cache import EvictParams, MatchPrefixParams
 from sglang.srt.mem_cache.cache_init_params import CacheInitParams
@@ -94,8 +95,10 @@ def _build_cache(
     return tree, allocator, req_pool
 
 
-def _build_unified_cache(*, shared_checkpoints=False):
-    tree, allocator, req_pool = _build_cache(shared_checkpoints=shared_checkpoints)
+def _build_unified_cache(*, shared_checkpoints=False, logical_hits=False):
+    tree, allocator, req_pool = _build_cache(
+        shared_checkpoints=shared_checkpoints, logical_hits=logical_hits
+    )
     tree = UnifiedRadixCache(
         CacheInitParams(
             disable=False,
@@ -128,6 +131,88 @@ def _finish_req(tree, allocator, req_pool, req, cursor):
     tree.cache_finished_req(
         req, is_insert=True, kv_len_to_handle=len(req.origin_input_ids)
     )
+
+
+def _seed_unified_logical_bundle(tree, allocator, req_pool, *, rid_prefix):
+    state = req_pool.mamba_pool.mamba_cache
+    base_tokens = list(range(1, 65))
+    base = _make_req(f"{rid_prefix}-base", base_tokens)
+    req_pool.alloc([base])
+    req_pool.write(
+        (base.req_pool_idx, slice(0, len(base_tokens))),
+        allocator.alloc(len(base_tokens)),
+    )
+    state.temporal[:, base.mamba_pool_idx].normal_()
+    for conv_state in state.conv:
+        conv_state[:, base.mamba_pool_idx].normal_()
+    req_pool.mamba_pool.replayssm_write_pos[base.mamba_pool_idx] = 0
+    base.last_node = tree.root_node_handle()
+    base.cache_protected_len = 0
+    tree.cache_finished_req(base, is_insert=True, kv_len_to_handle=len(base_tokens))
+    req_pool.free(base)
+
+    branch_tokens = base_tokens + [701] * 6
+    branch = _make_req(f"{rid_prefix}-branch", branch_tokens)
+    req_pool.alloc([branch])
+    req_pool.write(
+        (branch.req_pool_idx, slice(0, len(branch_tokens))),
+        allocator.alloc(len(branch_tokens)),
+    )
+    match = tree.match_prefix(
+        MatchPrefixParams(
+            key=RadixKey(branch.origin_input_ids), req=branch, cow_mamba=True
+        )
+    )
+    assert len(match.device_indices) == len(base_tokens)
+    tree.inc_lock_ref(match.last_device_node)
+    req_pool.mamba_pool.copy_from(
+        branch.mamba_cow_src_index, branch.mamba_pool_idx.unsqueeze(0)
+    )
+    page = int(req_pool.req_index_to_replayssm_factor_page_mapping[branch.req_pool_idx])
+    state.replayssm_d[:, page].normal_()
+    state.replayssm_k[:, page].normal_()
+    state.replayssm_g[:, page].uniform_(-0.05, 0.0)
+    state.replayssm_conv_inputs[:, page].normal_()
+    for conv_state in state.conv:
+        conv_state[:, branch.mamba_pool_idx].normal_()
+    req_pool.mamba_pool.replayssm_write_pos[branch.mamba_pool_idx] = 6
+    branch.last_node = match.last_device_node
+    branch.cache_protected_len = len(base_tokens)
+    tree.cache_finished_req(branch, is_insert=True, kv_len_to_handle=len(branch_tokens))
+    req_pool.free(branch)
+    return branch_tokens
+
+
+def _prepare_unified_logical_extension(
+    tree, allocator, req_pool, *, rid, parent_tokens, suffix
+):
+    state = req_pool.mamba_pool.mamba_cache
+    tokens = parent_tokens + suffix
+    req = _make_req(rid, tokens)
+    match = tree.match_prefix(
+        MatchPrefixParams(key=RadixKey(req.origin_input_ids), req=req, cow_mamba=True)
+    )
+    assert len(match.device_indices) == len(parent_tokens)
+    assert req.mamba_logical_cursor is not None
+    tree.inc_lock_ref(match.last_device_node)
+    req_pool.alloc([req])
+    private_page = req_pool._replayssm_factor_page_by_req[int(req.req_pool_idx)]
+    logical_pool = req_pool.replayssm_logical_state_pool
+    descriptor = logical_pool.state_descriptor(req.mamba_logical_cursor)
+    logical_pool.prepare_many([req.mamba_logical_cursor], [private_page])
+    start = descriptor.pending_len
+    end = start + len(suffix)
+    state.replayssm_d[:, private_page, :, start:end].normal_()
+    state.replayssm_k[:, private_page, :, start:end].normal_()
+    state.replayssm_g[:, private_page, :, start:end].uniform_(-0.05, 0.0)
+    state.replayssm_conv_inputs[:, private_page, :, start:end].normal_()
+    logical_pool.advance_many([req.mamba_logical_cursor], len(suffix))
+    req_pool.write(
+        (req.req_pool_idx, slice(0, len(tokens))), allocator.alloc(len(tokens))
+    )
+    req.last_node = match.last_device_node
+    req.cache_protected_len = len(parent_tokens)
+    return req, tokens, private_page
 
 
 def test_exact_endpoint_donation_recovery_and_eviction():
@@ -519,6 +604,41 @@ def test_dynamic_factor_pool_capacity_is_independent_from_state_slots():
     assert state.replayssm_g.shape[1] == 33
 
 
+def test_factor_admission_evicts_past_shared_cache_refs():
+    _, _, req_pool = _build_cache(factor_pool_size=2, logical_hits=True)
+    factor_allocator = req_pool.replayssm_factor_page_allocator
+    first_page, pinned_page = factor_allocator.alloc_for_owners(["shared", "pinned"])
+    shared = factor_allocator.freeze(first_page, owner="shared", offset=0, length=4)
+    pinned = factor_allocator.freeze(pinned_page, owner="pinned", offset=0, length=4)
+    factor_allocator.add_cache_ref(shared)
+
+    class SharedRefEvictionTree:
+        def __init__(self):
+            self.calls = 0
+
+        @staticmethod
+        def supports_mamba():
+            return True
+
+        def evict_replayssm_factor_pages(self, _num_pages):
+            self.calls += 1
+            factor_allocator.release_cache(shared)
+            return 1
+
+    tree = SharedRefEvictionTree()
+    req = _make_req("factor-admission", [1, 2])
+    req.mamba_logical_cursor = object()
+
+    indices = alloc_req_slots(req_pool, [req], tree)
+
+    assert len(indices) == 1
+    assert tree.calls == 2
+    assert not factor_allocator.is_live(shared)
+    req_pool.free(req)
+    factor_allocator.release_cache(pinned)
+    assert factor_allocator.available_size() == factor_allocator.size
+
+
 def test_logical_bundle_hit_uses_no_temporal_slot_and_releases_on_finish():
     torch.manual_seed(41)
     tree, allocator, req_pool = _build_cache(shared_checkpoints=True, logical_hits=True)
@@ -618,3 +738,275 @@ def test_logical_bundle_hit_uses_no_temporal_slot_and_releases_on_finish():
     assert consumer.mamba_logical_cursor is None
     assert req_pool.replayssm_recovery_bundle_pool.ref_counts(bundle) == (1, 0)
     req_pool.free(consumer)
+
+
+def test_unified_logical_finish_publishes_multi_page_endpoint_for_rehit():
+    torch.manual_seed(47)
+    tree, allocator, req_pool = _build_unified_cache(
+        shared_checkpoints=True, logical_hits=True
+    )
+    state = req_pool.mamba_pool.mamba_cache
+    base_tokens = list(range(1, 65))
+
+    base = _make_req("publish-base", base_tokens)
+    req_pool.alloc([base])
+    req_pool.write(
+        (base.req_pool_idx, slice(0, len(base_tokens))),
+        allocator.alloc(len(base_tokens)),
+    )
+    state.temporal[:, base.mamba_pool_idx].normal_()
+    for conv_state in state.conv:
+        conv_state[:, base.mamba_pool_idx].normal_()
+    req_pool.mamba_pool.replayssm_write_pos[base.mamba_pool_idx] = 0
+    base.last_node = tree.root_node_handle()
+    base.cache_protected_len = 0
+    tree.cache_finished_req(base, is_insert=True, kv_len_to_handle=len(base_tokens))
+    req_pool.free(base)
+
+    branch_tokens = base_tokens + [701] * 6
+    branch = _make_req("publish-branch", branch_tokens)
+    req_pool.alloc([branch])
+    req_pool.write(
+        (branch.req_pool_idx, slice(0, len(branch_tokens))),
+        allocator.alloc(len(branch_tokens)),
+    )
+    branch_match = tree.match_prefix(
+        MatchPrefixParams(
+            key=RadixKey(branch.origin_input_ids), req=branch, cow_mamba=True
+        )
+    )
+    assert len(branch_match.device_indices) == len(base_tokens)
+    tree.inc_lock_ref(branch_match.last_device_node)
+    req_pool.mamba_pool.copy_from(
+        branch.mamba_cow_src_index, branch.mamba_pool_idx.unsqueeze(0)
+    )
+    branch_page = int(
+        req_pool.req_index_to_replayssm_factor_page_mapping[branch.req_pool_idx]
+    )
+    state.replayssm_d[:, branch_page].normal_()
+    state.replayssm_k[:, branch_page].normal_()
+    state.replayssm_g[:, branch_page].uniform_(-0.05, 0.0)
+    state.replayssm_conv_inputs[:, branch_page].normal_()
+    for conv_state in state.conv:
+        conv_state[:, branch.mamba_pool_idx].normal_()
+    req_pool.mamba_pool.replayssm_write_pos[branch.mamba_pool_idx] = 6
+    branch.last_node = branch_match.last_device_node
+    branch.cache_protected_len = len(base_tokens)
+    tree.cache_finished_req(branch, is_insert=True, kv_len_to_handle=len(branch_tokens))
+    req_pool.free(branch)
+
+    consumer_tokens = branch_tokens + [801, 802]
+    consumer = _make_req("publish-consumer", consumer_tokens)
+    consumer_match = tree.match_prefix(
+        MatchPrefixParams(
+            key=RadixKey(consumer.origin_input_ids), req=consumer, cow_mamba=True
+        )
+    )
+    assert len(consumer_match.device_indices) == len(branch_tokens)
+    assert consumer.mamba_logical_cursor is not None
+    tree.inc_lock_ref(consumer_match.last_device_node)
+    req_pool.alloc([consumer])
+    private_page = req_pool._replayssm_factor_page_by_req[int(consumer.req_pool_idx)]
+    logical_pool = req_pool.replayssm_logical_state_pool
+    logical_pool.prepare_many([consumer.mamba_logical_cursor], [private_page])
+    state.replayssm_d[:, private_page, :, 6:8].normal_()
+    state.replayssm_k[:, private_page, :, 6:8].normal_()
+    state.replayssm_g[:, private_page, :, 6:8].uniform_(-0.05, 0.0)
+    state.replayssm_conv_inputs[:, private_page, :, 6:8].normal_()
+    logical_pool.advance_many([consumer.mamba_logical_cursor], 2)
+    req_pool.write(
+        (consumer.req_pool_idx, slice(0, len(consumer_tokens))),
+        allocator.alloc(len(consumer_tokens)),
+    )
+    consumer.last_node = consumer_match.last_device_node
+    consumer.cache_protected_len = len(branch_tokens)
+    tree.cache_finished_req(
+        consumer, is_insert=True, kv_len_to_handle=len(consumer_tokens)
+    )
+
+    assert consumer.mamba_logical_cursor is None
+    assert req_pool._replayssm_factor_page_by_req[int(consumer.req_pool_idx)] == -1
+    req_pool.free(consumer)
+    published_match = tree.match_prefix(
+        MatchPrefixParams(key=RadixKey(array("q", consumer_tokens)))
+    )
+    assert len(published_match.device_indices) == len(consumer_tokens)
+    published_node = tree.tree_core.node_by_id(published_match.last_device_node)
+    metadata = published_node.component_data[ComponentType.MAMBA].metadata
+    handle = metadata["replayssm_virtual_state"]
+    descriptor = req_pool.replayssm_virtual_state_store.resolve(handle)
+    assert descriptor.pending_len == 8
+    assert descriptor.logical_seq_len == len(consumer_tokens)
+    assert len(descriptor.factor_spans) == 2
+    assert [span.length for span in descriptor.factor_spans] == [6, 2]
+
+    rehit = _make_req("publish-rehit", consumer_tokens + [901])
+    rehit_match = tree.match_prefix(
+        MatchPrefixParams(
+            key=RadixKey(rehit.origin_input_ids), req=rehit, cow_mamba=True
+        )
+    )
+    assert len(rehit_match.device_indices) == len(consumer_tokens)
+    assert rehit.mamba_logical_cursor is not None
+    assert logical_pool.state_descriptor(rehit.mamba_logical_cursor) == descriptor
+    req_pool.alloc([rehit])
+    rehit_page = req_pool._replayssm_factor_page_by_req[int(rehit.req_pool_idx)]
+    expected_d = torch.cat(
+        [
+            state.replayssm_d[
+                :, span.page_id, :, span.offset : span.offset + span.length
+            ]
+            for span in descriptor.factor_spans
+        ],
+        dim=-2,
+    )
+    expected_conv = torch.cat(
+        [
+            state.replayssm_conv_inputs[
+                :, span.page_id, :, span.offset : span.offset + span.length
+            ]
+            for span in descriptor.conv_recovery.input_spans
+        ],
+        dim=-1,
+    )
+    logical_pool.prepare_many([rehit.mamba_logical_cursor], [rehit_page])
+    torch.testing.assert_close(
+        state.replayssm_d[:, rehit_page, :, : descriptor.pending_len], expected_d
+    )
+    torch.testing.assert_close(
+        logical_pool.conv[0][:, rehit.mamba_logical_cursor.slot_id], expected_conv
+    )
+    req_pool.release_replayssm_logical_cursor(rehit.mamba_logical_cursor)
+    rehit.mamba_logical_cursor = None
+    req_pool.free(rehit)
+
+
+def test_unified_logical_publication_collision_reclaims_loser_tail():
+    torch.manual_seed(53)
+    tree, allocator, req_pool = _build_unified_cache(
+        shared_checkpoints=True, logical_hits=True
+    )
+    parent_tokens = _seed_unified_logical_bundle(
+        tree, allocator, req_pool, rid_prefix="collision"
+    )
+    first, child_tokens, _ = _prepare_unified_logical_extension(
+        tree,
+        allocator,
+        req_pool,
+        rid="collision-first",
+        parent_tokens=parent_tokens,
+        suffix=[801, 802],
+    )
+    second, second_tokens, _ = _prepare_unified_logical_extension(
+        tree,
+        allocator,
+        req_pool,
+        rid="collision-second",
+        parent_tokens=parent_tokens,
+        suffix=[801, 802],
+    )
+    assert second_tokens == child_tokens
+
+    tree.cache_finished_req(first, is_insert=True, kv_len_to_handle=len(child_tokens))
+    req_pool.free(first)
+    hit = tree.match_prefix(MatchPrefixParams(key=RadixKey(array("q", child_tokens))))
+    node = tree.tree_core.node_by_id(hit.last_device_node)
+    winner = node.component_data[ComponentType.MAMBA].metadata[
+        "replayssm_virtual_state"
+    ]
+    store = req_pool.replayssm_virtual_state_store
+    table_available = store.table.available_size()
+    factor_available = req_pool.replayssm_factor_page_allocator.available_size()
+
+    tree.cache_finished_req(second, is_insert=True, kv_len_to_handle=len(second_tokens))
+    assert second.mamba_logical_cursor is None
+    assert req_pool._replayssm_factor_page_by_req[int(second.req_pool_idx)] == -1
+    assert store.table.available_size() == table_available
+    assert req_pool.replayssm_factor_page_allocator.available_size() == (
+        factor_available + 1
+    )
+    req_pool.free(second)
+
+    repeated = tree.match_prefix(
+        MatchPrefixParams(key=RadixKey(array("q", child_tokens)))
+    )
+    repeated_node = tree.tree_core.node_by_id(repeated.last_device_node)
+    assert (
+        repeated_node.component_data[ComponentType.MAMBA].metadata[
+            "replayssm_virtual_state"
+        ]
+        == winner
+    )
+    assert store.table.is_live(winner)
+
+
+def test_unified_logical_publication_table_pressure_preserves_parent():
+    torch.manual_seed(59)
+    tree, allocator, req_pool = _build_unified_cache(
+        shared_checkpoints=True, logical_hits=True
+    )
+    branch_tokens = _seed_unified_logical_bundle(
+        tree, allocator, req_pool, rid_prefix="pressure"
+    )
+    seed, endpoint_tokens, _ = _prepare_unified_logical_extension(
+        tree,
+        allocator,
+        req_pool,
+        rid="pressure-seed",
+        parent_tokens=branch_tokens,
+        suffix=[811, 812],
+    )
+    tree.cache_finished_req(seed, is_insert=True, kv_len_to_handle=len(endpoint_tokens))
+    req_pool.free(seed)
+
+    endpoint_hit = tree.match_prefix(
+        MatchPrefixParams(key=RadixKey(array("q", endpoint_tokens)))
+    )
+    endpoint_node = tree.tree_core.node_by_id(endpoint_hit.last_device_node)
+    parent_handle = endpoint_node.component_data[ComponentType.MAMBA].metadata[
+        "replayssm_virtual_state"
+    ]
+    store = req_pool.replayssm_virtual_state_store
+    parent_descriptor = store.resolve(parent_handle)
+    filler_handles = []
+    while store.table.available_size():
+        handle = store.publish(parent_descriptor)
+        assert handle is not None
+        filler_handles.append(handle)
+
+    request, rejected_tokens, _ = _prepare_unified_logical_extension(
+        tree,
+        allocator,
+        req_pool,
+        rid="pressure-rejected",
+        parent_tokens=endpoint_tokens,
+        suffix=[821, 822],
+    )
+    factor_available = req_pool.replayssm_factor_page_allocator.available_size()
+    tree.cache_finished_req(
+        request, is_insert=True, kv_len_to_handle=len(rejected_tokens)
+    )
+    assert request.mamba_logical_cursor is None
+    assert req_pool._replayssm_factor_page_by_req[int(request.req_pool_idx)] == -1
+    assert req_pool.replayssm_factor_page_allocator.available_size() == (
+        factor_available + 1
+    )
+    assert store.table.available_size() == 0
+    assert store.table.is_live(parent_handle)
+    req_pool.free(request)
+
+    rejected_hit = tree.match_prefix(
+        MatchPrefixParams(key=RadixKey(array("q", rejected_tokens)))
+    )
+    assert len(rejected_hit.device_indices) == len(endpoint_tokens)
+    rejected_node = tree.tree_core.node_by_id(rejected_hit.last_device_node)
+    assert (
+        rejected_node.component_data[ComponentType.MAMBA].metadata[
+            "replayssm_virtual_state"
+        ]
+        == parent_handle
+    )
+
+    for handle in filler_handles:
+        store.release_cache(handle)
+    assert store.table.available_size() == len(filler_handles)
