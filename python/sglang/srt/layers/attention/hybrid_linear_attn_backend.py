@@ -56,8 +56,20 @@ class MambaAttnBackendBase(AttentionBackend):
             and type(self.req_to_token_pool).translate_mamba_indices
             is HybridReqToTokenPool.translate_mamba_indices
         )
-        self._fused_replayssm_metadata_requested = (
-            model_runner.server_args.linear_replayssm_metadata_mode == "fused"
+        replayssm_metadata_mode = (
+            model_runner.server_args.linear_replayssm_metadata_mode
+        )
+        self._fused_replayssm_metadata_requested = replayssm_metadata_mode in (
+            "fused",
+            "in_graph_mamba",
+            "in_graph",
+        )
+        self._in_graph_replayssm_metadata_requested = replayssm_metadata_mode in (
+            "in_graph_mamba",
+            "in_graph",
+        )
+        self._in_graph_full_attn_metadata_requested = (
+            replayssm_metadata_mode == "in_graph"
         )
         self.forward_metadata: ForwardMetadata = None
         self.state_indices_list = []
@@ -272,11 +284,53 @@ class MambaAttnBackendBase(AttentionBackend):
             forward_batch.forward_mode,
             forward_batch.spec_info,
             forward_batch.seq_lens_cpu if not in_capture else None,
+            seq_lens_device=forward_batch.seq_lens if not in_capture else None,
             num_padding=(
                 0 if in_capture else getattr(forward_batch, "num_padding", None)
             ),
             in_capture=in_capture,
             mamba_track_indices=getattr(forward_batch, "mamba_track_indices", None),
+        )
+
+    def init_forward_metadata_in_graph(self, forward_batch: ForwardBatch):
+        if (
+            not self._in_graph_replayssm_metadata_requested
+            or not forward_batch.forward_mode.is_decode_or_idle()
+        ):
+            return
+        mamba_pool = self.req_to_token_pool.mamba_pool
+        bs = forward_batch.batch_size
+        factor_pool_mode = mamba_pool.linear_replayssm_factor_pool_mode
+        factor_page_mapping = (
+            self.req_to_token_pool.req_index_to_replayssm_factor_page_mapping
+            if factor_pool_mode == "dynamic"
+            else None
+        )
+        factor_page_indices = (
+            self.replayssm_factor_page_indices_list[bs - 1]
+            if self.replayssm_factor_page_indices_list is not None
+            else None
+        )
+        is_kda = getattr(mamba_pool, "replayssm_is_kda", False)
+        fused_replayssm_replay_metadata(
+            req_pool_indices=forward_batch.req_pool_indices,
+            mamba_index_mapping=self.req_to_token_pool.req_index_to_mamba_index_mapping,
+            write_pos=mamba_pool.replayssm_write_pos,
+            force_flush=None,
+            seq_lens=None if is_kda else forward_batch.seq_lens,
+            factor_page_mapping=factor_page_mapping,
+            out_state_indices=self.state_indices_list[bs - 1],
+            out_write_pos=self.replayssm_write_pos_list[bs - 1],
+            out_force_flush=self.replayssm_force_flush_list[bs - 1],
+            out_factor_page_indices=factor_page_indices,
+            out_query_start_loc=self.query_start_loc_list[bs - 1],
+            valid_bs=bs,
+            total_bs=bs,
+            cache_len=mamba_pool.linear_replayssm_cache_len,
+            track_interval=get_exec().mamba.mamba_track_interval,
+            advance_cursor=True,
+            factor_pool_mode=factor_pool_mode,
+            valid_from_req_pool_indices=True,
         )
 
     def init_forward_metadata(self, forward_batch: ForwardBatch):
@@ -599,6 +653,7 @@ class MambaAttnBackendBase(AttentionBackend):
         forward_mode: ForwardMode,
         spec_info: Optional[SpecInput],
         seq_lens_cpu: Optional[torch.Tensor],
+        seq_lens_device: Optional[torch.Tensor] = None,
         num_padding: Optional[int] = None,
         in_capture: bool = False,
         mamba_track_indices: Optional[torch.Tensor] = None,
@@ -624,16 +679,34 @@ class MambaAttnBackendBase(AttentionBackend):
             and write_pos_buf is not None
             and forward_mode.is_decode_or_idle()
         )
+        reuse_in_graph_replayssm_metadata = (
+            use_fused_replayssm_metadata
+            and self._in_graph_replayssm_metadata_requested
+            and not in_capture
+        )
 
         replayssm_write_pos = None
         replayssm_force_flush = None
         replayssm_factor_page_indices = None
-        if use_fused_replayssm_metadata:
+        if reuse_in_graph_replayssm_metadata:
+            # The captured graph refreshes these pointer-stable buffers before
+            # the first model layer. Replay prep only publishes their views.
+            mamba_indices = self.state_indices_list[bs - 1]
+            replayssm_write_pos = self.replayssm_write_pos_list[bs - 1]
+            replayssm_force_flush = self.replayssm_force_flush_list[bs - 1]
+            if self.replayssm_factor_page_indices_list is not None:
+                replayssm_factor_page_indices = (
+                    self.replayssm_factor_page_indices_list[bs - 1]
+                )
+        elif use_fused_replayssm_metadata:
             static_wp = self.replayssm_write_pos_list[bs - 1]
             static_ff = self.replayssm_force_flush_list[bs - 1]
             force_flush_dev = None
+            flush_seq_lens_dev = None
             is_kda = getattr(mamba_pool, "replayssm_is_kda", False)
-            if not is_kda and not in_capture and seq_lens_cpu is not None:
+            if not is_kda and not in_capture and seq_lens_device is not None:
+                flush_seq_lens_dev = seq_lens_device[:bs]
+            elif not is_kda and not in_capture and seq_lens_cpu is not None:
                 force_flush_dev = self._replayssm_track_flush_mask(
                     seq_lens_cpu, bs
                 ).to(device=self.device, dtype=torch.int32)
@@ -652,6 +725,7 @@ class MambaAttnBackendBase(AttentionBackend):
                 mamba_index_mapping=self.req_to_token_pool.req_index_to_mamba_index_mapping,
                 write_pos=write_pos_buf,
                 force_flush=force_flush_dev,
+                seq_lens=flush_seq_lens_dev,
                 factor_page_mapping=factor_page_mapping,
                 out_state_indices=self.state_indices_list[bs - 1],
                 out_write_pos=static_wp,
@@ -660,6 +734,7 @@ class MambaAttnBackendBase(AttentionBackend):
                 valid_bs=bs - int(num_padding),
                 total_bs=bs,
                 cache_len=mamba_pool.linear_replayssm_cache_len,
+                track_interval=get_exec().mamba.mamba_track_interval,
                 advance_cursor=not in_capture,
                 factor_pool_mode=factor_pool_mode,
             )
@@ -689,6 +764,7 @@ class MambaAttnBackendBase(AttentionBackend):
         if (
             self.replayssm_factor_page_indices_list is not None
             and not use_fused_replayssm_metadata
+            and not reuse_in_graph_replayssm_metadata
         ):
             factor_page_indices = (
                 self.req_to_token_pool.get_replayssm_factor_page_indices(
@@ -718,6 +794,7 @@ class MambaAttnBackendBase(AttentionBackend):
         if (
             self.replayssm_write_pos_list is not None
             and not use_fused_replayssm_metadata
+            and not reuse_in_graph_replayssm_metadata
         ):
             static_wp = self.replayssm_write_pos_list[bs - 1]
             static_ff = self.replayssm_force_flush_list[bs - 1]
@@ -775,7 +852,11 @@ class MambaAttnBackendBase(AttentionBackend):
                         )
                         new_vals[inv] = next_for_valid.to(write_pos_buf.dtype)
                         write_pos_buf[uniq_slots] = new_vals
-        if forward_mode.is_decode_or_idle():
+        if reuse_in_graph_replayssm_metadata and forward_mode.is_decode_or_idle():
+            # query_start_loc is refreshed by the same first graph node as the
+            # ReplaySSM indices/cursor metadata.
+            pass
+        elif forward_mode.is_decode_or_idle():
             if num_padding == 0:
                 self.query_start_loc_list[bs - 1].copy_(
                     self.cached_cuda_graph_decode_query_start_loc[: bs + 1]
@@ -978,6 +1059,7 @@ class Mamba2AttnBackend(MambaAttnBackendBase):
             forward_batch.forward_mode,
             forward_batch.spec_info,
             forward_batch.seq_lens_cpu if not in_capture else None,
+            seq_lens_device=forward_batch.seq_lens if not in_capture else None,
             num_padding=(
                 0 if in_capture else getattr(forward_batch, "num_padding", None)
             ),
@@ -1078,6 +1160,20 @@ class HybridLinearAttnBackend(AttentionBackend):
         self.full_attn_backend = full_attn_backend
         self.linear_attn_backend = linear_attn_backend
         self.attn_backend_list = [full_attn_backend, linear_attn_backend]
+        self._in_graph_replayssm_metadata = getattr(
+            linear_attn_backend,
+            "_in_graph_replayssm_metadata_requested",
+            False,
+        )
+        if getattr(
+            linear_attn_backend,
+            "_in_graph_full_attn_metadata_requested",
+            False,
+        ):
+            # The full-attention child participates in the same graph-first
+            # metadata experiment. The attribute is intentionally private and
+            # defaults absent/False for every non-hybrid configuration.
+            full_attn_backend._linear_replayssm_in_graph_metadata = True
         self.token_to_kv_pool = full_attn_backend.token_to_kv_pool
         self.req_to_token_pool = full_attn_backend.req_to_token_pool
         self.max_context_len = getattr(full_attn_backend, "max_context_len", None)

@@ -36,6 +36,9 @@ import torch
 import tqdm
 from torch.profiler import ProfilerActivity, profile
 
+from sglang.kernels.ops.mamba.mamba_state_indices_triton import (
+    fused_replayssm_decode_graph_input_staging,
+)
 from sglang.srt.compilation import torch_compile_decoration
 from sglang.srt.compilation.torch_compile_decoration import set_torch_compile_config
 from sglang.srt.distributed.parallel_state import (
@@ -116,6 +119,20 @@ except ImportError:
     KTRANSFORMERS_AVAILABLE = False
 
 logger = logging.getLogger(__name__)
+
+_REPLAYSSM_GRAPH_INPUT_CORE_SLOTS = frozenset(
+    (
+        "input_ids",
+        "positions",
+        "out_cache_loc",
+        "req_pool_indices",
+        "seq_lens",
+        "mrope_positions",
+    )
+)
+_REPLAYSSM_GRAPH_INPUT_TRACK_SLOTS = frozenset(
+    ("mamba_track_indices", "mamba_track_mask")
+)
 
 if TYPE_CHECKING:
     from sglang.srt.model_executor.model_runner import ModelRunner
@@ -410,6 +427,10 @@ class DecodeCudaGraphRunner(BaseCudaGraphRunner):
             require_mlp_tp_gather=self.require_mlp_tp_gather,
             dp_size=self.dp_size,
             source=self.buffers,
+        )
+        self._use_replayssm_graph_input_staging = (
+            model_runner.server_args.linear_replayssm_metadata_mode == "in_graph"
+            and model_runner.spec_algorithm.is_none()
         )
 
         # --- backend ---------------------------------------------------
@@ -1229,14 +1250,73 @@ class DecodeCudaGraphRunner(BaseCudaGraphRunner):
                 bs=bs, num_tokens=padded_num_tokens
             )
 
-        self.buffer_registry.fill_from(
-            forward_batch,
-            raw_bs=raw_bs,
-            padded_bs=bs,
-            raw_num_tokens=raw_num_token,
-            padded_num_tokens=padded_num_tokens,
-            pp_proxy_tensors=pp_proxy_tensors,
-        )
+        if (
+            self._use_replayssm_graph_input_staging
+            and not is_ragged
+            and forward_batch.replayssm_text_mrope_from_positions
+        ):
+            # The in-graph metadata path needs these dynamic inputs in
+            # pointer-stable buffers. Stage them with fixed launch arguments so
+            # foreach_copy_ does not build and H2D-copy a host tensor list. The
+            # explicit ForwardBatch flag keeps multimodal mRoPE on the reference
+            # copy path.
+            has_mamba_track = (
+                forward_batch.mamba_track_indices is not None
+                and forward_batch.mamba_track_mask is not None
+                and buffers.mamba_track_indices is not None
+                and buffers.mamba_track_mask is not None
+            )
+            pre_staged_slot_names = _REPLAYSSM_GRAPH_INPUT_CORE_SLOTS
+            if has_mamba_track:
+                pre_staged_slot_names |= _REPLAYSSM_GRAPH_INPUT_TRACK_SLOTS
+            self.buffer_registry.fill_from(
+                forward_batch,
+                raw_bs=raw_bs,
+                padded_bs=bs,
+                raw_num_tokens=raw_num_token,
+                padded_num_tokens=padded_num_tokens,
+                pp_proxy_tensors=pp_proxy_tensors,
+                pre_staged_slot_names=pre_staged_slot_names,
+            )
+            fused_replayssm_decode_graph_input_staging(
+                src_input_ids=forward_batch.input_ids,
+                src_positions=forward_batch.positions,
+                src_out_cache_loc=forward_batch.out_cache_loc,
+                src_req_pool_indices=forward_batch.req_pool_indices,
+                src_seq_lens=forward_batch.seq_lens,
+                src_mamba_track_indices=(
+                    forward_batch.mamba_track_indices if has_mamba_track else None
+                ),
+                src_mamba_track_mask=(
+                    forward_batch.mamba_track_mask if has_mamba_track else None
+                ),
+                dst_input_ids=buffers.input_ids,
+                dst_positions=buffers.positions,
+                dst_out_cache_loc=buffers.out_cache_loc,
+                dst_req_pool_indices=buffers.req_pool_indices,
+                dst_seq_lens=buffers.seq_lens,
+                dst_mrope_positions=buffers.mrope_positions,
+                dst_mamba_track_indices=(
+                    buffers.mamba_track_indices if has_mamba_track else None
+                ),
+                dst_mamba_track_mask=(
+                    buffers.mamba_track_mask if has_mamba_track else None
+                ),
+                raw_bs=raw_bs,
+                padded_bs=bs,
+                raw_num_tokens=raw_num_token,
+                padded_num_tokens=padded_num_tokens,
+                seq_len_fill_value=self.seq_len_fill_value,
+            )
+        else:
+            self.buffer_registry.fill_from(
+                forward_batch,
+                raw_bs=raw_bs,
+                padded_bs=bs,
+                raw_num_tokens=raw_num_token,
+                padded_num_tokens=padded_num_tokens,
+                pp_proxy_tensors=pp_proxy_tensors,
+            )
 
         if (
             not is_ragged

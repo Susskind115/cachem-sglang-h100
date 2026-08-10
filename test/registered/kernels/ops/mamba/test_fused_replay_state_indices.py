@@ -27,6 +27,8 @@ import torch
 
 from sglang.kernels.ops.mamba.mamba_state_indices_triton import (
     fused_replay_state_indices,
+    fused_replayssm_decode_graph_input_staging,
+    fused_replayssm_replay_metadata,
 )
 from sglang.test.ci.ci_register import register_cuda_ci
 from sglang.test.test_utils import CustomTestCase
@@ -186,6 +188,248 @@ class TestFusedReplayStateIndices(CustomTestCase):
         torch.cuda.synchronize()
         self.assertTrue(torch.equal(out_ref, out_fused))
         self.assertTrue(torch.equal(req_ref, req_fused))
+
+
+@unittest.skipUnless(torch.cuda.is_available(), "requires CUDA (triton kernel)")
+class TestFusedReplaySSMMetadata(CustomTestCase):
+    def test_decode_graph_input_staging_with_padding(self):
+        device = torch.device("cuda")
+        raw_bs, padded_bs = 5, 8
+        raw_tokens, padded_tokens = 10, 16
+        seq_len_fill_value = 1
+
+        src_input_ids = torch.arange(raw_tokens, device=device) + 100
+        src_positions = torch.arange(raw_tokens, device=device) + 200
+        src_out_cache = torch.arange(
+            raw_tokens, dtype=torch.int32, device=device
+        ) + 300
+        src_req_pool = torch.arange(raw_bs, device=device) + 10
+        src_seq_lens = torch.arange(raw_bs, device=device) + 20
+        src_track_indices = torch.arange(raw_bs, device=device) + 30
+        src_track_mask = torch.tensor(
+            [True, False, True, True, False], device=device
+        )
+
+        dst_input_ids = torch.full((padded_tokens,), -7, device=device)
+        dst_positions = torch.full((padded_tokens,), -7, device=device)
+        dst_out_cache = torch.full(
+            (padded_tokens,), -7, dtype=torch.int32, device=device
+        )
+        dst_req_pool = torch.full((padded_bs,), -7, device=device)
+        dst_seq_lens = torch.full((padded_bs,), -7, device=device)
+        dst_mrope_positions = torch.full(
+            (3, padded_tokens), -7, device=device
+        )
+        dst_track_indices = torch.full((padded_bs,), -7, device=device)
+        dst_track_mask = torch.full(
+            (padded_bs,), True, dtype=torch.bool, device=device
+        )
+
+        fused_replayssm_decode_graph_input_staging(
+            src_input_ids=src_input_ids,
+            src_positions=src_positions,
+            src_out_cache_loc=src_out_cache,
+            src_req_pool_indices=src_req_pool,
+            src_seq_lens=src_seq_lens,
+            src_mamba_track_indices=src_track_indices,
+            src_mamba_track_mask=src_track_mask,
+            dst_input_ids=dst_input_ids,
+            dst_positions=dst_positions,
+            dst_out_cache_loc=dst_out_cache,
+            dst_req_pool_indices=dst_req_pool,
+            dst_seq_lens=dst_seq_lens,
+            dst_mrope_positions=dst_mrope_positions,
+            dst_mamba_track_indices=dst_track_indices,
+            dst_mamba_track_mask=dst_track_mask,
+            raw_bs=raw_bs,
+            padded_bs=padded_bs,
+            raw_num_tokens=raw_tokens,
+            padded_num_tokens=padded_tokens,
+            seq_len_fill_value=seq_len_fill_value,
+        )
+        torch.cuda.synchronize()
+
+        self.assertTrue(torch.equal(dst_input_ids[:raw_tokens], src_input_ids))
+        # input_ids is KEEP_PAD; the unused tail must not be touched.
+        self.assertTrue((dst_input_ids[raw_tokens:] == -7).all())
+        self.assertTrue(torch.equal(dst_positions[:raw_tokens], src_positions))
+        self.assertTrue((dst_positions[raw_tokens:] == 0).all())
+        self.assertTrue(torch.equal(dst_out_cache[:raw_tokens], src_out_cache))
+        self.assertTrue((dst_out_cache[raw_tokens:] == 0).all())
+        self.assertTrue(torch.equal(dst_req_pool[:raw_bs], src_req_pool))
+        self.assertTrue((dst_req_pool[raw_bs:] == 0).all())
+        self.assertTrue(torch.equal(dst_seq_lens[:raw_bs], src_seq_lens))
+        self.assertTrue((dst_seq_lens[raw_bs:] == seq_len_fill_value).all())
+        for axis in range(3):
+            self.assertTrue(
+                torch.equal(dst_mrope_positions[axis, :raw_tokens], src_positions)
+            )
+            self.assertTrue((dst_mrope_positions[axis, raw_tokens:] == 0).all())
+        self.assertTrue(
+            torch.equal(dst_track_indices[:raw_bs], src_track_indices)
+        )
+        self.assertTrue((dst_track_indices[raw_bs:] == 0).all())
+        self.assertTrue(torch.equal(dst_track_mask[:raw_bs], src_track_mask))
+        self.assertFalse(dst_track_mask[raw_bs:].any())
+
+    def test_device_seq_lens_force_flush_matches_reference(self):
+        device = torch.device("cuda")
+        total_bs, valid_bs = 7, 5
+        cache_len, track_interval = 16, 8
+        req_pool = torch.tensor([1, 2, 3, 4, 5, 99, 98], device=device)
+        mapping = torch.arange(160, dtype=torch.int32, device=device) + 10
+        write_pos = torch.zeros(256, dtype=torch.int32, device=device)
+        state_slots = mapping[req_pool[:valid_bs]].to(torch.long)
+        write_pos[state_slots] = torch.tensor(
+            [0, 7, 15, 3, 14], dtype=torch.int32, device=device
+        )
+        seq_lens = torch.tensor(
+            [7, 8, 9, 16, 17, 1, 1], dtype=torch.int32, device=device
+        )
+        out_state = torch.full((total_bs,), -99, dtype=torch.int32, device=device)
+        out_pos = torch.full_like(out_state, -99)
+        out_flush = torch.full_like(out_state, -99)
+
+        returned = fused_replayssm_replay_metadata(
+            req_pool_indices=req_pool,
+            mamba_index_mapping=mapping,
+            write_pos=write_pos,
+            force_flush=None,
+            seq_lens=seq_lens,
+            factor_page_mapping=None,
+            out_state_indices=out_state,
+            out_write_pos=out_pos,
+            out_force_flush=out_flush,
+            out_factor_page_indices=None,
+            valid_bs=valid_bs,
+            total_bs=total_bs,
+            cache_len=cache_len,
+            track_interval=track_interval,
+            advance_cursor=True,
+            factor_pool_mode="fixed",
+        )
+        torch.cuda.synchronize()
+
+        self.assertTrue(
+            torch.equal(
+                out_state,
+                torch.tensor([11, 12, 13, 14, 15, -1, -1], device=device),
+            )
+        )
+        self.assertTrue(
+            torch.equal(
+                returned,
+                torch.tensor([11, 12, 13, 14, 15, -1, -1], device=device),
+            )
+        )
+        self.assertTrue(
+            torch.equal(
+                out_pos,
+                torch.tensor([0, 7, 15, 3, 14, 0, 0], device=device),
+            )
+        )
+        self.assertTrue(
+            torch.equal(
+                out_flush,
+                torch.tensor([0, 1, 0, 1, 0, 0, 0], device=device),
+            )
+        )
+        # Forced flushes (slots 12/14) and natural wrap (slot 13) reset to zero.
+        self.assertTrue(
+            torch.equal(
+                write_pos[state_slots],
+                torch.tensor([1, 0, 0, 0, 15], device=device),
+            )
+        )
+
+    def test_in_graph_padded_dynamic_pages_and_query_start(self):
+        device = torch.device("cuda")
+        total_bs, valid_bs = 7, 4
+        cache_len, track_interval = 8, 4
+        # Graph replay zero-fills padded request rows. The in-graph path must
+        # derive the live width from this device buffer, not a captured scalar.
+        req_pool = torch.tensor([4, 2, 7, 5, 0, 0, 0], device=device)
+        mapping = torch.arange(160, dtype=torch.int32, device=device) + 20
+        factor_page_mapping = (
+            torch.arange(160, dtype=torch.int32, device=device) * 3 + 100
+        )
+        write_pos = torch.zeros(256, dtype=torch.int32, device=device)
+        state_slots = mapping[req_pool[:valid_bs]].to(torch.long)
+        write_pos[state_slots] = torch.tensor(
+            [0, 3, 7, 5], dtype=torch.int32, device=device
+        )
+        seq_lens = torch.tensor(
+            [3, 4, 9, 12, 1, 1, 1], dtype=torch.int32, device=device
+        )
+        out_state = torch.full((total_bs,), -99, dtype=torch.int32, device=device)
+        out_pos = torch.full_like(out_state, -99)
+        out_flush = torch.full_like(out_state, -99)
+        out_factor_page = torch.full_like(out_state, -99)
+        out_query_start = torch.full(
+            (total_bs + 1,), -99, dtype=torch.int32, device=device
+        )
+
+        fused_replayssm_replay_metadata(
+            req_pool_indices=req_pool,
+            mamba_index_mapping=mapping,
+            write_pos=write_pos,
+            force_flush=None,
+            seq_lens=seq_lens,
+            factor_page_mapping=factor_page_mapping,
+            out_state_indices=out_state,
+            out_write_pos=out_pos,
+            out_force_flush=out_flush,
+            out_factor_page_indices=out_factor_page,
+            out_query_start_loc=out_query_start,
+            valid_bs=total_bs,
+            total_bs=total_bs,
+            cache_len=cache_len,
+            track_interval=track_interval,
+            advance_cursor=True,
+            factor_pool_mode="dynamic",
+            valid_from_req_pool_indices=True,
+        )
+        torch.cuda.synchronize()
+
+        self.assertTrue(
+            torch.equal(
+                out_state,
+                torch.tensor([24, 22, 27, 25, -1, -1, -1], device=device),
+            )
+        )
+        self.assertTrue(
+            torch.equal(
+                out_pos,
+                torch.tensor([0, 3, 7, 5, 0, 0, 0], device=device),
+            )
+        )
+        self.assertTrue(
+            torch.equal(
+                out_flush,
+                torch.tensor([0, 1, 0, 1, 0, 0, 0], device=device),
+            )
+        )
+        # Dynamic pages intentionally gather row 0 for padded requests, matching
+        # the eager path after its req_pool_indices padding zero-fill.
+        self.assertTrue(
+            torch.equal(
+                out_factor_page,
+                torch.tensor([112, 106, 121, 115, 100, 100, 100], device=device),
+            )
+        )
+        self.assertTrue(
+            torch.equal(
+                out_query_start,
+                torch.tensor([0, 1, 2, 3, 4, 4, 4, 4], device=device),
+            )
+        )
+        # Requests 2 and 5 force-flush; request 7 wraps naturally at cache_len.
+        self.assertTrue(
+            torch.equal(
+                write_pos[state_slots],
+                torch.tensor([1, 0, 0, 0], device=device),
+            )
+        )
 
 
 if __name__ == "__main__":

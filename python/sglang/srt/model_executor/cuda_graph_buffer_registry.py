@@ -388,6 +388,7 @@ class CudaGraphBufferRegistry:
         raw_num_tokens: int,
         padded_num_tokens: int,
         pp_proxy_tensors: Optional[Any] = None,
+        pre_staged_slot_names: Optional[frozenset[str]] = None,
     ) -> None:
         """Copy FB → registry buffers.
 
@@ -404,7 +405,13 @@ class CudaGraphBufferRegistry:
         Slots whose FB attribute (or ``source_fn`` result) is ``None`` are
         silently skipped (the FB doesn't carry that field for the current
         request).
+
+        ``pre_staged_slot_names`` identifies slots already filled by a fused
+        caller-owned kernel. Their padding reset and regular copy are both
+        skipped; the caller is responsible for preserving the slot's complete
+        padding-policy contract.
         """
+        pre_staged_slot_names = pre_staged_slot_names or frozenset()
         ctx = FillContext(
             raw_bs=raw_bs,
             padded_bs=padded_bs,
@@ -415,7 +422,11 @@ class CudaGraphBufferRegistry:
 
         # Phase 1: reset padded regions where it matters.
         for slot in self._slots.values():
-            if not slot.enabled or slot.buffer is None:
+            if (
+                not slot.enabled
+                or slot.buffer is None
+                or slot.name in pre_staged_slot_names
+            ):
                 continue
             raw_n = slot._raw_n(raw_bs, raw_num_tokens)
             padded_n = slot._padded_n(padded_bs, padded_num_tokens)
@@ -427,7 +438,12 @@ class CudaGraphBufferRegistry:
         cpu_dsts: List[torch.Tensor] = []
         cpu_srcs: List[torch.Tensor] = []
         for slot in self._slots.values():
-            if not slot.enabled or slot.buffer is None or not slot.copy_from_fb:
+            if (
+                not slot.enabled
+                or slot.buffer is None
+                or not slot.copy_from_fb
+                or slot.name in pre_staged_slot_names
+            ):
                 continue
             if slot.source_fn is not None:
                 # Structured / side-sourced slot: source comes from a nested FB

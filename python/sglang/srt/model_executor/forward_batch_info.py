@@ -586,6 +586,7 @@ class ForwardBatch(ForwardBatchDeepSeekMHAMixin):
 
     # For Qwen2-VL
     mrope_positions: torch.Tensor = None
+    replayssm_text_mrope_from_positions: bool = False
 
     # For two-batch overlap
     tbo_parent_token_range: Optional[Tuple[int, int]] = None
@@ -1160,6 +1161,20 @@ class ForwardBatch(ForwardBatchDeepSeekMHAMixin):
         return mrope_positions
 
     def _compute_mrope_positions(self, model_runner: ModelRunner, batch: ScheduleBatch):
+        if (
+            model_runner.server_args.linear_replayssm_metadata_mode == "in_graph"
+            and self.forward_mode.is_decode()
+            and all(mm_input is None for mm_input in batch.multimodal_inputs)
+        ):
+            # Text-only Qwen3.5 uses one scalar position on all three mRoPE
+            # axes. Reuse the device-resident clamp_position result instead of
+            # rebuilding [3, B] through a Python loop and pageable H2D copy.
+            # Decode graph staging materializes this zero-stride view into its
+            # pointer-stable [3, captured_bs] input buffer.
+            self.mrope_positions = self.positions.unsqueeze(0).expand(3, -1)
+            self.replayssm_text_mrope_from_positions = True
+            return
+
         # batch_size * [3 * seq_len]
         batch_size = self.seq_lens_cpu.shape[0]
         mrope_positions_list = [[]] * batch_size

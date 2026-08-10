@@ -386,6 +386,49 @@ class FlashAttentionBackend(AttentionBackend):
         return {"sfq": q_descale, "sfk": k_sf, "sfv": v_sf}
 
     def init_forward_metadata_in_graph(self, forward_batch: ForwardBatch) -> None:
+        if self._use_linear_replayssm_in_graph_metadata(forward_batch):
+            # Replay reads pointer-stable request/length buffers. Build the
+            # dynamic cache lengths and page table as the first graph nodes,
+            # instead of launching this metadata kernel from Python each step.
+            bs = forward_batch.batch_size
+            metadata = self.decode_cuda_graph_metadata[bs]
+            normal_decode_set_metadata(
+                metadata.cache_seqlens_int32,
+                metadata.cu_seqlens_k,
+                metadata.page_table,
+                self.req_to_token,
+                forward_batch.req_pool_indices[:bs],
+                self.decode_cuda_graph_metadata["strided_indices"],
+                self.max_num_pages,
+                forward_batch.seq_lens[:bs],
+                0,
+                self.page_size,
+                metadata.swa_page_table,
+                (
+                    self.token_to_kv_pool
+                    if self.use_sliding_window_kv_pool
+                    else None
+                ),
+                v2p_page_table=(
+                    self._unified_hooks.v2p_page_table
+                    if self._unified_dense
+                    else None
+                ),
+                kernel_page_multiplier=self._unified_hooks.kernel_page_multiplier,
+            )
+            # Build FA3's scheduler metadata once at the graph head and share it
+            # across all full-attention layers. Without this hoist each layer
+            # records its own prepare_varlen_num_blocks node.
+            scheduler_metadata = self._compute_scheduler_metadata(
+                bs,
+                self.max_context_len,
+                metadata.cache_seqlens_int32,
+                metadata.cu_seqlens_q,
+            )
+            if scheduler_metadata is not None:
+                metadata.scheduler_metadata = scheduler_metadata
+            return
+
         # Single-CG has no Python between steps, so one capturable kernel updates
         # the persistent metadata.
         if not forward_batch.forward_mode.is_draft_extend_v2():
@@ -411,6 +454,17 @@ class FlashAttentionBackend(AttentionBackend):
             swa_out_cache_loc=(
                 metadata.swa_out_cache_loc if mapping is not None else None
             ),
+        )
+
+    def _use_linear_replayssm_in_graph_metadata(
+        self, forward_batch: ForwardBatch
+    ) -> bool:
+        return bool(
+            getattr(self, "_linear_replayssm_in_graph_metadata", False)
+            and forward_batch.forward_mode.is_decode_or_idle()
+            and forward_batch.spec_info is None
+            and not self.is_prefill_aware_swa
+            and not self.has_local_attention
         )
 
     def _in_graph_full_to_swa_index_mapping(self) -> Optional[torch.Tensor]:
@@ -501,13 +555,21 @@ class FlashAttentionBackend(AttentionBackend):
                 seq_lens_cpu=seq_lens_cpu,
                 out_cache_loc=out_cache_loc,
             )
+            if self._use_linear_replayssm_in_graph_metadata(forward_batch):
+                # Without host-side max_seq_len_k, FA3's precomputed scheduler
+                # metadata cannot be safely refreshed. Leaving it unset makes
+                # each captured attention call plan from the live cache lengths.
+                self.forward_metadata.scheduler_metadata = None
 
             if forward_mode.is_decode_or_idle() and spec_info is None:
                 # Local attention and scheduler metadata require capture-time slice sizing.
                 # Both depend on data already filled by replay above.
                 metadata = self.decode_cuda_graph_metadata[bs]
                 self._maybe_update_local_attn_metadata_for_capture(metadata, bs)
-                if self._sched_meta_buf is not None:
+                if (
+                    self._sched_meta_buf is not None
+                    and not self._use_linear_replayssm_in_graph_metadata(forward_batch)
+                ):
                     sched = self._compute_scheduler_metadata(
                         bs,
                         max(metadata.max_seq_len_k, 1),
@@ -526,6 +588,9 @@ class FlashAttentionBackend(AttentionBackend):
                 # falling back to 1. Restore the correct upper bound so the kernel
                 # sees num_tokens_per_req (not 1) for all replays of this graph.
                 self.forward_metadata.max_seq_len_q = num_tokens // bs
+        elif self._use_linear_replayssm_in_graph_metadata(forward_batch):
+            self.forward_metadata = self.decode_cuda_graph_metadata[bs]
+            self.forward_metadata_spec_decode_expand = None
         else:
             # A stale non-None seq_lens_cpu buffer would under-size max_seq_pages
             # (stale page-table rows -> OOB); force None under sync-free.

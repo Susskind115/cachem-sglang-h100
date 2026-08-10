@@ -290,6 +290,36 @@ class TestFillFromAndExtract(unittest.TestCase):
             )
         )
 
+    def test_pre_staged_slots_skip_copy_and_padding_reset(self):
+        r = self._build_registry()
+        r.get_slot("req_pool_indices").buffer.fill_(77)
+        r.get_slot("seq_lens").buffer.fill_(88)
+        fb = _MiniForwardBatch(
+            batch_size=2,
+            input_ids=torch.arange(4, dtype=torch.int64),
+            req_pool_indices=torch.tensor([3, 1], dtype=torch.int64),
+            seq_lens=torch.tensor([10, 11], dtype=torch.int32),
+            out_cache_loc=torch.arange(4, dtype=torch.int64) + 100,
+            positions=torch.arange(4, dtype=torch.int64),
+        )
+
+        r.fill_from(
+            fb,
+            raw_bs=2,
+            padded_bs=4,
+            raw_num_tokens=4,
+            padded_num_tokens=8,
+            pre_staged_slot_names=frozenset(("req_pool_indices", "seq_lens")),
+        )
+
+        self.assertTrue((r.get_slot("req_pool_indices").buffer == 77).all())
+        self.assertTrue((r.get_slot("seq_lens").buffer == 88).all())
+        self.assertTrue(
+            torch.equal(
+                r.get_slot("out_cache_loc").buffer[:4], fb.out_cache_loc
+            )
+        )
+
     def test_extract_buffer_returns_fb_view(self):
         r = self._build_registry()
         fb = _MiniForwardBatch(

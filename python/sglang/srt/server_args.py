@@ -2596,8 +2596,8 @@ class ServerArgs:
     linear_replayssm_metadata_mode: A[
         str,
         Arg(
-            help="ReplaySSM CUDA Graph replay metadata implementation. reference uses the PyTorch operation chain; fused uses one Triton kernel for normal decode.",
-            choices=["reference", "fused"],
+            help="ReplaySSM CUDA Graph replay metadata implementation. reference uses the PyTorch operation chain; fused uses one eager Triton kernel; in_graph_mamba captures only device-driven ReplaySSM metadata; in_graph also captures hybrid full-attention metadata.",
+            choices=["reference", "fused", "in_graph_mamba", "in_graph"],
         ),
         NS("exec.mamba"),
     ] = "reference"
@@ -6206,15 +6206,19 @@ class ServerArgs:
                     "decode prototype and does not support speculative decoding."
                 )
 
-        if self.linear_replayssm_metadata_mode == "fused":
+        if self.linear_replayssm_metadata_mode in (
+            "fused",
+            "in_graph_mamba",
+            "in_graph",
+        ):
             if not self.enable_linear_replayssm:
                 raise ValueError(
-                    "--linear-replayssm-metadata-mode=fused requires "
+                    "--linear-replayssm-metadata-mode=fused/in_graph_mamba/in_graph requires "
                     "--enable-linear-replayssm."
                 )
             if self.speculative_algorithm is not None:
                 raise ValueError(
-                    "--linear-replayssm-metadata-mode=fused does not support "
+                    "--linear-replayssm-metadata-mode=fused/in_graph_mamba/in_graph does not support "
                     "speculative decoding."
                 )
 
