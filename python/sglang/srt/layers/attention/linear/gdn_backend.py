@@ -1,4 +1,5 @@
 import copy
+from dataclasses import dataclass
 from typing import Optional, Tuple, Union
 
 import torch
@@ -35,6 +36,22 @@ if is_cuda() or is_hip():
     )
 
 MAX_FUSED_QKV_SPLIT_DIM = 8192
+
+
+@dataclass(frozen=True)
+class _MixedExtendSubset:
+    forward_batch: ForwardBatch
+    metadata: object
+    token_indices: torch.Tensor
+
+
+@dataclass(frozen=True)
+class _MixedExtendPlan:
+    source_batch: ForwardBatch
+    source_metadata: object
+    logical: _MixedExtendSubset
+    physical: _MixedExtendSubset
+
 
 if is_cuda():
     from sglang.srt.layers.attention.mamba.causal_conv1d import (
@@ -434,9 +451,11 @@ class GDNAttnBackend(MambaAttnBackendBase):
                 model_runner.device,
             )
         )
+        self._mixed_extend_plan: Optional[_MixedExtendPlan] = None
 
     def init_forward_metadata(self, forward_batch: ForwardBatch):
         super().init_forward_metadata(forward_batch)
+        self._mixed_extend_plan = None
         logical = forward_batch.mamba_logical_cursors is not None
         if logical:
             logical_rows = forward_batch.mamba_logical_row_indices
@@ -823,53 +842,41 @@ class GDNAttnBackend(MambaAttnBackendBase):
             torch.tensor(subset_starts, dtype=torch.int32, device=device),
         )
 
-    def forward_extend(
-        self,
-        layer: RadixLinearAttention,
-        forward_batch: ForwardBatch,
-        mixed_qkv: Union[torch.Tensor, Tuple[torch.Tensor, ...]],
-        a: torch.Tensor,
-        b: torch.Tensor,
-        **kwargs,
-    ):
+    def _build_mixed_extend_plan(
+        self, forward_batch: ForwardBatch
+    ) -> _MixedExtendPlan:
         logical_rows_cpu = forward_batch.mamba_logical_row_indices_cpu
-        mixed = (
-            forward_batch.mamba_logical_cursors is not None
-            and logical_rows_cpu is not None
-            and len(logical_rows_cpu) != forward_batch.batch_size
-        )
-        if not mixed:
-            return self._forward_extend_impl(
-                layer, forward_batch, mixed_qkv, a, b, **kwargs
-            )
-        assert isinstance(mixed_qkv, torch.Tensor)
+        if logical_rows_cpu is None:
+            raise RuntimeError("mixed logical ReplaySSM extend requires logical rows")
         extend_lens = forward_batch.extend_seq_lens_cpu
         if extend_lens is None or len(extend_lens) != forward_batch.batch_size:
             raise RuntimeError(
                 "mixed logical ReplaySSM extend requires one length per batch row"
             )
+
         logical_row_set = set(logical_rows_cpu)
         physical_rows_cpu = [
             row
             for row in range(forward_batch.batch_size)
             if row not in logical_row_set
         ]
+        device = forward_batch.extend_seq_lens.device
         logical_tokens, logical_query_start = self._packed_sequence_subset(
-            logical_rows_cpu, extend_lens, mixed_qkv.device
+            logical_rows_cpu, extend_lens, device
         )
         physical_tokens, physical_query_start = self._packed_sequence_subset(
-            physical_rows_cpu, extend_lens, mixed_qkv.device
+            physical_rows_cpu, extend_lens, device
         )
         original_metadata = self.forward_metadata
 
-        def run_subset(
+        def build_subset(
             rows_cpu: list[int],
             token_indices: torch.Tensor,
             query_start_loc: torch.Tensor,
             *,
             logical: bool,
-        ) -> torch.Tensor:
-            rows = torch.tensor(rows_cpu, dtype=torch.long, device=mixed_qkv.device)
+        ) -> _MixedExtendSubset:
+            rows = torch.tensor(rows_cpu, dtype=torch.long, device=device)
             subset_batch = copy.copy(forward_batch)
             subset_batch.batch_size = len(rows_cpu)
             subset_batch.extend_seq_lens_cpu = [extend_lens[row] for row in rows_cpu]
@@ -892,7 +899,7 @@ class GDNAttnBackend(MambaAttnBackendBase):
                     range(len(rows_cpu))
                 )
                 subset_batch.mamba_logical_row_indices = torch.arange(
-                    len(rows_cpu), dtype=torch.long, device=mixed_qkv.device
+                    len(rows_cpu), dtype=torch.long, device=device
                 )
                 subset_metadata.mamba_cache_indices = (
                     original_metadata.mamba_cache_indices[rows]
@@ -915,9 +922,7 @@ class GDNAttnBackend(MambaAttnBackendBase):
                 subset_batch.mamba_logical_factor_lengths = None
                 subset_batch.mamba_factor_continuation_tokens = None
                 if forward_batch.mamba_track_mask is not None:
-                    subset_batch.mamba_track_mask = forward_batch.mamba_track_mask[
-                        rows
-                    ]
+                    subset_batch.mamba_track_mask = forward_batch.mamba_track_mask[rows]
                 if forward_batch.mamba_track_indices is not None:
                     subset_batch.mamba_track_indices = (
                         forward_batch.mamba_track_indices[rows]
@@ -976,29 +981,75 @@ class GDNAttnBackend(MambaAttnBackendBase):
                         maybe_build_flashinfer_checkpoint_plan(
                             subset_batch, subset_metadata, self.device
                         )
-            self.forward_metadata = subset_metadata
-            return self._forward_extend_impl(
-                layer,
-                subset_batch,
-                mixed_qkv[token_indices],
-                a[token_indices],
-                b[token_indices],
-                **kwargs,
+            return _MixedExtendSubset(
+                forward_batch=subset_batch,
+                metadata=subset_metadata,
+                token_indices=token_indices,
             )
 
-        try:
-            logical_output = run_subset(
+        return _MixedExtendPlan(
+            source_batch=forward_batch,
+            source_metadata=original_metadata,
+            logical=build_subset(
                 logical_rows_cpu,
                 logical_tokens,
                 logical_query_start,
                 logical=True,
-            )
-            physical_output = run_subset(
+            ),
+            physical=build_subset(
                 physical_rows_cpu,
                 physical_tokens,
                 physical_query_start,
                 logical=False,
+            ),
+        )
+
+    def forward_extend(
+        self,
+        layer: RadixLinearAttention,
+        forward_batch: ForwardBatch,
+        mixed_qkv: Union[torch.Tensor, Tuple[torch.Tensor, ...]],
+        a: torch.Tensor,
+        b: torch.Tensor,
+        **kwargs,
+    ):
+        logical_rows_cpu = forward_batch.mamba_logical_row_indices_cpu
+        mixed = (
+            forward_batch.mamba_logical_cursors is not None
+            and logical_rows_cpu is not None
+            and len(logical_rows_cpu) != forward_batch.batch_size
+        )
+        if not mixed:
+            return self._forward_extend_impl(
+                layer, forward_batch, mixed_qkv, a, b, **kwargs
             )
+        assert isinstance(mixed_qkv, torch.Tensor)
+        original_metadata = self.forward_metadata
+        plan = getattr(self, "_mixed_extend_plan", None)
+        if (
+            plan is None
+            or plan.source_batch is not forward_batch
+            or plan.source_metadata is not original_metadata
+        ):
+            plan = self._build_mixed_extend_plan(forward_batch)
+            self._mixed_extend_plan = plan
+
+        def run_subset(
+            subset: _MixedExtendSubset,
+        ) -> torch.Tensor:
+            self.forward_metadata = subset.metadata
+            return self._forward_extend_impl(
+                layer,
+                subset.forward_batch,
+                mixed_qkv[subset.token_indices],
+                a[subset.token_indices],
+                b[subset.token_indices],
+                **kwargs,
+            )
+
+        try:
+            logical_output = run_subset(plan.logical)
+            physical_output = run_subset(plan.physical)
         finally:
             self.forward_metadata = original_metadata
 
@@ -1006,8 +1057,8 @@ class GDNAttnBackend(MambaAttnBackendBase):
             (logical_output.shape[0], mixed_qkv.shape[0])
             + tuple(logical_output.shape[2:])
         )
-        output.index_copy_(1, logical_tokens, logical_output)
-        output.index_copy_(1, physical_tokens, physical_output)
+        output.index_copy_(1, plan.logical.token_indices, logical_output)
+        output.index_copy_(1, plan.physical.token_indices, physical_output)
         return output
 
     def _forward_extend_impl(

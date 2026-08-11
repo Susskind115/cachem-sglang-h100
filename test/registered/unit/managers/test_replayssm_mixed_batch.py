@@ -679,7 +679,7 @@ def test_mixed_decode_tracks_only_through_the_physical_state_pool():
     assert track_calls[0][4] == 9
 
 
-def test_mixed_extend_partitions_packed_tokens_and_restores_token_order():
+def test_mixed_extend_reuses_partition_plan_and_restores_token_order():
     metadata = SimpleNamespace(
         has_mamba_track_mask=True,
         mamba_cache_indices=torch.tensor([10, 11, 12, 13], dtype=torch.int32),
@@ -722,6 +722,7 @@ def test_mixed_extend_partitions_packed_tokens_and_restores_token_order():
                     if subset_batch.mamba_track_mask is None
                     else subset_batch.mamba_track_mask.clone()
                 ),
+                id(subset_batch),
             )
         )
         return mixed_qkv[:, :1].view(1, mixed_qkv.shape[0], 1, 1)
@@ -775,3 +776,23 @@ def test_mixed_extend_partitions_packed_tokens_and_restores_token_order():
     assert calls[0][5] is None
     assert calls[1][4] is True
     torch.testing.assert_close(calls[1][5], torch.tensor([True, False]))
+
+    plan = backend._mixed_extend_plan
+    subset_ids = [call[6] for call in calls]
+    calls.clear()
+    second_output = backend.forward_extend(
+        SimpleNamespace(layer_id=1), forward_batch, mixed_qkv, gates, gates
+    )
+
+    torch.testing.assert_close(second_output, output)
+    assert backend._mixed_extend_plan is plan
+    assert [call[6] for call in calls] == subset_ids
+
+    backend.forward_metadata = SimpleNamespace(**vars(metadata))
+    calls.clear()
+    third_output = backend.forward_extend(
+        SimpleNamespace(layer_id=2), forward_batch, mixed_qkv, gates, gates
+    )
+
+    torch.testing.assert_close(third_output, output)
+    assert backend._mixed_extend_plan is not plan
