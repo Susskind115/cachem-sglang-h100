@@ -81,16 +81,14 @@ class ReplaySSMVirtualStateDescriptor:
     layout_version: int = 1
 
     def __post_init__(self) -> None:
-        if not self.factor_spans:
-            raise ValueError("a virtual state requires at least one factor span")
         factor_length = sum(span.length for span in self.factor_spans)
         if factor_length != self.pending_len:
             raise ValueError(
                 f"factor spans cover {factor_length} tokens, got pending_len="
                 f"{self.pending_len}"
             )
-        if self.pending_len < 1:
-            raise ValueError("virtual state pending length must be positive")
+        if self.pending_len < 0:
+            raise ValueError("virtual state pending length must be non-negative")
         if self.logical_seq_len < self.pending_len:
             raise ValueError("logical sequence length is shorter than factor debt")
         if self.layout_version < 1:
@@ -328,13 +326,25 @@ class ReplaySSMVirtualStateStore:
         self.factor_allocator = factor_allocator
 
     @staticmethod
-    def _unique_factor_spans(
+    def _unique_page_refs(
         descriptor: ReplaySSMVirtualStateDescriptor,
     ) -> tuple[ReplaySSMFactorSpan, ...]:
         unique = {}
         for span in descriptor.factor_spans:
             key = (span.page_id, span.generation)
             unique.setdefault(key, span)
+        recovery = descriptor.conv_recovery
+        if recovery.base_conv_slot is not None:
+            key = (recovery.base_conv_slot, recovery.base_conv_generation)
+            unique.setdefault(
+                key,
+                ReplaySSMFactorSpan(
+                    page_id=recovery.base_conv_slot,
+                    generation=recovery.base_conv_generation,
+                    offset=0,
+                    length=1,
+                ),
+            )
         return tuple(unique.values())
 
     def publish(
@@ -357,7 +367,7 @@ class ReplaySSMVirtualStateStore:
         if self.table.available_size() == 0:
             return None
         self.bundle_pool.checkpoint_ref_count(descriptor.checkpoint)
-        spans = self._unique_factor_spans(descriptor)
+        spans = self._unique_page_refs(descriptor)
         span_keys = {(span.page_id, span.generation) for span in spans}
         adopted_keys = {(span.page_id, span.generation) for span in adopted_spans}
         if len(adopted_keys) != len(adopted_spans):
@@ -392,7 +402,7 @@ class ReplaySSMVirtualStateStore:
 
     def acquire(self, handle: ReplaySSMLogicalStateHandle) -> None:
         descriptor = self.table.resolve(handle)
-        spans = self._unique_factor_spans(descriptor)
+        spans = self._unique_page_refs(descriptor)
         self.table.acquire(handle)
         checkpoint_acquired = False
         acquired_spans = []
@@ -412,14 +422,14 @@ class ReplaySSMVirtualStateStore:
 
     def release_reader(self, handle: ReplaySSMLogicalStateHandle) -> None:
         descriptor = self.table.resolve(handle, allow_orphan=True)
-        for span in self._unique_factor_spans(descriptor):
+        for span in self._unique_page_refs(descriptor):
             self.factor_allocator.release_reader(span)
         self.bundle_pool.release_checkpoint(descriptor.checkpoint)
         self.table.release_reader(handle)
 
     def release_cache(self, handle: ReplaySSMLogicalStateHandle) -> None:
         descriptor = self.table.resolve(handle, allow_orphan=True)
-        for span in self._unique_factor_spans(descriptor):
+        for span in self._unique_page_refs(descriptor):
             self.factor_allocator.release_cache(span)
         self.bundle_pool.release_checkpoint(descriptor.checkpoint)
         self.table.release_cache(handle)
@@ -530,10 +540,10 @@ def virtual_state_from_recovery_bundle(
 def split_replayssm_virtual_state(
     descriptor: ReplaySSMVirtualStateDescriptor, *, prefix_pending_len: int
 ) -> ReplaySSMVirtualStateSplit:
-    """Split a logical endpoint without copying checkpoint/factor/conv payload."""
-    if not 0 < prefix_pending_len < descriptor.pending_len:
+    """Split or normalize a logical endpoint without copying physical payload."""
+    if not 0 <= prefix_pending_len <= descriptor.pending_len:
         raise ValueError(
-            "virtual-state split must be strictly inside the pending factor chain"
+            "virtual-state split must end within the pending factor chain"
         )
 
     prefix_spans = slice_replayssm_factor_spans(
@@ -547,12 +557,19 @@ def split_replayssm_virtual_state(
         length=input_length,
     )
     base_tail_length = window_length - input_length
-    first_span = descriptor.factor_spans[0]
+    if descriptor.factor_spans:
+        base_conv_slot = descriptor.factor_spans[0].page_id
+        base_conv_generation = descriptor.factor_spans[0].generation
+    else:
+        base_conv_slot = descriptor.conv_recovery.base_conv_slot
+        base_conv_generation = descriptor.conv_recovery.base_conv_generation
+        if base_tail_length and base_conv_slot is None:
+            raise ValueError("checkpoint-only split requires a base conv page")
     conv_recovery = ReplaySSMConvRecoveryDescriptor(
         kind=ReplaySSMConvRecoveryKind.BASE_WINDOW,
         window_length=window_length,
-        base_conv_slot=(first_span.page_id if base_tail_length else None),
-        base_conv_generation=(first_span.generation if base_tail_length else None),
+        base_conv_slot=(base_conv_slot if base_tail_length else None),
+        base_conv_generation=(base_conv_generation if base_tail_length else None),
         base_tail_length=base_tail_length,
         input_spans=input_spans,
     )

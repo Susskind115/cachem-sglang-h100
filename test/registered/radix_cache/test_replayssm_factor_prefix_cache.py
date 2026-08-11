@@ -22,7 +22,11 @@ from sglang.srt.server_args import ServerArgs, set_global_server_args_for_schedu
 
 
 def _build_cache(
-    *, shared_checkpoints=False, factor_pool_size=None, logical_hits=False
+    *,
+    shared_checkpoints=False,
+    factor_pool_size=None,
+    logical_hits=False,
+    extra_buffer=False,
 ):
     if not torch.cuda.is_available():
         pytest.skip("CUDA is required")
@@ -56,7 +60,7 @@ def _build_cache(
         enable_memory_saver=False,
         cache_params=cache_params,
         mamba_layer_ids=[0],
-        enable_mamba_extra_buffer=False,
+        enable_mamba_extra_buffer=extra_buffer,
         speculative_num_draft_tokens=None,
         enable_linear_replayssm=True,
         linear_replayssm_cache_len=16,
@@ -95,9 +99,13 @@ def _build_cache(
     return tree, allocator, req_pool
 
 
-def _build_unified_cache(*, shared_checkpoints=False, logical_hits=False):
+def _build_unified_cache(
+    *, shared_checkpoints=False, logical_hits=False, extra_buffer=False
+):
     tree, allocator, req_pool = _build_cache(
-        shared_checkpoints=shared_checkpoints, logical_hits=logical_hits
+        shared_checkpoints=shared_checkpoints,
+        logical_hits=logical_hits,
+        extra_buffer=extra_buffer,
     )
     tree = UnifiedRadixCache(
         CacheInitParams(
@@ -106,7 +114,7 @@ def _build_unified_cache(*, shared_checkpoints=False, logical_hits=False):
             token_to_kv_pool_allocator=allocator,
             page_size=1,
             tree_components=(ComponentType.FULL, ComponentType.MAMBA),
-            enable_mamba_extra_buffer=False,
+            enable_mamba_extra_buffer=extra_buffer,
         )
     )
     return tree, allocator, req_pool
@@ -119,6 +127,57 @@ def _make_req(rid, tokens):
         origin_input_ids=array("q", tokens),
         sampling_params=SamplingParams(temperature=0, max_new_tokens=1),
     )
+
+
+def test_extra_buffer_finished_endpoint_survives_cleanup_and_rehits():
+    tree, allocator, req_pool = _build_unified_cache(extra_buffer=True)
+    tracked_tokens = list(range(1, 65))
+    tokens = tracked_tokens + [700]
+    producer = _make_req("extra-buffer-producer", tokens)
+    req_pool.alloc([producer])
+    req_pool.write(
+        (producer.req_pool_idx, slice(0, len(tokens))), allocator.alloc(len(tokens))
+    )
+
+    # Simulate one 64-token prefill tracking event. The scheduler swaps the next
+    # index after tracking, so the other ping-pong slot owns the checkpoint.
+    producer.mamba_next_track_idx = 1
+    producer.mamba_last_track_seqlen = len(tracked_tokens)
+    keep_idx = req_pool.get_mamba_ping_pong_keep_idx(producer)
+    tracked_slot = int(producer.mamba_ping_pong_track_buffer[keep_idx])
+    req_pool.mamba_pool.mamba_cache.temporal[:, tracked_slot].normal_()
+    for conv in req_pool.mamba_pool.mamba_cache.conv:
+        conv[:, tracked_slot].normal_()
+
+    # A finished decode may leave one deferred factor after the tracked state.
+    # Without a source checkpoint for a RecoveryBundle, cache only the tracked
+    # endpoint instead of attaching that factor to a longer physical leaf.
+    factor_page = int(
+        req_pool.req_index_to_replayssm_factor_page_mapping[producer.req_pool_idx]
+    )
+    state = req_pool.mamba_pool.mamba_cache
+    state.replayssm_d[:, factor_page, :, 0].normal_()
+    state.replayssm_k[:, factor_page, :, 0].normal_()
+    state.replayssm_g[:, factor_page, :, 0].uniform_(-0.05, 0.0)
+    if state.replayssm_conv_inputs is not None:
+        state.replayssm_conv_inputs[:, factor_page, :, 0].normal_()
+    req_pool.mamba_pool.replayssm_write_pos[producer.mamba_pool_idx] = 1
+    producer.last_node = tree.root_node_handle()
+    producer.cache_protected_len = 0
+
+    tree.cache_finished_req(
+        producer, is_insert=True, kv_len_to_handle=len(producer.origin_input_ids)
+    )
+
+    hit = tree.match_prefix(MatchPrefixParams(key=RadixKey(array("q", tracked_tokens))))
+    assert len(hit.device_indices) == len(tracked_tokens)
+    node = tree.tree_core.node_by_id(hit.last_device_node)
+    mamba_data = node.component_data[ComponentType.MAMBA]
+    assert mamba_data.value is not None
+    assert int(mamba_data.value[0]) == tracked_slot
+    assert "replayssm_factor_span" not in mamba_data.metadata
+    assert producer.mamba_pool_idx is None
+    assert producer.mamba_ping_pong_track_buffer is None
 
 
 def _finish_req(tree, allocator, req_pool, req, cursor):

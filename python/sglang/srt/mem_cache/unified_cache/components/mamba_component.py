@@ -432,14 +432,16 @@ class MambaComponent(TreeComponent):
         checkpoint_seq_len = descriptor.logical_seq_len - descriptor.pending_len
         parent_seq_len = self._node_prefix_len(new_parent)
         prefix_pending_len = parent_seq_len - checkpoint_seq_len
-        if not 0 < prefix_pending_len < descriptor.pending_len:
+        if 0 <= prefix_pending_len <= descriptor.pending_len:
+            # Zero denotes the checkpoint itself; equality denotes the child's
+            # endpoint. Both normalize endpoint conv into a cache-owned window.
+            parent_descriptor = split_replayssm_virtual_state(
+                descriptor, prefix_pending_len=prefix_pending_len
+            ).prefix
+        else:
             return
-
-        split = split_replayssm_virtual_state(
-            descriptor, prefix_pending_len=prefix_pending_len
-        )
         handle = self.cache.req_to_token_pool.publish_replayssm_virtual_state(
-            split.prefix
+            parent_descriptor
         )
         if handle is None:
             return
@@ -735,36 +737,35 @@ class MambaComponent(TreeComponent):
                 device=self.cache.req_to_token_pool.device,
             )
             return token_ids_len
-        if self.cache.enable_mamba_extra_buffer:
-            cache_len = req.mamba_last_track_seqlen
-        else:
-            cache_len = token_ids_len
-            # ReplaySSM (no_buffer): `temporal[slot]` lags the live state by the
-            # slot's unflushed ring depth (`write_pos`), so on request finish cap
-            # the donate to the last flush boundary (where temporal is current)
-            # and reset the cursor, keeping the donated checkpoint consistent with
-            # its key length. page_size is asserted == 1, so no realign. Mirrors
-            # MambaRadixCache.cache_finished_req.
-            if is_finished:
-                write_pos_buf = (
-                    self.cache.req_to_token_pool.mamba_pool.replayssm_write_pos
-                )
-                if write_pos_buf is not None:
-                    pending_len = int(write_pos_buf[req.mamba_pool_idx].item())
-                    if (
-                        pending_len > 0
-                        and self.enable_replayssm_factor_prefix_cache
-                        and self.cache.req_to_token_pool.replayssm_factor_page_allocator
-                        is not None
-                    ):
-                        insert_params.mamba_factor_span = (
-                            self.cache.req_to_token_pool.freeze_replayssm_factor_page(
-                                req, valid_length=pending_len
-                            )
+        cache_len = token_ids_len
+        # A finished ReplaySSM request may publish its active checkpoint plus
+        # factor suffix under either scheduler strategy. extra_buffer's tracked
+        # ping-pong state remains the deterministic fallback when no bundle can
+        # be committed.
+        if is_finished:
+            write_pos_buf = self.cache.req_to_token_pool.mamba_pool.replayssm_write_pos
+            if write_pos_buf is not None:
+                pending_len = int(write_pos_buf[req.mamba_pool_idx].item())
+                if (
+                    pending_len > 0
+                    and self.enable_replayssm_factor_prefix_cache
+                    and self.cache.req_to_token_pool.replayssm_factor_page_allocator
+                    is not None
+                ):
+                    insert_params.mamba_factor_span = (
+                        self.cache.req_to_token_pool.freeze_replayssm_factor_page(
+                            req, valid_length=pending_len
                         )
-                    else:
-                        cache_len -= pending_len
-                    write_pos_buf[req.mamba_pool_idx] = 0
+                    )
+                else:
+                    cache_len -= pending_len
+                write_pos_buf[req.mamba_pool_idx] = 0
+        if (
+            self.cache.enable_mamba_extra_buffer
+            and insert_params.mamba_factor_span is None
+            and req.mamba_last_track_seqlen is not None
+        ):
+            cache_len = req.mamba_last_track_seqlen
 
         if is_finished:
             if cache_len is None:
@@ -786,6 +787,15 @@ class MambaComponent(TreeComponent):
                         device=self.cache.req_to_token_pool.device,
                     )
                     return cache_len
+                if self.cache.enable_mamba_extra_buffer:
+                    # A tracked ping-pong slot is a checkpoint only at
+                    # mamba_last_track_seqlen. Without a RecoveryBundle, the
+                    # pending factor suffix cannot extend that physical state.
+                    self.cache.req_to_token_pool.release_replayssm_factor_cache(
+                        insert_params.mamba_factor_span
+                    )
+                    insert_params.mamba_factor_span = None
+                    cache_len = req.mamba_last_track_seqlen or 0
             if self.cache.enable_mamba_extra_buffer:
                 keep_idx = self.cache.req_to_token_pool.get_mamba_ping_pong_keep_idx(
                     req
@@ -861,6 +871,7 @@ class MambaComponent(TreeComponent):
                     req.mamba_logical_cursor
                 )
                 req.mamba_logical_cursor = None
+                self.cache.req_to_token_pool.free_mamba_ping_pong_buffer(req)
                 return
             mamba_value_inserted = (
                 insert_result is not None and not insert_result.mamba_exist

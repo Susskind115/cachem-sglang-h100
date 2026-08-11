@@ -1563,6 +1563,10 @@ class ModelRunner:
         ):
             return
         if forward_batch.mamba_logical_materialize_cursors is not None:
+            pool.replayssm_logical_state_pool.prepare_many(
+                forward_batch.mamba_logical_materialize_cursors,
+                forward_batch.mamba_logical_materialize_factor_pages_cpu,
+            )
             physical_slots = pool.translate_mamba_indices(
                 forward_batch.mamba_logical_materialize_state_indices
             ).to(torch.long)
@@ -1575,10 +1579,22 @@ class ModelRunner:
             )
             pool.mamba_pool.replayssm_write_pos[physical_slots] = 0
             forward_batch.mamba_logical_materialize_cursors = None
+            forward_batch.mamba_logical_materialize_factor_pages_cpu = None
             forward_batch.mamba_logical_materialize_state_indices = None
 
         if forward_batch.mamba_logical_cursors is not None:
             logical_pool = pool.replayssm_logical_state_pool
+            logical_rows_cpu = forward_batch.mamba_logical_row_indices_cpu
+            if (
+                logical_rows_cpu is None
+                or len(logical_rows_cpu) != len(forward_batch.mamba_logical_cursors)
+            ):
+                raise RuntimeError(
+                    "logical ReplaySSM row indices must match logical cursors"
+                )
+            forward_batch.mamba_logical_row_indices = torch.tensor(
+                logical_rows_cpu, dtype=torch.long, device=pool.device
+            )
             logical_pool.prepare_many(
                 forward_batch.mamba_logical_cursors,
                 forward_batch.mamba_logical_factor_pages_cpu,
@@ -1593,11 +1609,16 @@ class ModelRunner:
             )
             if forward_batch.forward_mode.is_extend():
                 extend_lens = forward_batch.extend_seq_lens_cpu
-                if extend_lens is None or len(set(extend_lens)) != 1:
+                logical_extend_lens = (
+                    None
+                    if extend_lens is None
+                    else [extend_lens[row] for row in logical_rows_cpu]
+                )
+                if logical_extend_lens is None or len(set(logical_extend_lens)) != 1:
                     raise RuntimeError(
                         "logical ReplaySSM extend requires one equal token count"
                     )
-                forward_batch.mamba_factor_continuation_tokens = extend_lens[0]
+                forward_batch.mamba_factor_continuation_tokens = logical_extend_lens[0]
 
         if not forward_batch.forward_mode.is_extend():
             return
@@ -1720,6 +1741,8 @@ class ModelRunner:
                 forward_batch.mamba_logical_cursors, tokens
             )
             forward_batch.mamba_logical_cursors = None
+            forward_batch.mamba_logical_row_indices_cpu = None
+            forward_batch.mamba_logical_row_indices = None
             forward_batch.mamba_logical_factor_pages_cpu = None
             forward_batch.mamba_logical_conv_indices = None
             forward_batch.mamba_logical_checkpoint_indices = None

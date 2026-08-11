@@ -1805,6 +1805,17 @@ class HybridReqToTokenPool(ReqToTokenPool):
         buf[:n] = slots
         req.mamba_ping_pong_track_buffer = buf
         req.mamba_next_track_idx = 0
+        self._reset_replayssm_checkpoint_slots(slots)
+
+    def _reset_replayssm_checkpoint_slots(self, slots: torch.Tensor) -> None:
+        """Mark ping-pong slots as fully-flushed ReplaySSM checkpoints."""
+        slots = slots.view(-1).to(torch.long)
+        if self.mamba_pool.replayssm_write_pos is not None:
+            self.mamba_pool.replayssm_write_pos[slots] = 0
+        if self.mamba_pool.replayssm_cache_base is not None:
+            self.mamba_pool.replayssm_cache_base[slots] = 0
+        if self.mamba_pool.replayssm_is_flush is not None:
+            self.mamba_pool.replayssm_is_flush[slots] = 0
 
     def set_mamba_ping_pong_slot(self, req: Req, idx: int, value):
         """Update a ping-pong slot value and sync the device-side mapping.
@@ -1841,6 +1852,9 @@ class HybridReqToTokenPool(ReqToTokenPool):
                 f"rid={req.rid}"
             )
         self.set_mamba_ping_pong_slot(req, donate_idx, new_slot[0])
+        self._reset_replayssm_checkpoint_slots(
+            torch.cat((mamba_value_donated.view(-1), new_slot.view(-1)))
+        )
         return mamba_value_donated
 
     def free_mamba_cache(
@@ -1851,54 +1865,43 @@ class HybridReqToTokenPool(ReqToTokenPool):
         self.mamba_allocator.free(mamba_index.unsqueeze(0))
         req.mamba_pool_idx = None
 
-        if self.enable_mamba_extra_buffer:
-            mamba_ping_pong_track_buffer_to_free = (
-                self.req_index_to_mamba_ping_pong_track_buffer_mapping[req.req_pool_idx]
+        self.free_mamba_ping_pong_buffer(
+            req, mamba_ping_pong_track_buffer_to_keep
+        )
+
+    def free_mamba_ping_pong_buffer(
+        self, req: Req, buffer_to_keep: Optional[int] = None
+    ) -> None:
+        """Release tracking slots independently from the active state slot."""
+        buffer = req.mamba_ping_pong_track_buffer
+        if not self.enable_mamba_extra_buffer or buffer is None:
+            return
+        if buffer_to_keep is not None:
+            assert 0 <= buffer_to_keep < self.mamba_ping_pong_track_buffer_size, (
+                f"buffer_to_keep is out of range: {buffer_to_keep=}"
             )
-            if mamba_ping_pong_track_buffer_to_keep is not None:
-                assert mamba_ping_pong_track_buffer_to_keep in [
-                    0,
-                    1,
-                ], (
-                    f"mamba_ping_pong_track_buffer_to_keep must be 0 or 1, {mamba_ping_pong_track_buffer_to_keep=}"
-                )
-                # Avoid Python-list advanced indexing on a device tensor.
-                # The ping-pong buffer size is either 2 (normal) or 1 (spec decode).
-                if self.mamba_ping_pong_track_buffer_size == 2:
-                    idx_to_free = 1 - mamba_ping_pong_track_buffer_to_keep
-                    mamba_ping_pong_track_buffer_to_free = (
-                        mamba_ping_pong_track_buffer_to_free[
-                            idx_to_free : idx_to_free + 1
-                        ]
-                    )
-                else:
-                    assert self.mamba_ping_pong_track_buffer_size == 1, (
-                        f"Unexpected mamba_ping_pong_track_buffer_size="
-                        f"{self.mamba_ping_pong_track_buffer_size}"
-                    )
-                    assert mamba_ping_pong_track_buffer_to_keep == 0, (
-                        "mamba_ping_pong_track_buffer_to_keep must be 0 when "
-                        "mamba_ping_pong_track_buffer_size is 1"
-                    )
-                    # Keep the only slot, so free nothing.
-                    mamba_ping_pong_track_buffer_to_free = (
-                        mamba_ping_pong_track_buffer_to_free[0:0]
-                    )
-            if self.enable_mamba_extra_buffer_lazy:
-                mamba_ping_pong_track_buffer_to_free = (
-                    mamba_ping_pong_track_buffer_to_free[
-                        mamba_ping_pong_track_buffer_to_free != -1
-                    ]
-                )
-            self.mamba_allocator.free(mamba_ping_pong_track_buffer_to_free)
-            # Match the req.mamba_pool_idx=None clear above so the next
-            # alloc() doesn't see a stale ping-pong reference on the req
-            # and skip allocation (which would silently reuse a freed
-            # tensor on the req side while the new pool slot leaks).
-            req.mamba_ping_pong_track_buffer = None
-            req.mamba_next_track_idx = None
+            free_mask = torch.ones(
+                self.mamba_ping_pong_track_buffer_size,
+                dtype=torch.bool,
+                device=buffer.device,
+            )
+            free_mask[buffer_to_keep] = False
+            buffer = buffer[free_mask]
+        buffer = buffer[buffer != -1]
+        if buffer.numel() > 0:
+            self.mamba_allocator.free(buffer)
+        if req.req_pool_idx is not None:
+            self.req_index_to_mamba_ping_pong_track_buffer_mapping[
+                req.req_pool_idx
+            ].zero_()
+        req.mamba_ping_pong_track_buffer = None
+        req.mamba_next_track_idx = None
 
     def free(self, req: Req):
+        # Logical requests have no active mamba_pool_idx, but extra_buffer still
+        # allocates tracking slots during request admission. Keep direct abort and
+        # cleanup paths leak-free even if no physical state was ever materialized.
+        self.free_mamba_ping_pong_buffer(req)
         if self.replayssm_factor_page_allocator is not None:
             req_idx = int(req.req_pool_idx)
             page = self._replayssm_factor_page_by_req[req_idx]

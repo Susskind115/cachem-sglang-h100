@@ -749,6 +749,80 @@ def test_unified_nested_mid_edge_split_publishes_and_evicts_logical_parents():
     bundle_pool.release_cache(bundle)
 
 
+def test_unified_exact_endpoint_split_republishes_logical_parent():
+    factor_allocator = ReplaySSMFactorPageAllocator(size=1)
+    temporal = torch.randn(1, 3, 2, 4, 4)
+    conv = [torch.randn(1, 3, 6, 3)]
+    bundle_pool = ReplaySSMRecoveryBundlePool(
+        checkpoint_capacity=1,
+        endpoint_capacity=1,
+        active_temporal=temporal,
+        active_conv=conv,
+        factor_allocator=factor_allocator,
+    )
+    frozen = _freeze_factor(factor_allocator, "cached", 1)
+    bundle = bundle_pool.commit(
+        source_key="base",
+        active_temporal=temporal,
+        active_conv=conv,
+        active_slot=1,
+        factor_span=frozen,
+        checkpoint_seq_len=73,
+        logical_seq_len=74,
+    )
+    assert bundle is not None
+    store = ReplaySSMVirtualStateStore(
+        capacity=1,
+        max_factor_spans=1,
+        bundle_pool=bundle_pool,
+        factor_allocator=factor_allocator,
+    )
+
+    class ReqPool:
+        replayssm_virtual_state_store = store
+
+        @staticmethod
+        def publish_replayssm_virtual_state(descriptor):
+            return store.publish(descriptor)
+
+    component_types = (ComponentType.FULL, ComponentType.MAMBA)
+    root = UnifiedTreeNode(component_types)
+    parent = UnifiedTreeNode(component_types)
+    child = UnifiedTreeNode(component_types)
+    parent.parent = root
+    parent.key = list(range(73))
+    child.parent = parent
+    child.key = [73]
+    child_cd = child.component_data[ComponentType.MAMBA]
+    child_cd.value = torch.tensor([7], dtype=torch.int64)
+    child_cd.metadata[mamba_component._REPLAYSSM_RECOVERY_BUNDLE_KEY] = bundle
+
+    component = object.__new__(MambaComponent)
+    component.cache = SimpleNamespace(req_to_token_pool=ReqPool())
+    component.enable_replayssm_factor_prefix_cache = True
+    args = SimpleNamespace(linear_replayssm_factor_prefix_hit_mode="logical")
+    with mock.patch.object(mamba_component, "get_server_args", return_value=args):
+        component.redistribute_on_node_split(new_parent=parent, child=child)
+
+    parent_cd = parent.component_data[ComponentType.MAMBA]
+    handle = parent_cd.metadata[mamba_component._REPLAYSSM_VIRTUAL_STATE_KEY]
+    descriptor = store.resolve(handle)
+    assert descriptor.logical_seq_len == 73
+    assert descriptor.pending_len == 0
+    assert descriptor.factor_spans == ()
+    assert descriptor.conv_recovery.base_conv_slot == frozen.page_id
+    assert descriptor.conv_recovery.base_conv_generation == frozen.generation
+    assert descriptor.conv_recovery.base_tail_length == 3
+    assert descriptor.conv_recovery.input_spans == ()
+    assert parent_cd.value.item() == handle.object_id
+    assert child_cd.metadata[mamba_component._REPLAYSSM_RECOVERY_BUNDLE_KEY] == bundle
+    assert bundle_pool.checkpoint_ref_count(bundle.checkpoint) == 2
+    assert factor_allocator.ref_counts(frozen) == (2, 0)
+
+    store.release_cache(handle)
+    bundle_pool.release_cache(bundle)
+
+
 def test_logical_cursor_materializes_exact_temporal_and_conv_state():
     if not torch.cuda.is_available():
         pytest.skip("CUDA is required for ReplaySSM factor materialization")
@@ -815,4 +889,94 @@ def test_logical_cursor_materializes_exact_temporal_and_conv_state():
     torch.testing.assert_close(conv[0][:, 2], expected_conv)
     assert not logical_pool.is_live(cursor)
     assert bundle_pool.ref_counts(bundle) == (1, 0)
+    bundle_pool.release_cache(bundle)
+
+
+def test_checkpoint_only_cursor_materializes_exact_temporal_and_conv_state():
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA is required for ReplaySSM factor materialization")
+    torch.manual_seed(47)
+    factor_allocator = ReplaySSMFactorPageAllocator(size=3)
+    temporal = torch.randn(1, 4, 2, 8, 32, device="cuda")
+    conv = [torch.randn(1, 4, 12, 3, device="cuda")]
+    factor_d = torch.randn(1, 4, 2, 16, 8, device="cuda") * 0.03
+    factor_k = torch.randn(1, 4, 1, 16, 32, device="cuda") * 0.03
+    factor_g = torch.empty(1, 4, 2, 16, device="cuda").uniform_(-0.05, 0.0)
+    bundle_pool = ReplaySSMRecoveryBundlePool(
+        checkpoint_capacity=1,
+        endpoint_capacity=1,
+        active_temporal=temporal,
+        active_conv=conv,
+        factor_allocator=factor_allocator,
+    )
+    frozen = _freeze_factor(factor_allocator, "boundary", 1)
+    expected_temporal = temporal[:, 1].clone()
+    expected_conv = conv[0][:, 1].clone()
+    bundle = bundle_pool.commit(
+        source_key="boundary-checkpoint",
+        active_temporal=temporal,
+        active_conv=conv,
+        active_slot=1,
+        factor_span=frozen,
+        checkpoint_seq_len=207,
+        logical_seq_len=208,
+    )
+    assert bundle is not None
+
+    conv_inputs, base_conv = _conv_recovery_pools(conv, factor_d)
+    base_conv[:, frozen.page_id].copy_(expected_conv)
+    descriptor = split_replayssm_virtual_state(
+        virtual_state_from_recovery_bundle(
+            bundle, conv_window_length=conv[0].shape[-1]
+        ),
+        prefix_pending_len=0,
+    ).prefix
+    store = ReplaySSMVirtualStateStore(
+        capacity=1,
+        max_factor_spans=1,
+        bundle_pool=bundle_pool,
+        factor_allocator=factor_allocator,
+    )
+    handle = store.publish(descriptor)
+    assert handle is not None
+    store.acquire(handle)
+
+    logical_pool = ReplaySSMLogicalStatePool(
+        capacity=1,
+        cache_len=16,
+        bundle_pool=bundle_pool,
+        active_conv=conv,
+        factor_d=factor_d,
+        factor_k=factor_k,
+        factor_g=factor_g,
+        conv_inputs=conv_inputs,
+        base_conv=base_conv,
+    )
+    cursor = logical_pool.acquire_virtual(
+        handle,
+        virtual_table=store.table,
+        logical_seq_len=207,
+        release_reader=store.release_reader,
+    )
+    store.release_cache(handle)
+    private_page = factor_allocator.alloc(1, owner="request")[0]
+    logical_pool.prepare_many([cursor], [private_page])
+
+    temporal[:, 2].zero_()
+    conv[0][:, 2].zero_()
+    logical_pool.materialize_many(
+        [cursor],
+        active_temporal=temporal,
+        active_conv=conv,
+        active_slots=torch.tensor([2], dtype=torch.long, device="cuda"),
+        dot_dtype=torch.float32,
+    )
+    torch.cuda.synchronize()
+
+    torch.testing.assert_close(temporal[:, 2], expected_temporal)
+    torch.testing.assert_close(conv[0][:, 2], expected_conv)
+    assert not logical_pool.is_live(cursor)
+    assert not store.table.is_live(handle)
+    assert factor_allocator.ref_counts(frozen) == (1, 0)
+    factor_allocator.free([private_page])
     bundle_pool.release_cache(bundle)

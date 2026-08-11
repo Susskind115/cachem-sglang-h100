@@ -150,7 +150,13 @@ def test_virtual_state_extension_builds_multi_page_endpoint_without_copy():
 
 @pytest.mark.parametrize(
     ("prefix_pending_len", "base_tail", "input_offset", "input_length"),
-    [(1, 2, 0, 1), (2, 1, 0, 2), (3, 0, 0, 3), (6, 0, 3, 3)],
+    [
+        (1, 2, 0, 1),
+        (2, 1, 0, 2),
+        (3, 0, 0, 3),
+        (6, 0, 3, 3),
+        (10, 0, 7, 3),
+    ],
 )
 def test_virtual_state_split_builds_exact_zero_copy_conv_descriptor(
     prefix_pending_len: int,
@@ -185,6 +191,35 @@ def test_virtual_state_split_builds_exact_zero_copy_conv_descriptor(
         _span(5, input_offset, input_length),
     )
     assert split.prefix.conv_recovery.base_conv_slot == (5 if base_tail else None)
+
+
+def test_virtual_state_split_can_publish_checkpoint_only_prefix():
+    span = _span(5, 0, 1)
+    descriptor = ReplaySSMVirtualStateDescriptor(
+        checkpoint=ReplaySSMCheckpointRef(slot_id=2, generation=8),
+        factor_spans=(span,),
+        conv_recovery=ReplaySSMConvRecoveryDescriptor(
+            kind=ReplaySSMConvRecoveryKind.ENDPOINT_SNAPSHOT,
+            window_length=3,
+            snapshot_slot=4,
+            snapshot_generation=6,
+        ),
+        pending_len=1,
+        logical_seq_len=208,
+    )
+
+    prefix = split_replayssm_virtual_state(
+        descriptor, prefix_pending_len=0
+    ).prefix
+
+    assert prefix.factor_spans == ()
+    assert prefix.pending_len == 0
+    assert prefix.logical_seq_len == 207
+    assert prefix.conv_recovery.kind == ReplaySSMConvRecoveryKind.BASE_WINDOW
+    assert prefix.conv_recovery.base_conv_slot == span.page_id
+    assert prefix.conv_recovery.base_conv_generation == span.generation
+    assert prefix.conv_recovery.base_tail_length == 3
+    assert prefix.conv_recovery.input_spans == ()
 
 
 def test_conv_capture_uses_dynamic_page_and_position_metadata():

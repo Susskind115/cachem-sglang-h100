@@ -6192,29 +6192,15 @@ class ServerArgs:
         # the COW copy-into-slot path resets the ring cursor) -- so the
         # --disable-radix-cache requirement is dropped.
         #
-        # Slice 2b only wires the no_buffer mamba scheduler strategy (the
-        # default). The extra_buffer strategy donates the track snapshot via
-        # `donate_mamba_ping_pong_slot` with a separate ping-pong slot swap that
-        # does NOT route through MambaPool.copy_from, so the ReplaySSM ring
-        # cursor of the donated/kept slot would not be reset there. Handling
-        # that donation path is a follow-up; for now require no_buffer.
+        # Both no_buffer and extra_buffer are supported. The extra_buffer
+        # ping-pong slots contain fully-flushed checkpoints; their ReplaySSM
+        # cursors are reset when allocated or donated.
         if self.enable_linear_replayssm:
             if decode != "triton":
                 raise ValueError(
                     "--enable-linear-replayssm requires the Triton "
                     "linear-attn decode backend, got "
                     f"--linear-attn-decode-backend={decode!r}."
-                )
-            from sglang.srt.arg_groups.overrides import (
-                mamba_extra_buffer_of,
-            )
-
-            if mamba_extra_buffer_of(resolved_view(self)):
-                raise ValueError(
-                    "--enable-linear-replayssm requires --mamba-radix-cache-strategy "
-                    "no_buffer (the default); the extra_buffer ping-pong "
-                    "donation path is not yet supported (follow-up). Got "
-                    f"--mamba-radix-cache-strategy={self.mamba_radix_cache_strategy!r}."
                 )
             if self.disaggregation_mode != "null":
                 # The disaggregated decode pool (HybridMambaDecodeReqToTokenPool)

@@ -1,3 +1,4 @@
+import copy
 from typing import Optional, Tuple, Union
 
 import torch
@@ -426,18 +427,29 @@ class GDNAttnBackend(MambaAttnBackendBase):
         super().init_forward_metadata(forward_batch)
         logical = forward_batch.mamba_logical_cursors is not None
         if logical:
+            logical_rows = forward_batch.mamba_logical_row_indices
+            if logical_rows is None or logical_rows.numel() != len(
+                forward_batch.mamba_logical_cursors
+            ):
+                raise RuntimeError(
+                    "logical ReplaySSM row indices must match logical cursors"
+                )
             self.forward_metadata.replayssm_logical_conv_indices = (
                 forward_batch.mamba_logical_conv_indices
             )
             self.forward_metadata.replayssm_logical_checkpoint_indices = (
                 forward_batch.mamba_logical_checkpoint_indices
             )
-            self.forward_metadata.replayssm_factor_page_indices = (
-                forward_batch.mamba_logical_factor_pages
-            )
-            self.forward_metadata.replayssm_write_pos = (
-                forward_batch.mamba_logical_factor_lengths
-            )
+            if logical_rows.numel() == forward_batch.batch_size:
+                self.forward_metadata.replayssm_factor_page_indices = (
+                    forward_batch.mamba_logical_factor_pages
+                )
+                self.forward_metadata.replayssm_write_pos = (
+                    forward_batch.mamba_logical_factor_lengths
+                )
+                self.forward_metadata.replayssm_force_flush = torch.zeros_like(
+                    forward_batch.mamba_logical_factor_lengths
+                )
         capture_tokens = forward_batch.mamba_factor_capture_tokens
         if (
             capture_tokens is not None
@@ -451,7 +463,11 @@ class GDNAttnBackend(MambaAttnBackendBase):
                 )
         continuation_tokens = forward_batch.mamba_factor_continuation_tokens
         if continuation_tokens is not None:
-            batch_size = forward_batch.batch_size
+            batch_size = (
+                int(forward_batch.mamba_logical_row_indices.numel())
+                if logical
+                else forward_batch.batch_size
+            )
             token_offsets = torch.arange(
                 continuation_tokens, device=self.device, dtype=torch.int64
             )[:, None]
@@ -498,53 +514,27 @@ class GDNAttnBackend(MambaAttnBackendBase):
                     forward_batch, self.forward_metadata, self.device
                 )
 
-    def forward_decode(
+    def _forward_decode_with_state(
         self,
         layer: RadixLinearAttention,
-        forward_batch: ForwardBatch,
-        mixed_qkv: Union[torch.Tensor, Tuple[torch.Tensor, ...]],
+        mixed_qkv: torch.Tensor,
         a: torch.Tensor,
         b: torch.Tensor,
-        **kwargs,
-    ):
+        *,
+        conv_states: torch.Tensor,
+        ssm_states: torch.Tensor,
+        conv_cache_indices: torch.Tensor,
+        state_cache_indices: torch.Tensor,
+        query_start_loc: torch.Tensor,
+        replayssm_write_pos: Optional[torch.Tensor],
+        replayssm_force_flush: Optional[torch.Tensor],
+        replayssm_factor_page_indices: Optional[torch.Tensor],
+    ) -> torch.Tensor:
         layer_cache = self.req_to_token_pool.mamba2_layer_cache(layer.layer_id)
-        logical = forward_batch.mamba_logical_cursors is not None
-        if logical:
-            layer_index = self.req_to_token_pool.mamba2_layer_index(layer.layer_id)
-            logical_pool = self.req_to_token_pool.replayssm_logical_state_pool
-            conv_states = logical_pool.conv[0][layer_index]
-            ssm_states = logical_pool.bundle_pool.temporal[layer_index]
-        else:
-            conv_states = layer_cache.conv[0]
-            ssm_states = layer_cache.temporal
-        query_start_loc = self.forward_metadata.query_start_loc
-        cache_indices = self.forward_metadata.mamba_cache_indices
-        conv_cache_indices = (
-            self.forward_metadata.replayssm_logical_conv_indices
-            if logical
-            else cache_indices
-        )
-        state_cache_indices = (
-            self.forward_metadata.replayssm_logical_checkpoint_indices
-            if logical
-            else cache_indices
-        )
-        # GDN ReplaySSM (slice 1a): per-layer ring slices + the once-per-forward
-        # per-row write cursor. All None unless --enable-linear-replayssm, so the
-        # legacy dispatch below is byte-identical when the flag is off.
-        replayssm_write_pos = self.forward_metadata.replayssm_write_pos
-        # GDN ReplaySSM (slice 2b): per-row force-flush at radix track
-        # boundaries (None unless --enable-linear-replayssm). When present the
-        # kernel folds the ring into temporal[slot] on the snapshot steps.
-        replayssm_force_flush = self.forward_metadata.replayssm_force_flush
-        replayssm_factor_page_indices = (
-            self.forward_metadata.replayssm_factor_page_indices
-        )
         replayssm_d = layer_cache.replayssm_d
         replayssm_k = layer_cache.replayssm_k
         replayssm_g = layer_cache.replayssm_g
 
-        assert isinstance(mixed_qkv, torch.Tensor)
         if layer_cache.replayssm_conv_inputs is not None:
             assert replayssm_factor_page_indices is not None
             assert replayssm_write_pos is not None
@@ -568,7 +558,7 @@ class GDNAttnBackend(MambaAttnBackendBase):
         # Skip split + reshape + separate gating kernel by consuming
         # the packed mixed_qkv directly in a single fused Triton kernel.
         if self.kernel_dispatcher.supports_packed_decode:
-            core_attn_out = self.kernel_dispatcher.packed_decode(
+            return self.kernel_dispatcher.packed_decode(
                 mixed_qkv=mixed_qkv,
                 a=a,
                 b=b,
@@ -586,15 +576,6 @@ class GDNAttnBackend(MambaAttnBackendBase):
                 replayssm_force_flush=replayssm_force_flush,
                 replayssm_factor_page_indices=replayssm_factor_page_indices,
             )
-            if not logical:
-                self._track_mamba_state_decode(
-                    forward_batch,
-                    conv_states,
-                    ssm_states,
-                    cache_indices,
-                    layer.layer_id,
-                )
-            return core_attn_out
 
         query, key, value = torch.split(
             mixed_qkv,
@@ -602,12 +583,12 @@ class GDNAttnBackend(MambaAttnBackendBase):
             dim=-1,
         )
         # Reshape from [bs, h*d] to [1, bs, h, d]
-        bs = forward_batch.batch_size
+        bs = mixed_qkv.shape[0]
         query = query.view(1, bs, layer.num_q_heads, layer.head_q_dim)
         key = key.view(1, bs, layer.num_k_heads, layer.head_k_dim)
         value = value.view(1, bs, layer.num_v_heads, layer.head_v_dim)
 
-        core_attn_out = self.kernel_dispatcher.decode(
+        return self.kernel_dispatcher.decode(
             q=query,
             k=key,
             v=value,
@@ -620,14 +601,353 @@ class GDNAttnBackend(MambaAttnBackendBase):
             query_start_loc=query_start_loc,
         )
 
-        if not logical:
-            self._track_mamba_state_decode(
-                forward_batch, conv_states, ssm_states, cache_indices, layer.layer_id
-            )
+    def forward_decode(
+        self,
+        layer: RadixLinearAttention,
+        forward_batch: ForwardBatch,
+        mixed_qkv: Union[torch.Tensor, Tuple[torch.Tensor, ...]],
+        a: torch.Tensor,
+        b: torch.Tensor,
+        **kwargs,
+    ):
+        assert isinstance(mixed_qkv, torch.Tensor)
+        layer_cache = self.req_to_token_pool.mamba2_layer_cache(layer.layer_id)
+        metadata = self.forward_metadata
+        logical = forward_batch.mamba_logical_cursors is not None
+        logical_rows = forward_batch.mamba_logical_row_indices if logical else None
+        mixed = (
+            logical_rows is not None
+            and logical_rows.numel() != forward_batch.batch_size
+        )
 
-        return core_attn_out
+        if not mixed:
+            if logical:
+                layer_index = self.req_to_token_pool.mamba2_layer_index(layer.layer_id)
+                logical_pool = self.req_to_token_pool.replayssm_logical_state_pool
+                conv_states = logical_pool.conv[0][layer_index]
+                ssm_states = logical_pool.bundle_pool.temporal[layer_index]
+                conv_indices = metadata.replayssm_logical_conv_indices
+                state_indices = metadata.replayssm_logical_checkpoint_indices
+            else:
+                conv_states = layer_cache.conv[0]
+                ssm_states = layer_cache.temporal
+                conv_indices = metadata.mamba_cache_indices
+                state_indices = metadata.mamba_cache_indices
+            output = self._forward_decode_with_state(
+                layer,
+                mixed_qkv,
+                a,
+                b,
+                conv_states=conv_states,
+                ssm_states=ssm_states,
+                conv_cache_indices=conv_indices,
+                state_cache_indices=state_indices,
+                query_start_loc=metadata.query_start_loc,
+                replayssm_write_pos=metadata.replayssm_write_pos,
+                replayssm_force_flush=metadata.replayssm_force_flush,
+                replayssm_factor_page_indices=(
+                    metadata.replayssm_factor_page_indices
+                ),
+            )
+            if not logical:
+                self._track_mamba_state_decode(
+                    forward_batch,
+                    conv_states,
+                    ssm_states,
+                    metadata.mamba_cache_indices,
+                    layer.layer_id,
+                )
+            return output
+
+        assert logical_rows is not None
+        logical_rows = logical_rows.to(device=mixed_qkv.device, dtype=torch.long)
+        physical_mask = torch.ones(
+            forward_batch.batch_size, dtype=torch.bool, device=mixed_qkv.device
+        )
+        physical_mask[logical_rows] = False
+        physical_rows = physical_mask.nonzero(as_tuple=True)[0]
+        subset_query_start = torch.arange(
+            logical_rows.numel() + 1,
+            dtype=torch.int32,
+            device=mixed_qkv.device,
+        )
+
+        layer_index = self.req_to_token_pool.mamba2_layer_index(layer.layer_id)
+        logical_pool = self.req_to_token_pool.replayssm_logical_state_pool
+        logical_output = self._forward_decode_with_state(
+            layer,
+            mixed_qkv[logical_rows],
+            a[logical_rows],
+            b[logical_rows],
+            conv_states=logical_pool.conv[0][layer_index],
+            ssm_states=logical_pool.bundle_pool.temporal[layer_index],
+            conv_cache_indices=metadata.replayssm_logical_conv_indices,
+            state_cache_indices=metadata.replayssm_logical_checkpoint_indices,
+            query_start_loc=subset_query_start,
+            replayssm_write_pos=forward_batch.mamba_logical_factor_lengths,
+            replayssm_force_flush=torch.zeros_like(
+                forward_batch.mamba_logical_factor_lengths
+            ),
+            replayssm_factor_page_indices=(
+                forward_batch.mamba_logical_factor_pages
+            ),
+        )
+
+        physical_query_start = torch.arange(
+            physical_rows.numel() + 1,
+            dtype=torch.int32,
+            device=mixed_qkv.device,
+        )
+        physical_output = self._forward_decode_with_state(
+            layer,
+            mixed_qkv[physical_rows],
+            a[physical_rows],
+            b[physical_rows],
+            conv_states=layer_cache.conv[0],
+            ssm_states=layer_cache.temporal,
+            conv_cache_indices=metadata.mamba_cache_indices[physical_rows],
+            state_cache_indices=metadata.mamba_cache_indices[physical_rows],
+            query_start_loc=physical_query_start,
+            replayssm_write_pos=(
+                None
+                if metadata.replayssm_write_pos is None
+                else metadata.replayssm_write_pos[physical_rows]
+            ),
+            replayssm_force_flush=(
+                None
+                if metadata.replayssm_force_flush is None
+                else metadata.replayssm_force_flush[physical_rows]
+            ),
+            replayssm_factor_page_indices=(
+                None
+                if metadata.replayssm_factor_page_indices is None
+                else metadata.replayssm_factor_page_indices[physical_rows]
+            ),
+        )
+        output = logical_output.new_empty(
+            (logical_output.shape[0], forward_batch.batch_size)
+            + tuple(logical_output.shape[2:])
+        )
+        output.index_copy_(1, logical_rows, logical_output)
+        output.index_copy_(1, physical_rows, physical_output)
+        if metadata.has_mamba_track_mask:
+            self._track_mamba_state_decode(
+                forward_batch,
+                layer_cache.conv[0],
+                layer_cache.temporal,
+                metadata.mamba_cache_indices,
+                layer.layer_id,
+            )
+        return output
+
+    @staticmethod
+    def _packed_sequence_subset(
+        rows: list[int], extend_lens: list[int], device: torch.device
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        starts = [0]
+        for length in extend_lens:
+            starts.append(starts[-1] + length)
+        token_indices = [
+            token
+            for row in rows
+            for token in range(starts[row], starts[row + 1])
+        ]
+        subset_starts = [0]
+        for row in rows:
+            subset_starts.append(subset_starts[-1] + extend_lens[row])
+        return (
+            torch.tensor(token_indices, dtype=torch.long, device=device),
+            torch.tensor(subset_starts, dtype=torch.int32, device=device),
+        )
 
     def forward_extend(
+        self,
+        layer: RadixLinearAttention,
+        forward_batch: ForwardBatch,
+        mixed_qkv: Union[torch.Tensor, Tuple[torch.Tensor, ...]],
+        a: torch.Tensor,
+        b: torch.Tensor,
+        **kwargs,
+    ):
+        logical_rows_cpu = forward_batch.mamba_logical_row_indices_cpu
+        mixed = (
+            forward_batch.mamba_logical_cursors is not None
+            and logical_rows_cpu is not None
+            and len(logical_rows_cpu) != forward_batch.batch_size
+        )
+        if not mixed:
+            return self._forward_extend_impl(
+                layer, forward_batch, mixed_qkv, a, b, **kwargs
+            )
+        assert isinstance(mixed_qkv, torch.Tensor)
+        extend_lens = forward_batch.extend_seq_lens_cpu
+        if extend_lens is None or len(extend_lens) != forward_batch.batch_size:
+            raise RuntimeError(
+                "mixed logical ReplaySSM extend requires one length per batch row"
+            )
+        logical_row_set = set(logical_rows_cpu)
+        physical_rows_cpu = [
+            row
+            for row in range(forward_batch.batch_size)
+            if row not in logical_row_set
+        ]
+        logical_tokens, logical_query_start = self._packed_sequence_subset(
+            logical_rows_cpu, extend_lens, mixed_qkv.device
+        )
+        physical_tokens, physical_query_start = self._packed_sequence_subset(
+            physical_rows_cpu, extend_lens, mixed_qkv.device
+        )
+        original_metadata = self.forward_metadata
+
+        def run_subset(
+            rows_cpu: list[int],
+            token_indices: torch.Tensor,
+            query_start_loc: torch.Tensor,
+            *,
+            logical: bool,
+        ) -> torch.Tensor:
+            rows = torch.tensor(rows_cpu, dtype=torch.long, device=mixed_qkv.device)
+            subset_batch = copy.copy(forward_batch)
+            subset_batch.batch_size = len(rows_cpu)
+            subset_batch.extend_seq_lens_cpu = [extend_lens[row] for row in rows_cpu]
+            subset_batch.extend_seq_lens = forward_batch.extend_seq_lens[rows]
+            subset_batch.extend_prefix_lens = forward_batch.extend_prefix_lens[rows]
+            subset_batch.req_pool_indices = forward_batch.req_pool_indices[rows]
+            subset_batch.seq_lens = forward_batch.seq_lens[rows]
+            subset_batch.mamba_track_mask = None
+            subset_batch.mamba_track_indices = None
+            subset_batch.mamba_track_seqlens = None
+            subset_batch.mamba_factor_capture_tokens = None
+
+            subset_metadata = copy.copy(original_metadata)
+            subset_metadata.query_start_loc = query_start_loc
+            subset_metadata.has_mamba_track_mask = False
+            subset_metadata.mamba_track_mask_indices = None
+            subset_metadata.conv_states_mask_indices = None
+            if logical:
+                subset_batch.mamba_logical_row_indices_cpu = list(
+                    range(len(rows_cpu))
+                )
+                subset_batch.mamba_logical_row_indices = torch.arange(
+                    len(rows_cpu), dtype=torch.long, device=mixed_qkv.device
+                )
+                subset_metadata.mamba_cache_indices = (
+                    original_metadata.mamba_cache_indices[rows]
+                )
+                subset_metadata.replayssm_factor_page_indices = (
+                    forward_batch.mamba_logical_factor_pages
+                )
+                subset_metadata.replayssm_write_pos = (
+                    forward_batch.mamba_logical_factor_lengths
+                )
+                subset_metadata.replayssm_force_flush = torch.zeros_like(
+                    forward_batch.mamba_logical_factor_lengths
+                )
+            else:
+                subset_batch.mamba_logical_cursors = None
+                subset_batch.mamba_logical_row_indices_cpu = None
+                subset_batch.mamba_logical_row_indices = None
+                subset_batch.mamba_logical_factor_pages_cpu = None
+                subset_batch.mamba_logical_factor_pages = None
+                subset_batch.mamba_logical_factor_lengths = None
+                subset_batch.mamba_factor_continuation_tokens = None
+                if forward_batch.mamba_track_mask is not None:
+                    subset_batch.mamba_track_mask = forward_batch.mamba_track_mask[
+                        rows
+                    ]
+                if forward_batch.mamba_track_indices is not None:
+                    subset_batch.mamba_track_indices = (
+                        forward_batch.mamba_track_indices[rows]
+                    )
+                if forward_batch.mamba_track_seqlens is not None:
+                    subset_batch.mamba_track_seqlens = (
+                        forward_batch.mamba_track_seqlens[rows]
+                    )
+                subset_metadata.mamba_cache_indices = (
+                    original_metadata.mamba_cache_indices[rows]
+                )
+                subset_metadata.replayssm_factor_page_indices = (
+                    None
+                    if original_metadata.replayssm_factor_page_indices is None
+                    else original_metadata.replayssm_factor_page_indices[rows]
+                )
+                subset_metadata.replayssm_write_pos = (
+                    None
+                    if original_metadata.replayssm_write_pos is None
+                    else original_metadata.replayssm_write_pos[rows]
+                )
+                subset_metadata.replayssm_force_flush = (
+                    None
+                    if original_metadata.replayssm_force_flush is None
+                    else original_metadata.replayssm_force_flush[rows]
+                )
+                subset_metadata.has_mamba_track_mask = bool(
+                    subset_batch.mamba_track_mask is not None
+                    and subset_batch.mamba_track_mask.any()
+                )
+                if subset_metadata.has_mamba_track_mask:
+                    subset_metadata.track_conv_indices = (
+                        self._init_track_conv_indices(query_start_loc, subset_batch)
+                    )
+                    (
+                        subset_metadata.track_ssm_h_src,
+                        subset_metadata.track_ssm_h_dst,
+                        subset_metadata.track_ssm_final_src,
+                        subset_metadata.track_ssm_final_dst,
+                    ) = self._init_track_ssm_indices(
+                        subset_metadata.mamba_cache_indices, subset_batch
+                    )
+                    subset_metadata.mamba_track_mask_indices = (
+                        subset_batch.mamba_track_mask.nonzero(as_tuple=True)[0]
+                    )
+                    subset_metadata.conv_states_mask_indices = (
+                        subset_batch.mamba_track_indices[
+                            subset_metadata.mamba_track_mask_indices
+                        ]
+                    )
+                    if self.kernel_dispatcher.extend_uses_state_checkpoints:
+                        from sglang.srt.layers.attention.linear.kernels.gdn_flashinfer import (
+                            maybe_build_flashinfer_checkpoint_plan,
+                        )
+
+                        maybe_build_flashinfer_checkpoint_plan(
+                            subset_batch, subset_metadata, self.device
+                        )
+            self.forward_metadata = subset_metadata
+            return self._forward_extend_impl(
+                layer,
+                subset_batch,
+                mixed_qkv[token_indices],
+                a[token_indices],
+                b[token_indices],
+                **kwargs,
+            )
+
+        try:
+            logical_output = run_subset(
+                logical_rows_cpu,
+                logical_tokens,
+                logical_query_start,
+                logical=True,
+            )
+            physical_output = run_subset(
+                physical_rows_cpu,
+                physical_tokens,
+                physical_query_start,
+                logical=False,
+            )
+        finally:
+            self.forward_metadata = original_metadata
+
+        output = logical_output.new_empty(
+            (logical_output.shape[0], mixed_qkv.shape[0])
+            + tuple(logical_output.shape[2:])
+        )
+        output.index_copy_(1, logical_tokens, logical_output)
+        output.index_copy_(1, physical_tokens, physical_output)
+        return output
+
+    def _forward_extend_impl(
         self,
         layer: RadixLinearAttention,
         forward_batch: ForwardBatch,

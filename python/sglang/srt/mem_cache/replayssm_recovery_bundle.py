@@ -519,23 +519,26 @@ class ReplaySSMLogicalStatePool:
                 reconstruct_replayssm_conv_window,
             )
 
-            raw_inputs = torch.cat(
-                [
-                    self.conv_inputs[
-                        :,
-                        span.page_id,
-                        :,
-                        span.offset : span.offset + span.length,
-                    ]
-                    for span in recovery.input_spans
-                ],
-                dim=-1,
-            )
             base_page = (
                 recovery.base_conv_slot
                 if recovery.base_conv_slot is not None
                 else recovery.input_spans[0].page_id
             )
+            if recovery.input_spans:
+                raw_inputs = torch.cat(
+                    [
+                        self.conv_inputs[
+                            :,
+                            span.page_id,
+                            :,
+                            span.offset : span.offset + span.length,
+                        ]
+                        for span in recovery.input_spans
+                    ],
+                    dim=-1,
+                )
+            else:
+                raw_inputs = self.conv_inputs[:, base_page, :, :0]
             recovered = reconstruct_replayssm_conv_window(
                 base_conv=self.base_conv[:, base_page],
                 raw_inputs=raw_inputs,
@@ -602,9 +605,15 @@ class ReplaySSMLogicalStatePool:
                     self.conv_inputs[:, span.page_id, :, src], non_blocking=True
                 )
                 dst_offset += span.length
-            first_span = descriptor.factor_spans[0]
+            base_page = (
+                descriptor.factor_spans[0].page_id
+                if descriptor.factor_spans
+                else descriptor.conv_recovery.base_conv_slot
+            )
+            if base_page is None:
+                raise ValueError("logical state has no base conv page")
             self.base_conv[:, private_page].copy_(
-                self.base_conv[:, first_span.page_id], non_blocking=True
+                self.base_conv[:, base_page], non_blocking=True
             )
             self._factor_page[slot] = private_page
 

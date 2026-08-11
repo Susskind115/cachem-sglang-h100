@@ -2088,8 +2088,10 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
     mamba_recovery_factor_spans: Optional[List[Any]] = None
     mamba_recovery_bundles: Optional[List[Any]] = None
     mamba_logical_cursors: Optional[List[Any]] = None
+    mamba_logical_row_indices_cpu: Optional[List[int]] = None
     mamba_logical_factor_pages_cpu: Optional[List[int]] = None
     mamba_logical_materialize_cursors: Optional[List[Any]] = None
+    mamba_logical_materialize_factor_pages_cpu: Optional[List[int]] = None
     mamba_logical_materialize_state_indices: Optional[torch.Tensor] = None
 
     # Encoder-decoder device tensors (host fields in the host metadata group)
@@ -2717,10 +2719,12 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
         recovery_spans = []
         recovery_bundles = []
         logical_cursors = []
+        logical_row_indices = []
         logical_factor_pages = []
         materialize_cursors = []
+        materialize_factor_pages = []
         materialize_state_tensors = []
-        for req in reqs:
+        for row_index, req in enumerate(reqs):
             if req.mamba_cow_src_index is not None:
                 cow_src_tensors.append(req.mamba_cow_src_index)
                 cow_dst_tensors.append(req.mamba_pool_idx.unsqueeze(0))
@@ -2748,6 +2752,7 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
                 req.mamba_recovery_factor_span = None
             if req.mamba_logical_cursor is not None:
                 logical_cursors.append(req.mamba_logical_cursor)
+                logical_row_indices.append(row_index)
                 req_idx = int(req.req_pool_idx)
                 page = self.req_to_token_pool._replayssm_factor_page_by_req[req_idx]
                 assert page > 0
@@ -2755,6 +2760,10 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
             if req.mamba_logical_materialize_cursor is not None:
                 assert req.mamba_pool_idx is not None
                 materialize_cursors.append(req.mamba_logical_materialize_cursor)
+                req_idx = int(req.req_pool_idx)
+                page = self.req_to_token_pool._replayssm_factor_page_by_req[req_idx]
+                assert page > 0
+                materialize_factor_pages.append(page)
                 materialize_state_tensors.append(req.mamba_pool_idx.unsqueeze(0))
                 req.mamba_logical_materialize_cursor = None
         self.mamba_cow_src_indices = (
@@ -2779,53 +2788,87 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
         )
         self.mamba_recovery_factor_spans = recovery_spans or None
         self.mamba_recovery_bundles = recovery_bundles or None
-        if logical_cursors and len(logical_cursors) != len(reqs):
-            raise RuntimeError(
-                "ReplaySSM logical execution does not support mixed batches"
-            )
         self.mamba_logical_cursors = logical_cursors or None
+        self.mamba_logical_row_indices_cpu = logical_row_indices or None
         self.mamba_logical_factor_pages_cpu = logical_factor_pages or None
         self.mamba_logical_materialize_cursors = materialize_cursors or None
+        self.mamba_logical_materialize_factor_pages_cpu = (
+            materialize_factor_pages or None
+        )
         self.mamba_logical_materialize_state_indices = (
             torch.cat(materialize_state_tensors) if materialize_state_tensors else None
         )
 
     def _stage_replayssm_logical_states(self, reqs, incoming_tokens) -> None:
-        """Keep a supported all-logical batch lazy; stage every other row."""
-        logical_reqs = [req for req in reqs if req.mamba_logical_cursor is not None]
-        if not logical_reqs:
+        """Keep supported logical rows lazy and materialize only local fallbacks."""
+        logical_rows = [
+            (req, tokens)
+            for req, tokens in zip(reqs, incoming_tokens)
+            if req.mamba_logical_cursor is not None
+        ]
+        if not logical_rows:
             return
         pool = self.req_to_token_pool
         logical_pool = pool.replayssm_logical_state_pool
         cache_len = pool.mamba_pool.linear_replayssm_cache_len
-        all_logical = len(logical_reqs) == len(reqs)
+        bounded_short_rows = [
+            (req, tokens)
+            for req, tokens in logical_rows
+            if 1 <= tokens <= 4
+            and logical_pool.pending_len(req.mamba_logical_cursor) + tokens < cache_len
+        ]
+        logical_token_counts = {tokens for _, tokens in bounded_short_rows}
         equal_short_extend = (
-            len(set(incoming_tokens)) == 1 and 1 <= incoming_tokens[0] <= 4
+            len(logical_token_counts) == 1
+            and 1 <= next(iter(logical_token_counts)) <= 4
         )
-        within_bound = all(
-            logical_pool.pending_len(req.mamba_logical_cursor) + tokens < cache_len
-            for req, tokens in zip(reqs, incoming_tokens)
-            if req.mamba_logical_cursor is not None
+        server_args = get_server_args()
+        extra_buffer = server_args.enable_mamba_extra_buffer()
+        track_interval = (
+            get_exec().mamba.mamba_track_interval if extra_buffer else None
         )
-        supported = (
-            all_logical
-            and equal_short_extend
-            and within_bound
+        globally_supported = (
+            equal_short_extend
             and not pool.mamba_pool.replayssm_is_kda
-            and not get_server_args().enable_mamba_extra_buffer()
         )
-        if supported:
-            return
 
-        for req in logical_reqs:
+        for req, tokens in logical_rows:
+            within_bound = (
+                logical_pool.pending_len(req.mamba_logical_cursor) + tokens < cache_len
+            )
+            crosses_decode_track_boundary = (
+                track_interval is not None
+                and tokens == 1
+                and (
+                    logical_pool.logical_seq_len(req.mamba_logical_cursor) + tokens
+                )
+                % track_interval
+                == 0
+            )
+            if (
+                globally_supported
+                and within_bound
+                and 1 <= tokens <= 4
+                and not crosses_decode_track_boundary
+            ):
+                continue
             dst = pool.mamba_allocator.alloc(1)
             if dst is None:
                 self.tree_cache.evict(EvictParams(num_tokens=0, mamba_num=1))
                 dst = pool.mamba_allocator.alloc(1)
             if dst is None:
                 raise RuntimeError("Can not allocate state for logical materialization")
+            cursor = req.mamba_logical_cursor
+            source_prefix_len = logical_pool.logical_seq_len(cursor)
+            req.mamba_recovery_source_key = (
+                "logical-materialized",
+                cursor.slot_id,
+                cursor.generation,
+                source_prefix_len,
+            )
+            req.mamba_recovery_source_prefix_len = source_prefix_len
             req.mamba_pool_idx = dst[0]
-            req.mamba_logical_materialize_cursor = req.mamba_logical_cursor
+            req.mamba_logical_materialize_cursor = cursor
             req.mamba_logical_cursor = None
             req.mamba_needs_clear = False
             if req.req_pool_idx is not None:
@@ -3275,8 +3318,10 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
         self.mamba_recovery_factor_spans = None
         self.mamba_recovery_bundles = None
         self.mamba_logical_cursors = None
+        self.mamba_logical_row_indices_cpu = None
         self.mamba_logical_factor_pages_cpu = None
         self.mamba_logical_materialize_cursors = None
+        self.mamba_logical_materialize_factor_pages_cpu = None
         self.mamba_logical_materialize_state_indices = None
         self.return_logprob = any(req.return_logprob for req in self.reqs)
         if self.return_logprob:

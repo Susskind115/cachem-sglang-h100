@@ -19,6 +19,7 @@ from sglang.srt.mem_cache.base_prefix_cache import (
     EvictParams,
     IncLockRefResult,
 )
+from sglang.srt.mem_cache.memory_pool import HybridReqToTokenPool
 from sglang.srt.mem_cache.unified_cache.components.mamba_component import MambaComponent
 from sglang.srt.mem_cache.unified_cache.components.tree_component import ComponentType
 from sglang.srt.mem_cache.unified_cache.unified_tree_core import UnifiedTreeCore
@@ -231,6 +232,98 @@ class TestMambaDonatedAllocRatio(unittest.TestCase):
         self.assertIsNotNone(slot)
         self.assertEqual(len(cache.prefix_nodes), N - 1)
 
+
+class TestReplaySSMPingPongCursor(unittest.TestCase):
+    @staticmethod
+    def _pool():
+        pool = object.__new__(HybridReqToTokenPool)
+        pool.enable_mamba_extra_buffer = True
+        pool.enable_mamba_extra_buffer_lazy = False
+        pool.mamba_ping_pong_track_buffer_size = 2
+        pool.req_index_to_mamba_ping_pong_track_buffer_mapping = torch.zeros(
+            (2, 2), dtype=torch.int64
+        )
+        pool.mamba_pool = SimpleNamespace(
+            replayssm_write_pos=torch.full((16,), 9, dtype=torch.int32),
+            replayssm_cache_base=torch.full((16,), 5, dtype=torch.int32),
+            replayssm_is_flush=torch.ones(16, dtype=torch.int32),
+        )
+        return pool
+
+    def test_allocated_track_slots_start_as_flushed_checkpoints(self):
+        pool = self._pool()
+        pool.mamba_allocator = _BoundedMambaAllocator(16)
+        req = SimpleNamespace(
+            req_pool_idx=0,
+            mamba_ping_pong_track_buffer=None,
+            mamba_next_track_idx=None,
+        )
+
+        pool._alloc_ping_pong_buffer(req)
+
+        slots = req.mamba_ping_pong_track_buffer.to(torch.long)
+        torch.testing.assert_close(
+            pool.mamba_pool.replayssm_write_pos[slots], torch.zeros(2, dtype=torch.int32)
+        )
+        torch.testing.assert_close(
+            pool.mamba_pool.replayssm_cache_base[slots], torch.zeros(2, dtype=torch.int32)
+        )
+        torch.testing.assert_close(
+            pool.mamba_pool.replayssm_is_flush[slots], torch.zeros(2, dtype=torch.int32)
+        )
+
+    def test_donation_resets_donated_and_replacement_slots(self):
+        pool = self._pool()
+        req = SimpleNamespace(
+            req_pool_idx=0,
+            rid="req",
+            mamba_ping_pong_track_buffer=torch.tensor([3, 4], dtype=torch.int64),
+            mamba_next_track_idx=0,
+        )
+        pool.req_index_to_mamba_ping_pong_track_buffer_mapping[0] = (
+            req.mamba_ping_pong_track_buffer
+        )
+
+        donated = pool.donate_mamba_ping_pong_slot(
+            req, torch.tensor([7], dtype=torch.int64)
+        )
+
+        torch.testing.assert_close(donated, torch.tensor([4], dtype=torch.int64))
+        torch.testing.assert_close(
+            req.mamba_ping_pong_track_buffer, torch.tensor([3, 7], dtype=torch.int64)
+        )
+        for field in (
+            "replayssm_write_pos",
+            "replayssm_cache_base",
+            "replayssm_is_flush",
+        ):
+            values = getattr(pool.mamba_pool, field)
+            torch.testing.assert_close(values[[4, 7]], torch.zeros(2, dtype=torch.int32))
+
+    def test_logical_request_releases_ping_pong_without_active_state(self):
+        pool = self._pool()
+        pool.mamba_allocator = _BoundedMambaAllocator(8)
+        req = SimpleNamespace(
+            req_pool_idx=0,
+            mamba_pool_idx=None,
+            mamba_ping_pong_track_buffer=None,
+            mamba_next_track_idx=None,
+        )
+        pool._alloc_ping_pong_buffer(req)
+        pool.req_index_to_mamba_ping_pong_track_buffer_mapping[0] = (
+            req.mamba_ping_pong_track_buffer
+        )
+        assert len(pool.mamba_allocator.free_ids) == 6
+
+        pool.free_mamba_ping_pong_buffer(req)
+
+        assert sorted(pool.mamba_allocator.free_ids) == list(range(8))
+        assert req.mamba_ping_pong_track_buffer is None
+        assert req.mamba_next_track_idx is None
+        torch.testing.assert_close(
+            pool.req_index_to_mamba_ping_pong_track_buffer_mapping[0],
+            torch.zeros(2, dtype=torch.int64),
+        )
 
 class TestPPMambaPoolSizing(unittest.TestCase):
     """A PP rank only allocates mamba state for its own [start_layer, end_layer)
