@@ -1,4 +1,5 @@
 from array import array
+from types import SimpleNamespace
 
 import pytest
 import torch
@@ -686,7 +687,7 @@ def test_factor_admission_evicts_past_shared_cache_refs():
 
     tree = SharedRefEvictionTree()
     req = _make_req("factor-admission", [1, 2])
-    req.mamba_logical_cursor = object()
+    req.mamba_logical_cursor = SimpleNamespace(slot_id=1)
 
     indices = alloc_req_slots(req_pool, [req], tree)
 
@@ -767,6 +768,11 @@ def test_logical_bundle_hit_uses_no_temporal_slot_and_releases_on_finish():
     req_pool.alloc([consumer])
     assert consumer.mamba_pool_idx is None
     assert int(req_pool.req_index_to_mamba_index_mapping[consumer.req_pool_idx]) == 0
+    assert int(
+        req_pool.req_index_to_replayssm_logical_cursor_mapping[
+            consumer.req_pool_idx
+        ]
+    ) == consumer.mamba_logical_cursor.slot_id
     private_page = req_pool._replayssm_factor_page_by_req[int(consumer.req_pool_idx)]
     req_pool.replayssm_logical_state_pool.prepare_many(
         [consumer.mamba_logical_cursor], [private_page]

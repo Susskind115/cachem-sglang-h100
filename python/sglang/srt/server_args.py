@@ -2631,6 +2631,14 @@ class ServerArgs:
         ),
         NS("exec.mamba"),
     ] = "eager"
+    linear_replayssm_mixed_extend_policy: A[
+        str,
+        Arg(
+            help="Mixed physical/logical ReplaySSM extend policy. lazy preserves logical cursors and partitions GDN execution; materialize always recovers the logical subset; auto materializes only when existing free state bytes can hold every logical row without eviction.",
+            choices=["lazy", "materialize", "auto"],
+        ),
+        NS("exec.mamba"),
+    ] = "lazy"
     linear_replayssm_metadata_mode: A[
         str,
         Arg(

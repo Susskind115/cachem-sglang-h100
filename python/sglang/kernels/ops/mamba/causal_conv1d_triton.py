@@ -584,8 +584,11 @@ def _causal_conv1d_update_kernel(
     w_ptr,  # (dim, width)
     bias_ptr,
     conv_state_ptr,
+    logical_conv_state_ptr,
     cache_seqlens_ptr,  # circular buffer
     conv_state_indices_ptr,
+    logical_conv_state_indices_ptr,
+    logical_mask_ptr,
     num_accept_tokens_ptr,
     intermediate_conv_window_ptr,
     intermediate_state_indices_ptr,
@@ -599,6 +602,7 @@ def _causal_conv1d_update_kernel(
     seqlen: tl.constexpr,
     state_len: tl.constexpr,
     num_cache_lines: tl.constexpr,  # added to support vLLM larger cache lines
+    logical_num_cache_lines: tl.constexpr,
     # Strides
     stride_x_seq: tl.constexpr,
     stride_x_dim: tl.constexpr,
@@ -608,7 +612,12 @@ def _causal_conv1d_update_kernel(
     stride_conv_state_seq: tl.constexpr,
     stride_conv_state_dim: tl.constexpr,
     stride_conv_state_tok: tl.constexpr,
+    stride_logical_conv_state_seq: tl.constexpr,
+    stride_logical_conv_state_dim: tl.constexpr,
+    stride_logical_conv_state_tok: tl.constexpr,
     stride_state_indices: tl.constexpr,
+    stride_logical_state_indices: tl.constexpr,
+    stride_logical_mask: tl.constexpr,
     stride_inter_seq: tl.constexpr,
     stride_inter_step: tl.constexpr,
     stride_inter_dim: tl.constexpr,
@@ -637,6 +646,7 @@ def _causal_conv1d_update_kernel(
     BLOCK_N: tl.constexpr,
     SAVE_INTERMEDIATE: tl.constexpr,
     HAS_EAGLE_TREE_CUSTOM_ATTN_MASK: tl.constexpr,
+    HAS_LOGICAL_STATE: tl.constexpr,
     USE_GDC: tl.constexpr = False,
 ):
     # ruff: noqa: E501
@@ -662,6 +672,35 @@ def _causal_conv1d_update_kernel(
             ).to(tl.int64)
     else:
         conv_state_batch_coord = idx_seq
+    selected_conv_state_ptr = conv_state_ptr
+    selected_num_cache_lines = num_cache_lines
+    selected_stride_conv_state_seq = stride_conv_state_seq
+    selected_stride_conv_state_dim = stride_conv_state_dim
+    selected_stride_conv_state_tok = stride_conv_state_tok
+    if HAS_LOGICAL_STATE:
+        logical = tl.load(logical_mask_ptr + idx_seq * stride_logical_mask).to(tl.int1)
+        logical_conv_state_batch_coord = tl.load(
+            logical_conv_state_indices_ptr
+            + idx_seq * stride_logical_state_indices
+        ).to(tl.int64)
+        conv_state_batch_coord = tl.where(
+            logical, logical_conv_state_batch_coord, conv_state_batch_coord
+        )
+        selected_conv_state_ptr = tl.where(
+            logical, logical_conv_state_ptr, conv_state_ptr
+        )
+        selected_num_cache_lines = tl.where(
+            logical, logical_num_cache_lines, num_cache_lines
+        )
+        selected_stride_conv_state_seq = tl.where(
+            logical, stride_logical_conv_state_seq, stride_conv_state_seq
+        )
+        selected_stride_conv_state_dim = tl.where(
+            logical, stride_logical_conv_state_dim, stride_conv_state_dim
+        )
+        selected_stride_conv_state_tok = tl.where(
+            logical, stride_logical_conv_state_tok, stride_conv_state_tok
+        )
     if USE_PAD_SLOT:  # noqa
         if conv_state_batch_coord == pad_slot_id:
             # not processing as this is not the actual sequence
@@ -687,24 +726,33 @@ def _causal_conv1d_update_kernel(
 
     # STEP 1: READ init_state data
     conv_states_base = (
-        conv_state_ptr
-        + (conv_state_batch_coord * stride_conv_state_seq)
-        + (idx_feats * stride_conv_state_dim)
+        selected_conv_state_ptr
+        + (conv_state_batch_coord * selected_stride_conv_state_seq)
+        + (idx_feats * selected_stride_conv_state_dim)
     )
     mask_w = idx_feats < dim
 
-    prior_tokens = conv_states_base + conv_state_token_offset * stride_conv_state_tok
+    prior_tokens = (
+        conv_states_base
+        + conv_state_token_offset * selected_stride_conv_state_tok
+    )
     if KERNEL_WIDTH >= 2:
         conv_states_ptrs = prior_tokens  # [BLOCK_N]
         col0 = tl.load(conv_states_ptrs, mask_w, 0.0)
     if KERNEL_WIDTH >= 3:
-        conv_states_ptrs = prior_tokens + 1 * stride_conv_state_tok  # [BLOCK_N]
+        conv_states_ptrs = (
+            prior_tokens + 1 * selected_stride_conv_state_tok
+        )  # [BLOCK_N]
         col1 = tl.load(conv_states_ptrs, mask_w, 0.0)
     if KERNEL_WIDTH >= 4:
-        conv_states_ptrs = prior_tokens + 2 * stride_conv_state_tok  # [BLOCK_N]
+        conv_states_ptrs = (
+            prior_tokens + 2 * selected_stride_conv_state_tok
+        )  # [BLOCK_N]
         col2 = tl.load(conv_states_ptrs, mask_w, 0.0)
     if KERNEL_WIDTH == 5:
-        conv_states_ptrs = prior_tokens + 3 * stride_conv_state_tok  # [BLOCK_N]
+        conv_states_ptrs = (
+            prior_tokens + 3 * selected_stride_conv_state_tok
+        )  # [BLOCK_N]
         col3 = tl.load(conv_states_ptrs, mask_w, 0.0)
 
     # STEP 2: assume state_len > seqlen
@@ -714,16 +762,17 @@ def _causal_conv1d_update_kernel(
     # at each forward pass, the tokens are shift by 1, so we
     # load since idx_tokens + 1.
     conv_state_ptrs_source = (
-        conv_state_ptr
-        + (conv_state_batch_coord * stride_conv_state_seq)
-        + conv_state_token_offset * stride_conv_state_tok
-        + (idx_feats * stride_conv_state_dim)[None, :]
-        + ((idx_tokens + (1 if IS_SPEC_DECODING else seqlen)) * stride_conv_state_tok)[
-            :, None
-        ]
+        selected_conv_state_ptr
+        + (conv_state_batch_coord * selected_stride_conv_state_seq)
+        + conv_state_token_offset * selected_stride_conv_state_tok
+        + (idx_feats * selected_stride_conv_state_dim)[None, :]
+        + (
+            (idx_tokens + (1 if IS_SPEC_DECODING else seqlen))
+            * selected_stride_conv_state_tok
+        )[:, None]
     )  # [BLOCK_M, BLOCK_N]
     mask = (
-        (conv_state_batch_coord < num_cache_lines)
+        (conv_state_batch_coord < selected_num_cache_lines)
         & ((idx_tokens + seqlen) < state_len)[:, None]
         & (idx_feats < dim)[None, :]
     )
@@ -747,12 +796,13 @@ def _causal_conv1d_update_kernel(
     new_conv_state = tl.where(mask, conv_state, loaded_x)
 
     conv_state_base = (
-        conv_state_ptr
-        + (conv_state_batch_coord * stride_conv_state_seq)
-        + (idx_feats * stride_conv_state_dim)
+        selected_conv_state_ptr
+        + (conv_state_batch_coord * selected_stride_conv_state_seq)
+        + (idx_feats * selected_stride_conv_state_dim)
     )  # [BLOCK_N,]
     conv_state_ptrs_target = (
-        conv_state_base + (idx_tokens * stride_conv_state_tok)[:, None]
+        conv_state_base
+        + (idx_tokens * selected_stride_conv_state_tok)[:, None]
     )  # [BLOCK_M, BLOCK_N]
     mask = (idx_tokens < state_len)[:, None] & (idx_feats < dim)[None, :]
     tl.store(conv_state_ptrs_target, new_conv_state, mask)
@@ -1011,6 +1061,9 @@ def causal_conv1d_update(
     pad_slot_id: int = PAD_SLOT_ID,
     metadata=None,
     validate_data=False,
+    logical_conv_state: Optional[torch.Tensor] = None,
+    logical_conv_state_indices: Optional[torch.Tensor] = None,
+    logical_mask: Optional[torch.Tensor] = None,
 ):
     """
     x: (batch, dim) or (batch, dim, seqlen)
@@ -1083,6 +1136,36 @@ def causal_conv1d_update(
     stride_state_indices = (
         conv_state_indices.stride(0) if conv_state_indices is not None else 0
     )
+    logical_args = (logical_conv_state, logical_conv_state_indices, logical_mask)
+    has_logical_state = any(arg is not None for arg in logical_args)
+    if has_logical_state and not all(arg is not None for arg in logical_args):
+        raise ValueError(
+            "logical conv state selection requires state, indices, and mask"
+        )
+    if has_logical_state:
+        if logical_conv_state.ndim != 3:
+            raise ValueError("logical conv state must be three-dimensional")
+        if logical_conv_state.shape[1:] != conv_state.shape[1:]:
+            raise ValueError("logical and physical conv state shapes must match")
+        if logical_conv_state_indices.shape != (batch,):
+            raise ValueError("logical conv state indices must have shape [batch]")
+        if logical_mask.shape != (batch,) or logical_mask.dtype != torch.bool:
+            raise ValueError("logical conv mask must be a bool tensor with shape [batch]")
+        logical_num_cache_lines = logical_conv_state.size(0)
+        (
+            stride_logical_conv_state_seq,
+            stride_logical_conv_state_dim,
+            stride_logical_conv_state_tok,
+        ) = logical_conv_state.stride()
+        stride_logical_state_indices = logical_conv_state_indices.stride(0)
+        stride_logical_mask = logical_mask.stride(0)
+    else:
+        logical_num_cache_lines = num_cache_lines
+        stride_logical_conv_state_seq = stride_istate_seq
+        stride_logical_conv_state_dim = stride_istate_dim
+        stride_logical_conv_state_tok = stride_istate_token
+        stride_logical_state_indices = stride_state_indices
+        stride_logical_mask = 0
     stride_intermediate_state_indices = (
         intermediate_state_indices.stride(0)
         if intermediate_state_indices is not None
@@ -1147,8 +1230,15 @@ def causal_conv1d_update(
         weight,
         bias,
         conv_state,
+        logical_conv_state if logical_conv_state is not None else conv_state,
         cache_seqlens,
         conv_state_indices,
+        (
+            logical_conv_state_indices
+            if logical_conv_state_indices is not None
+            else conv_state_indices
+        ),
+        logical_mask if logical_mask is not None else conv_state_indices,
         num_accept_tokens,
         intermediate_conv_window if intermediate_conv_window is not None else x,
         intermediate_state_indices,
@@ -1162,6 +1252,7 @@ def causal_conv1d_update(
         seqlen,
         state_len,
         num_cache_lines,
+        logical_num_cache_lines,
         # stride
         stride_x_seq,
         stride_x_dim,
@@ -1171,7 +1262,12 @@ def causal_conv1d_update(
         stride_istate_seq,
         stride_istate_dim,
         stride_istate_token,
+        stride_logical_conv_state_seq,
+        stride_logical_conv_state_dim,
+        stride_logical_conv_state_tok,
         stride_state_indices,
+        stride_logical_state_indices,
+        stride_logical_mask,
         stride_inter_seq,
         stride_inter_step,
         stride_inter_dim,
@@ -1200,6 +1296,7 @@ def causal_conv1d_update(
         BLOCK_N=256,
         SAVE_INTERMEDIATE=intermediate_conv_window is not None,
         HAS_EAGLE_TREE_CUSTOM_ATTN_MASK=retrieve_next_token is not None,
+        HAS_LOGICAL_STATE=has_logical_state,
         **pdl_kwargs,
     )
     if unsqueeze:

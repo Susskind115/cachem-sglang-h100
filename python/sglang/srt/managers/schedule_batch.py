@@ -2824,12 +2824,55 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
         )
         server_args = get_server_args()
         extra_buffer = server_args.enable_mamba_extra_buffer()
+        mixed_policy = getattr(
+            server_args,
+            "linear_replayssm_mixed_extend_policy",
+            "lazy",
+        )
+        is_mixed = len(logical_rows) != len(reqs)
+        force_mixed_materialization = mixed_policy == "materialize" and is_mixed
+        if mixed_policy == "auto" and is_mixed:
+            resident_budget = pool.replayssm_resident_budget
+            reserve_state_slots = 0
+            if extra_buffer:
+                ping_pong_slots_per_req = (
+                    1
+                    if pool.enable_mamba_extra_buffer_lazy
+                    else pool.mamba_ping_pong_track_buffer_size
+                )
+                reserve_state_slots = ping_pong_slots_per_req * sum(
+                    req.mamba_ping_pong_track_buffer is None for req in reqs
+                )
+            force_mixed_materialization = (
+                resident_budget is not None
+                and resident_budget.can_materialize_without_eviction(
+                    len(logical_rows), reserve_state_slots=reserve_state_slots
+                )
+            )
+            if resident_budget is not None:
+                decision_changed = resident_budget.record_auto_decision_with_reserve(
+                    rows=len(logical_rows),
+                    reserve_state_slots=reserve_state_slots,
+                    materialize=force_mixed_materialization,
+                )
+                if decision_changed:
+                    snapshot = resident_budget.snapshot()
+                    logger.info(
+                        "ReplaySSM auto mixed policy: logical_rows=%d, "
+                        "free_state_slots=%d, reserved_state_slots=%d, "
+                        "materialize=%s",
+                        snapshot.last_auto_requested_rows,
+                        snapshot.last_auto_free_state_slots,
+                        snapshot.last_auto_reserved_state_slots,
+                        snapshot.last_auto_materialized,
+                    )
         track_interval = (
             get_exec().mamba.mamba_track_interval if extra_buffer else None
         )
         globally_supported = (
             equal_short_extend
             and not pool.mamba_pool.replayssm_is_kda
+            and not force_mixed_materialization
         )
 
         for req, tokens in logical_rows:
@@ -2875,6 +2918,13 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
                 pool.req_index_to_mamba_index_mapping[req.req_pool_idx] = dst[0].to(
                     dtype=torch.int32
                 )
+                logical_mapping = getattr(
+                    pool,
+                    "req_index_to_replayssm_logical_cursor_mapping",
+                    None,
+                )
+                if logical_mapping is not None:
+                    logical_mapping[req.req_pool_idx] = 0
 
     def prepare_for_split_prefill(self):
         self.prepare_for_extend()

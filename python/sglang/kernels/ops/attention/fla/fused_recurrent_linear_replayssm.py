@@ -68,6 +68,9 @@ def fused_recurrent_linear_replayssm_decode_kernel(
     o,  # [B, HV, V] output (written every step)
     h0,  # [num_slots, HV, V, K] checkpoint state (read every step)
     ht,  # [num_slots, HV, V, K] checkpoint state (written only on flush; == h0)
+    logical_h0,  # alternate immutable checkpoint pool for logical rows
+    logical_state_indices,  # [B] logical checkpoint slot per decode row
+    logical_mask,  # [B] bool, selects logical_h0 over h0
     d_cache,  # [num_slots, HV, L, V] ring: corrected delta vectors
     k_cache,  # [num_slots, H,  L, K] ring: (normed/scaled) keys
     g_cache,  # GDN: [num_slots, HV, L] ; KDA: [num_slots, HV, L, K] log-decay gates (fp32)
@@ -84,7 +87,10 @@ def fused_recurrent_linear_replayssm_decode_kernel(
     stride_b_tok: tl.constexpr,
     stride_init_state_token: tl.constexpr,
     stride_final_state_token: tl.constexpr,
+    stride_logical_state_token: tl.constexpr,
     stride_indices_seq: tl.constexpr,
+    stride_logical_indices_seq: tl.constexpr,
+    stride_logical_mask_seq: tl.constexpr,
     stride_factor_indices_seq: tl.constexpr,
     stride_token_indices_seq: tl.constexpr,
     stride_next_factor_indices_seq: tl.constexpr,
@@ -105,6 +111,7 @@ def fused_recurrent_linear_replayssm_decode_kernel(
     USE_SEPARATE_FACTOR_PAGES: tl.constexpr,
     USE_TOKEN_INDICES: tl.constexpr,
     HAS_NEXT_TOKEN: tl.constexpr,
+    HAS_LOGICAL_STATE: tl.constexpr,
     IS_KDA: tl.constexpr,
 ):
     i_v = tl.program_id(0)
@@ -119,6 +126,15 @@ def fused_recurrent_linear_replayssm_decode_kernel(
     # Resolve the physical state slot and, for short-extend, the packed token
     # belonging to this sequence. Ordinary decode uses the identity row mapping.
     state_idx = tl.load(ssm_state_indices + i_n * stride_indices_seq).to(tl.int64)
+    state_base = h0
+    logical = tl.zeros([1], dtype=tl.int1)
+    if HAS_LOGICAL_STATE:
+        logical = tl.load(logical_mask + i_n * stride_logical_mask_seq).to(tl.int1)
+        logical_state_idx = tl.load(
+            logical_state_indices + i_n * stride_logical_indices_seq
+        ).to(tl.int64)
+        state_idx = tl.where(logical, logical_state_idx, state_idx)
+        state_base = tl.where(logical, logical_h0, h0)
     i_tok = i_n
     if USE_TOKEN_INDICES:
         i_tok = tl.load(token_indices + i_n * stride_token_indices_seq).to(tl.int64)
@@ -298,7 +314,7 @@ def fused_recurrent_linear_replayssm_decode_kernel(
 
         # This K-tile of the state: S_tile = Diag(A_tile) S0_tile + d (.) (W (.) k_cache).
         p_h0_c = (
-            h0
+            state_base
             + state_idx * stride_init_state_token
             + i_hv * V * K
             + o_v[:, None] * K
@@ -414,7 +430,7 @@ def fused_recurrent_linear_replayssm_decode_kernel(
                 * k_rnorm
             )
             p_h0_c = (
-                h0
+                state_base
                 + state_idx * stride_init_state_token
                 + i_hv * V * K
                 + o_v[:, None] * K
@@ -480,10 +496,13 @@ def fused_recurrent_linear_replayssm_decode_kernel(
                 + o_kt[None, :]
             )
             b_h_committed_c = b_h_new_c.to(p_ht_c.dtype.element_ty)
+            commit_mask = mask_v[:, None] & mask_kt[None, :]
+            if HAS_LOGICAL_STATE:
+                commit_mask = commit_mask & ~logical
             tl.store(
                 p_ht_c,
                 b_h_committed_c,
-                mask=mask_v[:, None] & mask_kt[None, :],
+                mask=commit_mask,
             )
 
             if HAS_NEXT_TOKEN:
@@ -566,6 +585,9 @@ def _launch_fused_recurrent_linear_replayssm_decode(
     dt_bias: torch.Tensor,
     scale: float,
     initial_state: torch.Tensor,
+    logical_initial_state: torch.Tensor | None,
+    logical_state_indices: torch.Tensor | None,
+    logical_mask: torch.Tensor | None,
     d_cache: torch.Tensor,
     k_cache: torch.Tensor,
     g_cache: torch.Tensor,
@@ -615,6 +637,14 @@ def _launch_fused_recurrent_linear_replayssm_decode(
     next_token_indices_arg = (
         next_token_indices if next_token_indices is not None else token_indices_arg
     )
+    has_logical_state = logical_mask is not None
+    logical_state_arg = (
+        logical_initial_state if logical_initial_state is not None else initial_state
+    )
+    logical_indices_arg = (
+        logical_state_indices if logical_state_indices is not None else ssm_state_indices
+    )
+    logical_mask_arg = logical_mask if logical_mask is not None else ssm_state_indices
     fused_recurrent_linear_replayssm_decode_kernel[grid](
         mixed_qkv=mixed_qkv,
         a=a,
@@ -624,6 +654,9 @@ def _launch_fused_recurrent_linear_replayssm_decode(
         o=out,
         h0=initial_state,
         ht=initial_state,
+        logical_h0=logical_state_arg,
+        logical_state_indices=logical_indices_arg,
+        logical_mask=logical_mask_arg,
         d_cache=d_cache,
         k_cache=k_cache,
         g_cache=g_cache,
@@ -640,7 +673,10 @@ def _launch_fused_recurrent_linear_replayssm_decode(
         stride_b_tok=b.stride(0),
         stride_init_state_token=initial_state.stride(0),
         stride_final_state_token=initial_state.stride(0),
+        stride_logical_state_token=logical_state_arg.stride(0),
         stride_indices_seq=ssm_state_indices.stride(0),
+        stride_logical_indices_seq=logical_indices_arg.stride(0),
+        stride_logical_mask_seq=logical_mask_arg.stride(0),
         stride_factor_indices_seq=factor_indices_arg.stride(0),
         stride_token_indices_seq=token_indices_arg.stride(0),
         stride_next_factor_indices_seq=next_factor_indices_arg.stride(0),
@@ -661,6 +697,7 @@ def _launch_fused_recurrent_linear_replayssm_decode(
         USE_SEPARATE_FACTOR_PAGES=factor_page_indices is not None,
         USE_TOKEN_INDICES=token_indices is not None,
         HAS_NEXT_TOKEN=has_next_token,
+        HAS_LOGICAL_STATE=has_logical_state,
         IS_KDA=is_kda,
         num_warps=num_warps,
         num_stages=num_stages,
@@ -690,6 +727,9 @@ def fused_recurrent_linear_replayssm_decode(
     num_warps: int = 1,
     num_stages: int = 3,
     nk: int = 2,
+    logical_initial_state: torch.Tensor | None = None,
+    logical_state_indices: torch.Tensor | None = None,
+    logical_mask: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Buffered output-only linear-attention autoregressive decode (1 token/seq).
 
@@ -734,6 +774,12 @@ def fused_recurrent_linear_replayssm_decode(
         factor_page_indices.ndim != 1 or factor_page_indices.dtype != torch.int32
     ):
         raise ValueError("`factor_page_indices` must be a 1D int32 tensor or None.")
+    logical_args = (logical_initial_state, logical_state_indices, logical_mask)
+    has_logical_state = any(arg is not None for arg in logical_args)
+    if has_logical_state and not all(arg is not None for arg in logical_args):
+        raise ValueError(
+            "logical state selection requires state, indices, and mask together"
+        )
 
     token_count = mixed_qkv.shape[0]
     B = ssm_state_indices.shape[0] if token_indices is not None else token_count
@@ -805,6 +851,17 @@ def fused_recurrent_linear_replayssm_decode(
             "`write_pos` and `ssm_state_indices` must both have length B="
             f"{B} (got {write_pos.shape[0]}, {ssm_state_indices.shape[0]})."
         )
+    if has_logical_state:
+        if logical_initial_state.ndim != 4:
+            raise ValueError("`logical_initial_state` must be a 4D tensor.")
+        if logical_initial_state.shape[1:] != initial_state.shape[1:]:
+            raise ValueError("logical and physical state shapes must match")
+        if logical_initial_state.stride()[1:] != initial_state.stride()[1:]:
+            raise ValueError("logical and physical state layouts must match")
+        if logical_state_indices.shape != (B,):
+            raise ValueError("`logical_state_indices` must have shape [B].")
+        if logical_mask.shape != (B,) or logical_mask.dtype != torch.bool:
+            raise ValueError("`logical_mask` must be a bool tensor with shape [B].")
     if factor_page_indices is not None and factor_page_indices.shape[0] != B:
         raise ValueError(
             "`factor_page_indices` must have length B="
@@ -837,6 +894,9 @@ def fused_recurrent_linear_replayssm_decode(
         A_log=A_log,
         dt_bias=dt_bias,
         initial_state=initial_state,
+        logical_initial_state=logical_initial_state,
+        logical_state_indices=logical_state_indices,
+        logical_mask=logical_mask,
         out=out,
         d_cache=d_cache,
         k_cache=k_cache,
@@ -910,6 +970,9 @@ def fused_recurrent_gdn_replayssm_short_extend(
         dt_bias=dt_bias,
         scale=scale,
         initial_state=initial_state,
+        logical_initial_state=None,
+        logical_state_indices=None,
+        logical_mask=None,
         d_cache=d_cache,
         k_cache=k_cache,
         g_cache=g_cache,
@@ -942,6 +1005,9 @@ def fused_recurrent_gdn_replayssm_short_extend(
             dt_bias=dt_bias,
             scale=scale,
             initial_state=initial_state,
+            logical_initial_state=None,
+            logical_state_indices=None,
+            logical_mask=None,
             d_cache=d_cache,
             k_cache=k_cache,
             g_cache=g_cache,

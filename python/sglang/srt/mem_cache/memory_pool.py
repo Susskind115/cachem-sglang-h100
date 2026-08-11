@@ -1368,6 +1368,8 @@ class HybridReqToTokenPool(ReqToTokenPool):
         self.replayssm_recovery_bundle_pool = None
         self.replayssm_logical_state_pool = None
         self.replayssm_virtual_state_store = None
+        self.replayssm_resident_budget = None
+        self.req_index_to_replayssm_logical_cursor_mapping = None
         if enable_linear_replayssm_shared_checkpoint_prefix_cache:
             if self.replayssm_factor_page_allocator is None:
                 raise ValueError(
@@ -1404,6 +1406,28 @@ class HybridReqToTokenPool(ReqToTokenPool):
                 factor_g=self.mamba_pool.mamba_cache.replayssm_g,
                 conv_inputs=self.mamba_pool.mamba_cache.replayssm_conv_inputs,
                 base_conv=self.mamba_pool.mamba_cache.replayssm_base_conv,
+            )
+            from sglang.srt.mem_cache.replayssm_resident_budget import (
+                ReplaySSMResidentBudget,
+            )
+
+            self.replayssm_resident_budget = ReplaySSMResidentBudget(
+                mamba_allocator=self.mamba_allocator,
+                factor_allocator=self.replayssm_factor_page_allocator,
+                bundle_pool=self.replayssm_recovery_bundle_pool,
+                logical_pool=self.replayssm_logical_state_pool,
+                virtual_state_store=self.replayssm_virtual_state_store,
+                active_temporal=self.mamba_pool.mamba_cache.temporal,
+                active_conv=self.mamba_pool.mamba_cache.conv,
+                factor_d=self.mamba_pool.mamba_cache.replayssm_d,
+                factor_k=self.mamba_pool.mamba_cache.replayssm_k,
+                factor_g=self.mamba_pool.mamba_cache.replayssm_g,
+                conv_inputs=self.mamba_pool.mamba_cache.replayssm_conv_inputs,
+                base_conv=self.mamba_pool.mamba_cache.replayssm_base_conv,
+            )
+            req_pool_size = self.req_to_token.shape[0]
+            self.req_index_to_replayssm_logical_cursor_mapping = torch.zeros(
+                req_pool_size, dtype=torch.int32, device=device
             )
 
         # Optional int8 checkpoint pool: the radix caches states here (int8) instead
@@ -1481,6 +1505,7 @@ class HybridReqToTokenPool(ReqToTokenPool):
             return None
 
         mamba_indices: list[torch.Tensor] = []
+        logical_cursor_indices: list[int] = []
         mamba_ping_pong_track_buffers: list[torch.Tensor] = []
         for req in reqs:
             if req.mamba_pool_idx is not None:  # for radix cache / continuing chunked
@@ -1512,6 +1537,11 @@ class HybridReqToTokenPool(ReqToTokenPool):
                 req.mamba_pool_idx
                 if req.mamba_pool_idx is not None
                 else torch.zeros((), dtype=torch.int64, device=self.device)
+            )
+            logical_cursor_indices.append(
+                0
+                if req.mamba_logical_cursor is None
+                else req.mamba_logical_cursor.slot_id
             )
             if self.enable_mamba_extra_buffer:
                 if req.mamba_ping_pong_track_buffer is None:
@@ -1549,6 +1579,12 @@ class HybridReqToTokenPool(ReqToTokenPool):
             )
         mamba_index_tensor = torch.stack(mamba_indices).to(dtype=torch.int32)
         self.req_index_to_mamba_index_mapping[select_index] = mamba_index_tensor
+        if self.req_index_to_replayssm_logical_cursor_mapping is not None:
+            self.req_index_to_replayssm_logical_cursor_mapping[select_index] = (
+                torch.tensor(
+                    logical_cursor_indices, dtype=torch.int32, device=self.device
+                )
+            )
         if self.enable_mamba_extra_buffer:
             ping_pong_tensor = torch.stack(mamba_ping_pong_track_buffers)
             self.req_index_to_mamba_ping_pong_track_buffer_mapping[select_index] = (

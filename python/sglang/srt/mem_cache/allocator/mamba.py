@@ -225,6 +225,13 @@ class ReplaySSMFactorPageAllocator:
         self._validate_span(span, allow_orphan=True)
         return self._cache_refs[span.page_id], self._reader_refs[span.page_id]
 
+    def usage_counts(self) -> dict[str, int]:
+        """Return mutually exclusive physical-page counts for memory policy."""
+        return {
+            state: sum(page_state == state for page_state in self._state[1:])
+            for state in ("free", "mutable", "frozen")
+        }
+
     def free(self, pages: Iterable[int]):
         for page in pages:
             page = int(page)

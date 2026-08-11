@@ -52,6 +52,7 @@ INDEX_SEMANTIC_BUFFERS = frozenset(
         "req_pool_indices",
         "mamba_track_indices",
         "mamba_track_mask",
+        "mamba_logical_cursor_slots",
     }
 )
 

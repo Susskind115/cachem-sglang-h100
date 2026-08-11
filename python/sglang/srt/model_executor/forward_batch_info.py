@@ -464,6 +464,10 @@ class ForwardBatch(ForwardBatchDeepSeekMHAMixin):
     mamba_logical_checkpoint_indices: Optional[torch.Tensor] = None
     mamba_logical_factor_pages: Optional[torch.Tensor] = None
     mamba_logical_factor_lengths: Optional[torch.Tensor] = None
+    # Dense per-row logical cursor IDs staged into the decode CUDA Graph. Zero
+    # selects the ordinary physical state path. The graph resolves non-zero IDs
+    # through the logical-state pool's fixed-address device descriptor table.
+    mamba_logical_cursor_slots: Optional[torch.Tensor] = None
     # Non-None selects the factor-aware equal-length short-extend data path.
     mamba_factor_continuation_tokens: Optional[int] = None
     # Non-None keeps an exact matched checkpoint immutable while the equal-length

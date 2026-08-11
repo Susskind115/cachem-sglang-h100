@@ -176,6 +176,11 @@ class TritonGDNKernel(LinearAttnKernelBase):
         # treats None as "no forced flush" (byte-identical to slice 1a/1b).
         replayssm_force_flush = kwargs.get("replayssm_force_flush")
         replayssm_factor_page_indices = kwargs.get("replayssm_factor_page_indices")
+        replayssm_logical_state = kwargs.get("replayssm_logical_state")
+        replayssm_logical_state_indices = kwargs.get(
+            "replayssm_logical_state_indices"
+        )
+        replayssm_logical_mask = kwargs.get("replayssm_logical_mask")
         if (
             replayssm_d is not None
             and replayssm_k is not None
@@ -199,6 +204,9 @@ class TritonGDNKernel(LinearAttnKernelBase):
                 force_flush=replayssm_force_flush,
                 factor_page_indices=replayssm_factor_page_indices,
                 use_qk_l2norm_in_kernel=True,
+                logical_initial_state=replayssm_logical_state,
+                logical_state_indices=replayssm_logical_state_indices,
+                logical_mask=replayssm_logical_mask,
             )
             return out.transpose(0, 1)
 

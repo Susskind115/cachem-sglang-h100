@@ -54,6 +54,7 @@ class ForwardMetadata:
     replayssm_continuation_token_indices: Optional[torch.Tensor] = None
     replayssm_continuation_write_pos: Optional[torch.Tensor] = None
     # Logical-state execution uses independent conv and shared-checkpoint slots.
+    replayssm_logical_mask: Optional[torch.Tensor] = None
     replayssm_logical_conv_indices: Optional[torch.Tensor] = None
     replayssm_logical_checkpoint_indices: Optional[torch.Tensor] = None
     # For topk > 1 eagle

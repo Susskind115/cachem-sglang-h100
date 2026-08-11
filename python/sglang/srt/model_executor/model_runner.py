@@ -1563,7 +1563,7 @@ class ModelRunner:
         ):
             return
         if forward_batch.mamba_logical_materialize_cursors is not None:
-            pool.replayssm_logical_state_pool.prepare_many(
+            pool.replayssm_logical_state_pool.prepare_for_materialization_many(
                 forward_batch.mamba_logical_materialize_cursors,
                 forward_batch.mamba_logical_materialize_factor_pages_cpu,
             )
@@ -1592,22 +1592,12 @@ class ModelRunner:
                 raise RuntimeError(
                     "logical ReplaySSM row indices must match logical cursors"
                 )
-            forward_batch.mamba_logical_row_indices = torch.tensor(
-                logical_rows_cpu, dtype=torch.long, device=pool.device
-            )
             logical_pool.prepare_many(
                 forward_batch.mamba_logical_cursors,
                 forward_batch.mamba_logical_factor_pages_cpu,
             )
-            (
-                forward_batch.mamba_logical_conv_indices,
-                forward_batch.mamba_logical_checkpoint_indices,
-                forward_batch.mamba_logical_factor_pages,
-                forward_batch.mamba_logical_factor_lengths,
-            ) = logical_pool.describe_many(
-                forward_batch.mamba_logical_cursors, device=pool.device
-            )
             if forward_batch.forward_mode.is_extend():
+                self._prepare_replayssm_logical_eager_metadata(forward_batch)
                 extend_lens = forward_batch.extend_seq_lens_cpu
                 logical_extend_lens = (
                     None
@@ -1730,7 +1720,38 @@ class ModelRunner:
             forward_batch.mamba_recovery_factor_spans = None
             forward_batch.mamba_recovery_bundles = None
 
-    def _finalize_mamba_factor_continuation(self, forward_batch: ForwardBatch) -> None:
+    def _prepare_replayssm_logical_eager_metadata(
+        self, forward_batch: ForwardBatch
+    ) -> None:
+        """Build per-batch logical metadata only when execution is eager."""
+        if forward_batch.mamba_logical_cursors is None:
+            return
+        pool = self.req_to_token_pool
+        assert isinstance(pool, HybridReqToTokenPool)
+        logical_rows_cpu = forward_batch.mamba_logical_row_indices_cpu
+        if (
+            logical_rows_cpu is None
+            or len(logical_rows_cpu) != len(forward_batch.mamba_logical_cursors)
+        ):
+            raise RuntimeError("logical ReplaySSM row indices must match cursors")
+        forward_batch.mamba_logical_row_indices = torch.tensor(
+            logical_rows_cpu, dtype=torch.long, device=pool.device
+        )
+        (
+            forward_batch.mamba_logical_conv_indices,
+            forward_batch.mamba_logical_checkpoint_indices,
+            forward_batch.mamba_logical_factor_pages,
+            forward_batch.mamba_logical_factor_lengths,
+        ) = pool.replayssm_logical_state_pool.describe_many(
+            forward_batch.mamba_logical_cursors, device=pool.device
+        )
+
+    def _finalize_mamba_factor_continuation(
+        self,
+        forward_batch: ForwardBatch,
+        *,
+        device_cursor_advanced: bool = False,
+    ) -> None:
         if forward_batch.mamba_logical_cursors is not None:
             tokens = (
                 forward_batch.mamba_factor_continuation_tokens
@@ -1738,7 +1759,9 @@ class ModelRunner:
                 else 1
             )
             self.req_to_token_pool.replayssm_logical_state_pool.advance_many(
-                forward_batch.mamba_logical_cursors, tokens
+                forward_batch.mamba_logical_cursors,
+                tokens,
+                sync_device=not device_cursor_advanced,
             )
             forward_batch.mamba_logical_cursors = None
             forward_batch.mamba_logical_row_indices_cpu = None
@@ -1785,6 +1808,16 @@ class ModelRunner:
         else:
             ctx_mgr = forward_context(ForwardContext(attn_backend=self.attn_backend))
         with ctx_mgr:
+            if forward_batch.forward_mode.is_decode():
+                # Logical descriptor preparation and row-wise materialization are
+                # graph-outside lifecycle work. The model graph consumes only the
+                # resulting fixed-address cursor-ID plane.
+                self._maybe_execute_deferred_mamba_cow_and_clear(forward_batch)
+            logical_graph_eligible = (
+                forward_batch.mamba_logical_cursors is None
+                or self.server_args.linear_replayssm_metadata_mode
+                in ("in_graph_mamba", "in_graph")
+            )
             mode_check = (
                 forward_batch.forward_mode.is_cpu_graph
                 if self.device == "cpu"
@@ -1793,10 +1826,12 @@ class ModelRunner:
             can_run_graph = bool(
                 mode_check()
                 and self.decode_cuda_graph_runner
-                and forward_batch.mamba_logical_cursors is None
+                and logical_graph_eligible
                 and forward_batch.mamba_logical_materialize_cursors is None
                 and self.decode_cuda_graph_runner.can_run_graph(forward_batch)
             )
+            if forward_batch.forward_mode.is_decode() and not can_run_graph:
+                self._prepare_replayssm_logical_eager_metadata(forward_batch)
 
             if (
                 forward_batch.forward_mode.is_decode()
@@ -1812,6 +1847,9 @@ class ModelRunner:
                     forward_batch,
                     pp_proxy_tensors=pp_proxy_tensors,
                 )
+                self._finalize_mamba_factor_continuation(
+                    forward_batch, device_cursor_advanced=True
+                )
                 return ModelRunnerOutput(logits_output=ret, can_run_graph=can_run_graph)
 
             # DP / MLP-sync padding + attn-tp normalization. Only the decode
@@ -1824,7 +1862,8 @@ class ModelRunner:
 
             # Deferred mamba COW/clear on the forward stream, before the extend
             # dispatch below reads the pool.
-            self._maybe_execute_deferred_mamba_cow_and_clear(forward_batch)
+            if not forward_batch.forward_mode.is_decode():
+                self._maybe_execute_deferred_mamba_cow_and_clear(forward_batch)
 
             dwdp_mgr = get_global_dwdp_manager()
             if dwdp_mgr is not None:

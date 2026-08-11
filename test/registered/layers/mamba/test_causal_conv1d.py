@@ -262,6 +262,144 @@ def test_causal_conv1d_update_with_batch_gather(
     assert torch.allclose(out[:batch_size], out_ref, rtol=rtol, atol=atol)
 
 
+def test_causal_conv1d_update_with_logical_pool_selection():
+    device = get_device()
+    torch.manual_seed(0)
+    batch, dim, width = 4, 64, 4
+    dtype = torch.bfloat16
+    x = torch.randn(batch, dim, device=device, dtype=dtype)
+    weight = torch.randn(dim, width, device=device, dtype=dtype)
+    bias = torch.randn(dim, device=device, dtype=dtype)
+    physical_state = torch.randn(
+        7, width - 1, dim, device=device, dtype=dtype
+    ).transpose(1, 2)
+    logical_state = torch.randn(
+        8, width - 1, dim, device=device, dtype=dtype
+    ).transpose(1, 2)
+    physical_before = physical_state.clone()
+    logical_before = logical_state.clone()
+    physical_indices = torch.tensor(
+        [1, PAD_SLOT_ID, 3, PAD_SLOT_ID], dtype=torch.int32, device=device
+    )
+    logical_indices = torch.tensor([0, 2, 0, 4], dtype=torch.int32, device=device)
+    logical_mask = torch.tensor([False, True, False, True], device=device)
+    selected_ref = torch.stack(
+        [
+            physical_state[1],
+            logical_state[2],
+            physical_state[3],
+            logical_state[4],
+        ]
+    )
+
+    out_ref = causal_conv1d_update_ref(
+        x.clone(), selected_ref, weight, bias, activation="silu"
+    )
+    out = causal_conv1d_update(
+        x,
+        physical_state,
+        weight,
+        bias,
+        activation="silu",
+        conv_state_indices=physical_indices,
+        logical_conv_state=logical_state,
+        logical_conv_state_indices=logical_indices,
+        logical_mask=logical_mask,
+    )
+
+    assert torch.equal(physical_state[1], selected_ref[0])
+    assert torch.equal(logical_state[2], selected_ref[1])
+    assert torch.equal(physical_state[3], selected_ref[2])
+    assert torch.equal(logical_state[4], selected_ref[3])
+    assert torch.equal(physical_state[[0, 2, 4, 5, 6]], physical_before[[0, 2, 4, 5, 6]])
+    assert torch.equal(logical_state[[0, 1, 3, 5, 6, 7]], logical_before[[0, 1, 3, 5, 6, 7]])
+    assert torch.allclose(out, out_ref, rtol=1e-2, atol=5e-2)
+
+
+def test_causal_conv1d_update_graph_replay_logical_pool_selection():
+    device = get_device()
+    torch.manual_seed(1)
+    batch, dim, width = 4, 64, 4
+    dtype = torch.bfloat16
+    x = torch.randn(batch, dim, device=device, dtype=dtype)
+    weight = torch.randn(dim, width, device=device, dtype=dtype)
+    bias = torch.randn(dim, device=device, dtype=dtype)
+    physical_seed = torch.randn(7, dim, width - 1, device=device, dtype=dtype)
+    logical_seed = torch.randn(8, dim, width - 1, device=device, dtype=dtype)
+
+    def make_physical_state():
+        backing = torch.empty(
+            7, dim + 16, width - 1, device=device, dtype=dtype
+        )
+        state = backing[:, :dim, :]
+        state.copy_(physical_seed)
+        return state
+
+    physical_state = make_physical_state()
+    logical_state = logical_seed.clone()
+    assert physical_state.stride(0) != logical_state.stride(0)
+    assert physical_state.stride()[1:] == logical_state.stride()[1:]
+    physical_indices = torch.tensor([1, 2, 3, 4], dtype=torch.int32, device=device)
+    logical_indices = torch.tensor([0, 2, 0, 4], dtype=torch.int32, device=device)
+    logical_mask = torch.zeros(batch, dtype=torch.bool, device=device)
+
+    # Compile before capture. Capture sees an all-physical batch, matching the
+    # server's synthetic graph batch; replay switches two rows to logical state.
+    causal_conv1d_update(
+        x.clone(),
+        make_physical_state(),
+        weight,
+        bias,
+        activation="silu",
+        conv_state_indices=physical_indices,
+        logical_conv_state=logical_state.clone(),
+        logical_conv_state_indices=logical_indices,
+        logical_mask=logical_mask,
+    )
+    graph_out = torch.empty_like(x)
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph):
+        graph_out.copy_(
+            causal_conv1d_update(
+                x,
+                physical_state,
+                weight,
+                bias,
+                activation="silu",
+                conv_state_indices=physical_indices,
+                logical_conv_state=logical_state,
+                logical_conv_state_indices=logical_indices,
+                logical_mask=logical_mask,
+            )
+        )
+
+    physical_state.copy_(physical_seed)
+    logical_state.copy_(logical_seed)
+    physical_indices.copy_(
+        torch.tensor([1, -1, 3, -1], dtype=torch.int32, device=device)
+    )
+    logical_mask.copy_(torch.tensor([False, True, False, True], device=device))
+    ref_physical = physical_seed.clone()
+    ref_logical = logical_seed.clone()
+    ref_out = causal_conv1d_update(
+        x.clone(),
+        ref_physical,
+        weight,
+        bias,
+        activation="silu",
+        conv_state_indices=physical_indices,
+        logical_conv_state=ref_logical,
+        logical_conv_state_indices=logical_indices,
+        logical_mask=logical_mask,
+    )
+    graph.replay()
+    torch.cuda.synchronize()
+
+    assert torch.equal(graph_out, ref_out)
+    assert torch.equal(physical_state, ref_physical)
+    assert torch.equal(logical_state, ref_logical)
+
+
 @pytest.mark.parametrize("itype", [torch.bfloat16])
 @pytest.mark.parametrize("silu_activation", [True])
 @pytest.mark.parametrize("has_bias", [True])

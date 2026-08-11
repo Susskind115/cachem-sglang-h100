@@ -875,6 +875,15 @@ def test_logical_cursor_materializes_exact_temporal_and_conv_state():
             "tv,tk,t->vk", d, k, weights
         )
 
+    private_page = factor_allocator.alloc(1, owner="request")[0]
+    private_d = factor_d[:, private_page].clone()
+    private_k = factor_k[:, private_page].clone()
+    private_g = factor_g[:, private_page].clone()
+    logical_pool.prepare_for_materialization_many([cursor], [private_page])
+    torch.testing.assert_close(factor_d[:, private_page], private_d)
+    torch.testing.assert_close(factor_k[:, private_page], private_k)
+    torch.testing.assert_close(factor_g[:, private_page], private_g)
+
     temporal[:, 2].zero_()
     conv[0][:, 2].zero_()
     logical_pool.materialize_many(
@@ -889,6 +898,7 @@ def test_logical_cursor_materializes_exact_temporal_and_conv_state():
     torch.testing.assert_close(conv[0][:, 2], expected_conv)
     assert not logical_pool.is_live(cursor)
     assert bundle_pool.ref_counts(bundle) == (1, 0)
+    factor_allocator.free([private_page])
     bundle_pool.release_cache(bundle)
 
 

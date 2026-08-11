@@ -204,6 +204,11 @@ def build_replay_fb_view(
             if buffers.mamba_track_indices is None
             else buffers.mamba_track_indices[:bs]
         ),
+        mamba_logical_cursor_slots=(
+            None
+            if buffers.mamba_logical_cursor_slots is None
+            else buffers.mamba_logical_cursor_slots[:bs]
+        ),
         spec_info=forward_batch.spec_info,
     )
 
@@ -371,6 +376,15 @@ class DecodeCudaGraphRunner(BaseCudaGraphRunner):
             self.model_runner.server_args.enable_mamba_extra_buffer()
             and self.model_runner.spec_algorithm.is_none()
         )
+        enable_mamba_logical_cursor = bool(
+            getattr(
+                self.model_runner.req_to_token_pool,
+                "replayssm_logical_state_pool",
+                None,
+            )
+            is not None
+            and self.model_runner.spec_algorithm.is_none()
+        )
 
         if self.require_gathered_buffer:
             assert self.require_mlp_tp_gather or self.require_attn_tp_gather
@@ -394,6 +408,7 @@ class DecodeCudaGraphRunner(BaseCudaGraphRunner):
             num_tokens_per_req=self.captured_req_width,
             cache_loc_dtype=self._cache_loc_dtype(),
             enable_mamba_track=enable_mamba_track,
+            enable_mamba_logical_cursor=enable_mamba_logical_cursor,
             ne_token_table=(
                 model_runner.ngram_embedding_manager.table
                 if self.use_ngram_embedding
@@ -419,6 +434,7 @@ class DecodeCudaGraphRunner(BaseCudaGraphRunner):
             seq_len_fill_value=self.seq_len_fill_value,
             cache_loc_dtype=self._cache_loc_dtype(),
             enable_mamba_track=enable_mamba_track,
+            enable_mamba_logical_cursor=enable_mamba_logical_cursor,
             is_encoder_decoder=self.is_encoder_decoder,
             encoder_len_fill_value=self.encoder_len_fill_value,
             enable_num_token_non_padded=enable_num_token_non_padded(),
@@ -900,6 +916,11 @@ class DecodeCudaGraphRunner(BaseCudaGraphRunner):
         mamba_track_mask = (
             _slot("mamba_track_mask") if registry.has_slot("mamba_track_mask") else None
         )
+        mamba_logical_cursor_slots = (
+            _slot("mamba_logical_cursor_slots")
+            if registry.has_slot("mamba_logical_cursor_slots")
+            else None
+        )
 
         if stream_idx is None:
             attn_backend = self.attn_backend
@@ -921,6 +942,7 @@ class DecodeCudaGraphRunner(BaseCudaGraphRunner):
             mamba_track_indices=mamba_track_indices,
             mamba_track_mask=mamba_track_mask,
             mamba_track_seqlens=None,
+            mamba_logical_cursor_slots=mamba_logical_cursor_slots,
             encoder_lens=encoder_lens,
             return_logprob=False,
             positions=positions,

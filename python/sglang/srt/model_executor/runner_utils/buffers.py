@@ -75,6 +75,7 @@ class DecodeInputBuffers(ForwardInputBuffers):
     next_token_logits_buffer: torch.Tensor
     mamba_track_indices: Optional[torch.Tensor]
     mamba_track_mask: Optional[torch.Tensor]
+    mamba_logical_cursor_slots: Optional[torch.Tensor]
     global_num_tokens_gpu: torch.Tensor
     global_num_tokens_for_logprob_gpu: torch.Tensor
     encoder_lens: Optional[torch.Tensor]
@@ -102,6 +103,7 @@ class DecodeInputBuffers(ForwardInputBuffers):
         num_tokens_per_req: int,
         cache_loc_dtype: torch.dtype,
         enable_mamba_track: bool,
+        enable_mamba_logical_cursor: bool = False,
         ne_token_table: Optional[torch.Tensor] = None,
         hc_hidden_size: Optional[int] = None,
         pp_proxy_topk_size: Optional[int] = None,
@@ -127,6 +129,11 @@ class DecodeInputBuffers(ForwardInputBuffers):
             )
             mamba_track_mask = (
                 torch.zeros((max_bs,), dtype=torch.bool) if enable_mamba_track else None
+            )
+            mamba_logical_cursor_slots = (
+                torch.zeros((max_bs,), dtype=torch.int32)
+                if enable_mamba_logical_cursor
+                else None
             )
 
             if pp_size > 1:
@@ -210,6 +217,7 @@ class DecodeInputBuffers(ForwardInputBuffers):
             next_token_logits_buffer=next_token_logits_buffer,
             mamba_track_indices=mamba_track_indices,
             mamba_track_mask=mamba_track_mask,
+            mamba_logical_cursor_slots=mamba_logical_cursor_slots,
             encoder_lens=encoder_lens,
             global_num_tokens_gpu=global_num_tokens_gpu,
             global_num_tokens_for_logprob_gpu=global_num_tokens_for_logprob_gpu,
@@ -240,6 +248,8 @@ class DecodeInputBuffers(ForwardInputBuffers):
                 self.mamba_track_indices.zero_()
             if self.mamba_track_mask is not None:
                 self.mamba_track_mask.fill_(False)
+            if self.mamba_logical_cursor_slots is not None:
+                self.mamba_logical_cursor_slots.zero_()
 
         # Build batched copy lists for all GPU tensors.
         dsts = [
@@ -278,6 +288,22 @@ class DecodeInputBuffers(ForwardInputBuffers):
         ):
             dsts.append(self.mamba_track_mask[:raw_bs])
             srcs.append(forward_batch.mamba_track_mask)
+        if (
+            self.mamba_logical_cursor_slots is not None
+            and forward_batch.mamba_logical_cursor_slots is not None
+        ):
+            dsts.append(self.mamba_logical_cursor_slots[:raw_bs])
+            srcs.append(forward_batch.mamba_logical_cursor_slots)
+            self._mamba_logical_source_was_present = True
+        elif (
+            self.mamba_logical_cursor_slots is not None
+            and getattr(self, "_mamba_logical_source_was_present", False)
+        ):
+            # The graph buffer is shared across batch-size buckets. Clear the
+            # whole allocation once when a physical-only batch follows logical
+            # rows so a later, larger bucket cannot observe a stale cursor slot.
+            self.mamba_logical_cursor_slots.zero_()
+            self._mamba_logical_source_was_present = False
 
         if self.encoder_lens is not None and forward_batch.encoder_lens is not None:
             dsts.append(self.encoder_lens[:raw_bs])

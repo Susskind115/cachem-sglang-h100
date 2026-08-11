@@ -23,6 +23,12 @@ class _LogicalPool:
     def logical_seq_len(self, cursor):
         return self.logical_seq_by_cursor[cursor]
 
+    def advance_many(self, cursors, token_count, *, sync_device=True):
+        del sync_device
+        for cursor in cursors:
+            self.pending_by_cursor[cursor] += token_count
+            self.logical_seq_by_cursor[cursor] += token_count
+
 
 class _StateAllocator:
     def __init__(self, slots):
@@ -37,15 +43,32 @@ class _StateAllocator:
         return torch.tensor([self.slots.pop(0)], dtype=torch.int32)
 
 
+class _ResidentBudget:
+    def __init__(self, allow_materialization):
+        self.allow_materialization = allow_materialization
+        self.decisions = []
+
+    def can_materialize_without_eviction(self, rows, *, reserve_state_slots=0):
+        self.requested_rows = rows
+        self.reserve_state_slots = reserve_state_slots
+        return self.allow_materialization
+
+    def record_auto_decision_with_reserve(
+        self, *, rows, reserve_state_slots, materialize
+    ):
+        self.decisions.append((rows, reserve_state_slots, materialize))
+        return False
+
+
 class _MaterializationPool:
     def __init__(self):
         self.calls = []
 
-    def prepare_many(self, cursors, factor_pages):
-        self.calls.append(("prepare", cursors, factor_pages))
+    def prepare_for_materialization_many(self, cursors, factor_pages):
+        self.calls.append(("prepare_for_materialization", cursors, factor_pages))
 
     def materialize_many(self, cursors, **kwargs):
-        assert self.calls and self.calls[-1][0] == "prepare"
+        assert self.calls and self.calls[-1][0] == "prepare_for_materialization"
         self.calls.append(("materialize", cursors, kwargs))
 
 
@@ -65,6 +88,7 @@ def _request(req_pool_idx, *, cursor=None, mamba_pool_idx=None):
         mamba_recovery_factor_span=None,
         mamba_recovery_source_key=None,
         mamba_recovery_source_prefix_len=None,
+        mamba_ping_pong_track_buffer=None,
     )
 
 
@@ -171,6 +195,248 @@ def test_mixed_batch_keeps_heterogeneous_pending_lengths_logical():
     assert allocator.allocations == 0
 
 
+def test_mixed_extend_materialize_policy_recovers_only_logical_rows():
+    cursors = [
+        ReplaySSMLogicalStateCursor(slot_id=5 + index, generation=11)
+        for index in range(3)
+    ]
+    logical_pool = _LogicalPool(dict(zip(cursors, [2, 7, 13])))
+    allocator = _StateAllocator([17, 18, 19])
+    pool = SimpleNamespace(
+        replayssm_logical_state_pool=logical_pool,
+        mamba_allocator=allocator,
+        mamba_pool=SimpleNamespace(
+            linear_replayssm_cache_len=16,
+            replayssm_is_kda=False,
+        ),
+        req_index_to_mamba_index_mapping=torch.zeros(8, dtype=torch.int32),
+        req_index_to_replayssm_logical_cursor_mapping=torch.tensor(
+            [5, 0, 6, 7, 0, 0, 0, 0], dtype=torch.int32
+        ),
+        _replayssm_factor_page_by_req=[41, 42, 43, 44, -1, -1, -1, -1],
+    )
+    batch = object.__new__(ScheduleBatch)
+    batch.req_to_token_pool = pool
+    batch.tree_cache = SimpleNamespace(evict=lambda _params: None)
+    batch.device = torch.device("cpu")
+    reqs = [
+        _request(0, cursor=cursors[0]),
+        _request(1, mamba_pool_idx=9),
+        _request(2, cursor=cursors[1]),
+        _request(3, cursor=cursors[2]),
+    ]
+
+    server_args = SimpleNamespace(
+        enable_mamba_extra_buffer=lambda: False,
+        linear_replayssm_mixed_extend_policy="materialize",
+    )
+    with patch(
+        "sglang.srt.managers.schedule_batch.get_server_args",
+        return_value=server_args,
+    ):
+        batch._stage_replayssm_logical_states(reqs, [1, 1, 1, 1])
+
+    assert [req.mamba_logical_cursor for req in reqs] == [None, None, None, None]
+    assert [req.mamba_logical_materialize_cursor for req in reqs] == [
+        cursors[0],
+        None,
+        cursors[1],
+        cursors[2],
+    ]
+    assert [None if req.mamba_pool_idx is None else int(req.mamba_pool_idx) for req in reqs] == [
+        17,
+        9,
+        18,
+        19,
+    ]
+    assert allocator.allocations == 3
+    torch.testing.assert_close(
+        pool.req_index_to_replayssm_logical_cursor_mapping[:4],
+        torch.zeros(4, dtype=torch.int32),
+    )
+
+
+def test_mixed_extend_auto_policy_respects_state_headroom_without_eviction():
+    for allow_materialization in (False, True):
+        cursors = [
+            ReplaySSMLogicalStateCursor(slot_id=5 + index, generation=11)
+            for index in range(2)
+        ]
+        budget = _ResidentBudget(allow_materialization)
+        logical_pool = _LogicalPool(dict(zip(cursors, [2, 7])))
+        allocator = _StateAllocator([17, 18])
+        pool = SimpleNamespace(
+            replayssm_logical_state_pool=logical_pool,
+            replayssm_resident_budget=budget,
+            mamba_allocator=allocator,
+            mamba_pool=SimpleNamespace(
+                linear_replayssm_cache_len=16,
+                replayssm_is_kda=False,
+            ),
+            req_index_to_mamba_index_mapping=torch.zeros(4, dtype=torch.int32),
+            req_index_to_replayssm_logical_cursor_mapping=torch.tensor(
+                [5, 0, 6, 0], dtype=torch.int32
+            ),
+            _replayssm_factor_page_by_req=[41, 42, 43, -1],
+        )
+        batch = object.__new__(ScheduleBatch)
+        batch.req_to_token_pool = pool
+        batch.tree_cache = SimpleNamespace(evict=lambda _params: None)
+        batch.device = torch.device("cpu")
+        reqs = [
+            _request(0, cursor=cursors[0]),
+            _request(1, mamba_pool_idx=9),
+            _request(2, cursor=cursors[1]),
+        ]
+        server_args = SimpleNamespace(
+            enable_mamba_extra_buffer=lambda: False,
+            linear_replayssm_mixed_extend_policy="auto",
+        )
+
+        with patch(
+            "sglang.srt.managers.schedule_batch.get_server_args",
+            return_value=server_args,
+        ):
+            batch._stage_replayssm_logical_states(reqs, [1, 1, 1])
+
+        assert budget.requested_rows == 2
+        assert budget.reserve_state_slots == 0
+        assert budget.decisions == [(2, 0, allow_materialization)]
+        assert allocator.allocations == (2 if allow_materialization else 0)
+        assert [req.mamba_logical_cursor is None for req in reqs] == (
+            [True, True, True]
+            if allow_materialization
+            else [False, True, False]
+        )
+
+
+def test_mixed_extend_auto_policy_reserves_new_extra_buffer_slots():
+    cursors = [
+        ReplaySSMLogicalStateCursor(slot_id=5 + index, generation=11)
+        for index in range(2)
+    ]
+    budget = _ResidentBudget(False)
+    logical_pool = _LogicalPool(dict(zip(cursors, [2, 7])))
+    pool = SimpleNamespace(
+        replayssm_logical_state_pool=logical_pool,
+        replayssm_resident_budget=budget,
+        mamba_allocator=_StateAllocator([]),
+        mamba_pool=SimpleNamespace(
+            linear_replayssm_cache_len=16,
+            replayssm_is_kda=False,
+        ),
+        enable_mamba_extra_buffer_lazy=False,
+        mamba_ping_pong_track_buffer_size=2,
+        req_index_to_mamba_index_mapping=torch.zeros(4, dtype=torch.int32),
+        req_index_to_replayssm_logical_cursor_mapping=torch.tensor(
+            [5, 0, 6, 0], dtype=torch.int32
+        ),
+        _replayssm_factor_page_by_req=[41, 42, 43, -1],
+    )
+    batch = object.__new__(ScheduleBatch)
+    batch.req_to_token_pool = pool
+    batch.tree_cache = SimpleNamespace(evict=lambda _params: None)
+    batch.device = torch.device("cpu")
+    reqs = [
+        _request(0, cursor=cursors[0]),
+        _request(1, mamba_pool_idx=9),
+        _request(2, cursor=cursors[1]),
+    ]
+    reqs[1].mamba_ping_pong_track_buffer = torch.tensor([21, 22])
+    server_args = SimpleNamespace(
+        enable_mamba_extra_buffer=lambda: True,
+        linear_replayssm_mixed_extend_policy="auto",
+    )
+
+    with patch(
+        "sglang.srt.managers.schedule_batch.get_server_args",
+        return_value=server_args,
+    ), patch(
+        "sglang.srt.managers.schedule_batch.get_exec",
+        return_value=SimpleNamespace(
+            mamba=SimpleNamespace(mamba_track_interval=256)
+        ),
+    ):
+        batch._stage_replayssm_logical_states(reqs, [1, 1, 1])
+
+    assert budget.requested_rows == 2
+    assert budget.reserve_state_slots == 4
+    assert budget.decisions == [(2, 4, False)]
+    assert [req.mamba_logical_cursor is None for req in reqs] == [False, True, False]
+
+
+def test_mixed_decode_advances_cursors_until_only_local_boundary_materializes():
+    lazy = ReplaySSMLogicalStateCursor(slot_id=4, generation=3)
+    boundary = ReplaySSMLogicalStateCursor(slot_id=5, generation=7)
+    logical_pool = _LogicalPool(
+        {lazy: 4, boundary: 14},
+        {lazy: 196, boundary: 206},
+    )
+    allocator = _StateAllocator([17])
+    pool = SimpleNamespace(
+        replayssm_logical_state_pool=logical_pool,
+        mamba_allocator=allocator,
+        mamba_pool=SimpleNamespace(
+            linear_replayssm_cache_len=16,
+            replayssm_is_kda=False,
+        ),
+        req_index_to_mamba_index_mapping=torch.zeros(4, dtype=torch.int32),
+        _replayssm_factor_page_by_req=[31, 32, 33, -1],
+    )
+    batch = object.__new__(ScheduleBatch)
+    batch.req_to_token_pool = pool
+    batch.tree_cache = SimpleNamespace(evict=lambda _params: None)
+    batch.device = torch.device("cpu")
+    reqs = [
+        _request(0, cursor=lazy),
+        _request(1, mamba_pool_idx=9),
+        _request(2, cursor=boundary),
+    ]
+    server_args = SimpleNamespace(enable_mamba_extra_buffer=lambda: False)
+
+    with patch(
+        "sglang.srt.managers.schedule_batch.get_server_args",
+        return_value=server_args,
+    ):
+        batch._stage_replayssm_logical_states(reqs, [1, 1, 1])
+        batch._collect_deferred_mamba_cow_and_clear(reqs)
+
+        first_forward = SimpleNamespace(
+            mamba_logical_cursors=batch.mamba_logical_cursors,
+            mamba_logical_row_indices_cpu=batch.mamba_logical_row_indices_cpu,
+            mamba_logical_row_indices=None,
+            mamba_logical_factor_pages_cpu=batch.mamba_logical_factor_pages_cpu,
+            mamba_logical_conv_indices=None,
+            mamba_logical_checkpoint_indices=None,
+            mamba_logical_factor_pages=None,
+            mamba_logical_factor_lengths=None,
+            mamba_factor_continuation_tokens=None,
+            forward_mode=SimpleNamespace(is_extend=lambda: False),
+        )
+        runner = object.__new__(ModelRunner)
+        runner.req_to_token_pool = pool
+        runner._finalize_mamba_factor_continuation(first_forward)
+
+        assert logical_pool.pending_len(lazy) == 5
+        assert logical_pool.pending_len(boundary) == 15
+        assert logical_pool.logical_seq_len(lazy) == 197
+        assert logical_pool.logical_seq_len(boundary) == 207
+        assert reqs[0].mamba_logical_cursor is lazy
+        assert reqs[2].mamba_logical_cursor is boundary
+
+        batch._stage_replayssm_logical_states(reqs, [1, 1, 1])
+        batch._collect_deferred_mamba_cow_and_clear(reqs)
+
+    assert batch.mamba_logical_cursors == [lazy]
+    assert batch.mamba_logical_row_indices_cpu == [0]
+    assert reqs[0].mamba_logical_cursor is lazy
+    assert reqs[2].mamba_logical_cursor is None
+    assert reqs[2].mamba_logical_materialize_cursor is None
+    assert batch.mamba_logical_materialize_cursors == [boundary]
+    assert int(reqs[2].mamba_pool_idx) == 17
+    assert allocator.allocations == 1
+
+
 def test_extra_buffer_keeps_short_rows_lazy_except_decode_track_boundary():
     lazy = object()
     tracking_boundary = ReplaySSMLogicalStateCursor(slot_id=6, generation=11)
@@ -225,7 +491,7 @@ def test_extra_buffer_keeps_short_rows_lazy_except_decode_track_boundary():
     assert allocator.allocations == 1
 
 
-def test_boundary_materialization_prepares_private_factor_page_first():
+def test_boundary_materialization_prepares_only_required_factor_pages_first():
     cursor = object()
     logical_pool = _MaterializationPool()
     mamba_pool = SimpleNamespace(
@@ -266,7 +532,11 @@ def test_boundary_materialization_prepares_private_factor_page_first():
     ):
         runner._maybe_execute_deferred_mamba_cow_and_clear(forward_batch)
 
-    assert logical_pool.calls[0] == ("prepare", [cursor], [33])
+    assert logical_pool.calls[0] == (
+        "prepare_for_materialization",
+        [cursor],
+        [33],
+    )
     assert logical_pool.calls[1][0:2] == ("materialize", [cursor])
     torch.testing.assert_close(
         logical_pool.calls[1][2]["active_slots"],

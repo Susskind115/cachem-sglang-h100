@@ -55,6 +55,7 @@ class _MiniForwardBatch:
     mamba_track_indices: Optional[torch.Tensor] = None
     mamba_track_mask: Optional[torch.Tensor] = None
     mamba_track_seqlens: Optional[torch.Tensor] = None
+    mamba_logical_cursor_slots: Optional[torch.Tensor] = None
     forward_mode: Optional[str] = None
     spec_info: Optional[object] = None
 
@@ -767,6 +768,62 @@ class TestBuildDecodeRegistry(unittest.TestCase):
         self.assertEqual(fb_view.batch_size, padded_bs)
         self.assertEqual(fb_view.input_ids.shape[0], padded_nt)
         self.assertEqual(fb_view.seq_lens.shape[0], padded_bs)
+
+    def test_absent_logical_cursor_clears_previous_graph_rows(self):
+        from sglang.srt.model_executor.cuda_graph_buffer_registry import (
+            build_decode_registry,
+        )
+
+        reg = build_decode_registry(
+            device=torch.device("cpu"),
+            max_bs=8,
+            max_num_token=8,
+            seq_len_fill_value=1,
+            cache_loc_dtype=torch.int64,
+            enable_mamba_logical_cursor=True,
+            share_pool=False,
+        )
+        logical = _MiniForwardBatch(
+            batch_size=8,
+            input_ids=torch.arange(8),
+            positions=torch.arange(8),
+            out_cache_loc=torch.arange(8),
+            req_pool_indices=torch.arange(8),
+            seq_lens=torch.ones(8, dtype=torch.int64),
+            seq_lens_cpu=torch.ones(8, dtype=torch.int64),
+            mrope_positions=torch.zeros(3, 8, dtype=torch.int64),
+            mamba_logical_cursor_slots=torch.arange(1, 9, dtype=torch.int32),
+        )
+        reg.fill_from(
+            logical,
+            raw_bs=8,
+            padded_bs=8,
+            raw_num_tokens=8,
+            padded_num_tokens=8,
+        )
+        slots = reg.get_slot("mamba_logical_cursor_slots").buffer
+        self.assertTrue(torch.equal(slots, logical.mamba_logical_cursor_slots))
+
+        physical = dataclasses.replace(
+            logical,
+            batch_size=1,
+            input_ids=logical.input_ids[:1],
+            positions=logical.positions[:1],
+            out_cache_loc=logical.out_cache_loc[:1],
+            req_pool_indices=logical.req_pool_indices[:1],
+            seq_lens=logical.seq_lens[:1],
+            seq_lens_cpu=logical.seq_lens_cpu[:1],
+            mrope_positions=logical.mrope_positions[:, :1],
+            mamba_logical_cursor_slots=None,
+        )
+        reg.fill_from(
+            physical,
+            raw_bs=1,
+            padded_bs=1,
+            raw_num_tokens=1,
+            padded_num_tokens=1,
+        )
+        self.assertTrue(torch.equal(slots, torch.zeros_like(slots)))
 
     def test_source_adopts_buffers(self):
         from sglang.srt.model_executor.cuda_graph_buffer_registry import (

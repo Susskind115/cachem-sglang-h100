@@ -431,6 +431,235 @@ class TestFusedReplaySSMMetadata(CustomTestCase):
             )
         )
 
+    def test_in_graph_mixed_logical_physical_metadata(self):
+        device = torch.device("cuda")
+        total_bs = 8
+        cache_len, track_interval = 16, 8
+        req_pool = torch.tensor([4, 2, 7, 5, 0, 0, 0, 0], device=device)
+        mapping = torch.arange(160, dtype=torch.int32, device=device) + 20
+        factor_page_mapping = (
+            torch.arange(160, dtype=torch.int32, device=device) * 3 + 100
+        )
+        write_pos = torch.zeros(256, dtype=torch.int32, device=device)
+        write_pos[24] = 3
+        write_pos[27] = 15
+        seq_lens = torch.tensor(
+            [7, 8, 9, 16, 1, 1, 1, 1], dtype=torch.int32, device=device
+        )
+
+        logical_cursor_slots = torch.tensor(
+            [0, 3, 0, 5, 9, 9, 9, 9], dtype=torch.int32, device=device
+        )
+        logical_checkpoint_table = torch.zeros(
+            16, dtype=torch.int32, device=device
+        )
+        logical_conv_table = torch.zeros(16, dtype=torch.int32, device=device)
+        logical_factor_page_table = torch.zeros(
+            16, dtype=torch.int32, device=device
+        )
+        logical_pending_table = torch.zeros(16, dtype=torch.int32, device=device)
+        logical_checkpoint_table[3], logical_checkpoint_table[5] = 103, 105
+        logical_conv_table[3], logical_conv_table[5] = 203, 205
+        logical_factor_page_table[3], logical_factor_page_table[5] = 303, 305
+        logical_pending_table[3], logical_pending_table[5] = 2, 6
+        logical_pending_table[9] = 11
+
+        out_state = torch.full((total_bs,), -99, dtype=torch.int32, device=device)
+        out_pos = torch.full_like(out_state, -99)
+        out_flush = torch.full_like(out_state, -99)
+        out_factor_page = torch.full_like(out_state, -99)
+        out_logical_mask = torch.full(
+            (total_bs,), True, dtype=torch.bool, device=device
+        )
+        out_logical_checkpoint = torch.full_like(out_state, -99)
+        out_logical_conv = torch.full_like(out_state, -99)
+        out_query_start = torch.full(
+            (total_bs + 1,), -99, dtype=torch.int32, device=device
+        )
+
+        fused_replayssm_replay_metadata(
+            req_pool_indices=req_pool,
+            mamba_index_mapping=mapping,
+            write_pos=write_pos,
+            force_flush=None,
+            seq_lens=seq_lens,
+            factor_page_mapping=factor_page_mapping,
+            logical_cursor_slots=logical_cursor_slots,
+            logical_checkpoint_table=logical_checkpoint_table,
+            logical_conv_table=logical_conv_table,
+            logical_factor_page_table=logical_factor_page_table,
+            logical_pending_table=logical_pending_table,
+            out_state_indices=out_state,
+            out_write_pos=out_pos,
+            out_force_flush=out_flush,
+            out_factor_page_indices=out_factor_page,
+            out_logical_mask=out_logical_mask,
+            out_logical_checkpoint_indices=out_logical_checkpoint,
+            out_logical_conv_indices=out_logical_conv,
+            out_query_start_loc=out_query_start,
+            valid_bs=total_bs,
+            total_bs=total_bs,
+            cache_len=cache_len,
+            track_interval=track_interval,
+            advance_cursor=True,
+            factor_pool_mode="dynamic",
+            valid_from_req_pool_indices=True,
+        )
+        torch.cuda.synchronize()
+
+        self.assertTrue(
+            torch.equal(
+                out_state,
+                torch.tensor([24, -1, 27, -1, -1, -1, -1, -1], device=device),
+            )
+        )
+        self.assertTrue(
+            torch.equal(
+                out_logical_mask,
+                torch.tensor(
+                    [False, True, False, True, False, False, False, False],
+                    device=device,
+                ),
+            )
+        )
+        self.assertTrue(
+            torch.equal(
+                out_logical_checkpoint,
+                torch.tensor([0, 103, 0, 105, 0, 0, 0, 0], device=device),
+            )
+        )
+        self.assertTrue(
+            torch.equal(
+                out_logical_conv,
+                torch.tensor([0, 203, 0, 205, 0, 0, 0, 0], device=device),
+            )
+        )
+        self.assertTrue(
+            torch.equal(
+                out_pos,
+                torch.tensor([3, 2, 15, 6, 0, 0, 0, 0], device=device),
+            )
+        )
+        self.assertTrue(
+            torch.equal(
+                out_flush,
+                torch.tensor([0, 0, 0, 0, 0, 0, 0, 0], device=device),
+            )
+        )
+        self.assertTrue(
+            torch.equal(
+                out_factor_page,
+                torch.tensor([112, 303, 121, 305, 100, 100, 100, 100], device=device),
+            )
+        )
+        self.assertTrue(
+            torch.equal(
+                out_query_start,
+                torch.tensor([0, 1, 2, 3, 4, 4, 4, 4, 4], device=device),
+            )
+        )
+        self.assertEqual(int(write_pos[24]), 4)
+        self.assertEqual(int(write_pos[27]), 0)
+        self.assertEqual(int(logical_pending_table[3]), 3)
+        self.assertEqual(int(logical_pending_table[5]), 7)
+        self.assertEqual(int(logical_pending_table[9]), 11)
+
+    def test_in_graph_logical_cursor_mapping_uses_request_indices(self):
+        device = torch.device("cuda")
+        total_bs = 4
+        req_pool = torch.tensor([4, 2, 7, 5], device=device)
+        state_mapping = torch.arange(32, dtype=torch.int32, device=device) + 20
+        factor_mapping = torch.arange(32, dtype=torch.int32, device=device) + 100
+        cursor_mapping = torch.zeros(32, dtype=torch.int32, device=device)
+        cursor_mapping[2], cursor_mapping[5] = 3, 5
+        write_pos = torch.zeros(64, dtype=torch.int32, device=device)
+        logical_checkpoint_table = torch.zeros(8, dtype=torch.int32, device=device)
+        logical_conv_table = torch.zeros(8, dtype=torch.int32, device=device)
+        logical_factor_page_table = torch.zeros(8, dtype=torch.int32, device=device)
+        logical_pending_table = torch.zeros(8, dtype=torch.int32, device=device)
+        logical_checkpoint_table[3], logical_checkpoint_table[5] = 103, 105
+        logical_conv_table[3], logical_conv_table[5] = 203, 205
+        logical_factor_page_table[3], logical_factor_page_table[5] = 303, 305
+        logical_pending_table[3], logical_pending_table[5] = 2, 6
+
+        out_state = torch.full((total_bs,), -99, dtype=torch.int32, device=device)
+        out_pos = torch.full_like(out_state, -99)
+        out_flush = torch.full_like(out_state, -99)
+        out_factor_page = torch.full_like(out_state, -99)
+        out_logical_mask = torch.zeros(total_bs, dtype=torch.bool, device=device)
+        out_logical_checkpoint = torch.full_like(out_state, -99)
+        out_logical_conv = torch.full_like(out_state, -99)
+
+        fused_replayssm_replay_metadata(
+            req_pool_indices=req_pool,
+            mamba_index_mapping=state_mapping,
+            write_pos=write_pos,
+            force_flush=None,
+            seq_lens=None,
+            factor_page_mapping=factor_mapping,
+            logical_cursor_mapping=cursor_mapping,
+            logical_checkpoint_table=logical_checkpoint_table,
+            logical_conv_table=logical_conv_table,
+            logical_factor_page_table=logical_factor_page_table,
+            logical_pending_table=logical_pending_table,
+            out_state_indices=out_state,
+            out_write_pos=out_pos,
+            out_force_flush=out_flush,
+            out_factor_page_indices=out_factor_page,
+            out_logical_mask=out_logical_mask,
+            out_logical_checkpoint_indices=out_logical_checkpoint,
+            out_logical_conv_indices=out_logical_conv,
+            valid_bs=total_bs,
+            total_bs=total_bs,
+            cache_len=16,
+            track_interval=8,
+            advance_cursor=True,
+            factor_pool_mode="dynamic",
+        )
+        torch.cuda.synchronize()
+
+        self.assertTrue(
+            torch.equal(out_state, torch.tensor([24, -1, 27, -1], device=device))
+        )
+        self.assertTrue(
+            torch.equal(
+                out_logical_mask,
+                torch.tensor([False, True, False, True], device=device),
+            )
+        )
+        self.assertTrue(
+            torch.equal(
+                out_logical_checkpoint,
+                torch.tensor([0, 103, 0, 105], device=device),
+            )
+        )
+        self.assertTrue(
+            torch.equal(
+                out_logical_conv,
+                torch.tensor([0, 203, 0, 205], device=device),
+            )
+        )
+        self.assertTrue(
+            torch.equal(
+                out_pos,
+                torch.tensor([0, 2, 0, 6], device=device),
+            )
+        )
+        self.assertTrue(
+            torch.equal(
+                out_flush,
+                torch.tensor([0, 0, 0, 0], device=device),
+            )
+        )
+        self.assertTrue(
+            torch.equal(
+                out_factor_page,
+                torch.tensor([104, 303, 107, 305], device=device),
+            )
+        )
+        self.assertEqual(int(logical_pending_table[3]), 3)
+        self.assertEqual(int(logical_pending_table[5]), 7)
+
 
 if __name__ == "__main__":
     unittest.main()

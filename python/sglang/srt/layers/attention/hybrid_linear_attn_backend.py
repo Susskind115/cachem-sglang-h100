@@ -81,6 +81,9 @@ class MambaAttnBackendBase(AttentionBackend):
         self.replayssm_write_pos_list = None
         self.replayssm_force_flush_list = None
         self.replayssm_factor_page_indices_list = None
+        self.replayssm_logical_mask_list = None
+        self.replayssm_logical_checkpoint_indices_list = None
+        self.replayssm_logical_conv_indices_list = None
         self.query_start_loc_list = []
         self.retrieve_next_token_list = []
         self.retrieve_next_sibling_list = []
@@ -312,6 +315,15 @@ class MambaAttnBackendBase(AttentionBackend):
             else None
         )
         is_kda = getattr(mamba_pool, "replayssm_is_kda", False)
+        logical_pool = getattr(
+            self.req_to_token_pool, "replayssm_logical_state_pool", None
+        )
+        use_logical_state = (
+            logical_pool is not None
+            and self.req_to_token_pool.req_index_to_replayssm_logical_cursor_mapping
+            is not None
+            and self.replayssm_logical_mask_list is not None
+        )
         fused_replayssm_replay_metadata(
             req_pool_indices=forward_batch.req_pool_indices,
             mamba_index_mapping=self.req_to_token_pool.req_index_to_mamba_index_mapping,
@@ -331,6 +343,38 @@ class MambaAttnBackendBase(AttentionBackend):
             advance_cursor=True,
             factor_pool_mode=factor_pool_mode,
             valid_from_req_pool_indices=True,
+            logical_cursor_mapping=(
+                self.req_to_token_pool.req_index_to_replayssm_logical_cursor_mapping
+                if use_logical_state
+                else None
+            ),
+            logical_checkpoint_table=(
+                logical_pool.device_checkpoint_slots if use_logical_state else None
+            ),
+            logical_conv_table=(
+                logical_pool.device_conv_slots if use_logical_state else None
+            ),
+            logical_factor_page_table=(
+                logical_pool.device_factor_pages if use_logical_state else None
+            ),
+            logical_pending_table=(
+                logical_pool.device_pending_lengths if use_logical_state else None
+            ),
+            out_logical_mask=(
+                self.replayssm_logical_mask_list[bs - 1]
+                if use_logical_state
+                else None
+            ),
+            out_logical_checkpoint_indices=(
+                self.replayssm_logical_checkpoint_indices_list[bs - 1]
+                if use_logical_state
+                else None
+            ),
+            out_logical_conv_indices=(
+                self.replayssm_logical_conv_indices_list[bs - 1]
+                if use_logical_state
+                else None
+            ),
         )
 
     def init_forward_metadata(self, forward_batch: ForwardBatch):
@@ -499,6 +543,18 @@ class MambaAttnBackendBase(AttentionBackend):
         self.replayssm_factor_page_indices_list = (
             [] if self._replayssm_uses_factor_pages() else None
         )
+        use_logical_state = (
+            self._replayssm_enabled()
+            and getattr(
+                self.req_to_token_pool, "replayssm_logical_state_pool", None
+            )
+            is not None
+        )
+        self.replayssm_logical_mask_list = [] if use_logical_state else None
+        self.replayssm_logical_checkpoint_indices_list = (
+            [] if use_logical_state else None
+        )
+        self.replayssm_logical_conv_indices_list = [] if use_logical_state else None
         # int64 to match DecodeInputBuffers.mamba_track_indices + the track-save
         # kernel's int64 index load. Refreshed in-place by _replay_metadata.
         self.mamba_track_indices_buf = torch.zeros(
@@ -520,6 +576,16 @@ class MambaAttnBackendBase(AttentionBackend):
                 )
             if self.replayssm_factor_page_indices_list is not None:
                 self.replayssm_factor_page_indices_list.append(
+                    torch.zeros((i + 1,), dtype=torch.int32, device=self.device)
+                )
+            if self.replayssm_logical_mask_list is not None:
+                self.replayssm_logical_mask_list.append(
+                    torch.zeros((i + 1,), dtype=torch.bool, device=self.device)
+                )
+                self.replayssm_logical_checkpoint_indices_list.append(
+                    torch.zeros((i + 1,), dtype=torch.int32, device=self.device)
+                )
+                self.replayssm_logical_conv_indices_list.append(
                     torch.zeros((i + 1,), dtype=torch.int32, device=self.device)
                 )
             self.query_start_loc_list.append(
@@ -624,6 +690,21 @@ class MambaAttnBackendBase(AttentionBackend):
             if self.replayssm_force_flush_list is not None
             else None
         )
+        replayssm_logical_mask = (
+            self.replayssm_logical_mask_list[bs - 1]
+            if self.replayssm_logical_mask_list is not None
+            else None
+        )
+        replayssm_logical_checkpoint_indices = (
+            self.replayssm_logical_checkpoint_indices_list[bs - 1]
+            if self.replayssm_logical_checkpoint_indices_list is not None
+            else None
+        )
+        replayssm_logical_conv_indices = (
+            self.replayssm_logical_conv_indices_list[bs - 1]
+            if self.replayssm_logical_conv_indices_list is not None
+            else None
+        )
 
         if forward_mode.is_target_verify() and self.topk > 1:
             # retrieve_* are None during capture, so skip the copy.
@@ -636,6 +717,11 @@ class MambaAttnBackendBase(AttentionBackend):
                 replayssm_write_pos=replayssm_write_pos,
                 replayssm_force_flush=replayssm_force_flush,
                 replayssm_factor_page_indices=replayssm_factor_page_indices,
+                replayssm_logical_mask=replayssm_logical_mask,
+                replayssm_logical_checkpoint_indices=(
+                    replayssm_logical_checkpoint_indices
+                ),
+                replayssm_logical_conv_indices=replayssm_logical_conv_indices,
             )
         else:
             return ForwardMetadata(
@@ -644,6 +730,11 @@ class MambaAttnBackendBase(AttentionBackend):
                 replayssm_write_pos=replayssm_write_pos,
                 replayssm_force_flush=replayssm_force_flush,
                 replayssm_factor_page_indices=replayssm_factor_page_indices,
+                replayssm_logical_mask=replayssm_logical_mask,
+                replayssm_logical_checkpoint_indices=(
+                    replayssm_logical_checkpoint_indices
+                ),
+                replayssm_logical_conv_indices=replayssm_logical_conv_indices,
             )
 
     def _replay_metadata(
@@ -688,6 +779,9 @@ class MambaAttnBackendBase(AttentionBackend):
         replayssm_write_pos = None
         replayssm_force_flush = None
         replayssm_factor_page_indices = None
+        replayssm_logical_mask = None
+        replayssm_logical_checkpoint_indices = None
+        replayssm_logical_conv_indices = None
         if reuse_in_graph_replayssm_metadata:
             # The captured graph refreshes these pointer-stable buffers before
             # the first model layer. Replay prep only publishes their views.
@@ -697,6 +791,14 @@ class MambaAttnBackendBase(AttentionBackend):
             if self.replayssm_factor_page_indices_list is not None:
                 replayssm_factor_page_indices = (
                     self.replayssm_factor_page_indices_list[bs - 1]
+                )
+            if self.replayssm_logical_mask_list is not None:
+                replayssm_logical_mask = self.replayssm_logical_mask_list[bs - 1]
+                replayssm_logical_checkpoint_indices = (
+                    self.replayssm_logical_checkpoint_indices_list[bs - 1]
+                )
+                replayssm_logical_conv_indices = (
+                    self.replayssm_logical_conv_indices_list[bs - 1]
                 )
         elif use_fused_replayssm_metadata:
             static_wp = self.replayssm_write_pos_list[bs - 1]
@@ -740,6 +842,19 @@ class MambaAttnBackendBase(AttentionBackend):
             )
             replayssm_write_pos = static_wp
             replayssm_force_flush = static_ff
+            # Capture must bind the mixed-capable logical metadata plane even
+            # though the synthetic capture batch has no logical rows. Replay
+            # updates these same buffers in the graph's first metadata node;
+            # omitting them here permanently captures the physical-only Python
+            # dispatch and leaves logical rows reading physical slot zero.
+            if in_capture and self.replayssm_logical_mask_list is not None:
+                replayssm_logical_mask = self.replayssm_logical_mask_list[bs - 1]
+                replayssm_logical_checkpoint_indices = (
+                    self.replayssm_logical_checkpoint_indices_list[bs - 1]
+                )
+                replayssm_logical_conv_indices = (
+                    self.replayssm_logical_conv_indices_list[bs - 1]
+                )
         elif self._fused_state_indices_ok and self.replayssm_write_pos_list is None:
             # Single-launch fast path: mapping gather + padding sentinel + store
             # into the static buffer, plus zeroing padded req_pool_indices rows —
@@ -917,6 +1032,11 @@ class MambaAttnBackendBase(AttentionBackend):
                 replayssm_write_pos=replayssm_write_pos,
                 replayssm_force_flush=replayssm_force_flush,
                 replayssm_factor_page_indices=replayssm_factor_page_indices,
+                replayssm_logical_mask=replayssm_logical_mask,
+                replayssm_logical_checkpoint_indices=(
+                    replayssm_logical_checkpoint_indices
+                ),
+                replayssm_logical_conv_indices=replayssm_logical_conv_indices,
             )
         else:
             return ForwardMetadata(
@@ -926,6 +1046,11 @@ class MambaAttnBackendBase(AttentionBackend):
                 replayssm_write_pos=replayssm_write_pos,
                 replayssm_force_flush=replayssm_force_flush,
                 replayssm_factor_page_indices=replayssm_factor_page_indices,
+                replayssm_logical_mask=replayssm_logical_mask,
+                replayssm_logical_checkpoint_indices=(
+                    replayssm_logical_checkpoint_indices
+                ),
+                replayssm_logical_conv_indices=replayssm_logical_conv_indices,
             )
 
     def get_cuda_graph_seq_len_fill_value(self):

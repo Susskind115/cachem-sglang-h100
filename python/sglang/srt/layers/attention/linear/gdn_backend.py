@@ -73,6 +73,9 @@ def _capture_replayssm_conv_decode(
     write_pos: torch.Tensor,
     conv_states: torch.Tensor,
     conv_indices: torch.Tensor,
+    logical_conv_states: Optional[torch.Tensor] = None,
+    logical_conv_indices: Optional[torch.Tensor] = None,
+    logical_mask: Optional[torch.Tensor] = None,
 ) -> None:
     """Capture one raw conv input and the page-start conv window per row."""
     conv_inputs = layer_cache.replayssm_conv_inputs
@@ -83,7 +86,16 @@ def _capture_replayssm_conv_decode(
     positions = write_pos.to(torch.long).clamp(0, conv_inputs.shape[-1] - 1)
     conv_inputs[pages, :, positions] = raw_mixed_qkv
     old_base = base_conv[pages]
-    source_base = conv_states[conv_indices.to(torch.long)]
+    source_base = conv_states[conv_indices.to(torch.long).clamp(min=0)]
+    if logical_mask is not None:
+        if logical_conv_states is None or logical_conv_indices is None:
+            raise ValueError("logical conv capture requires state and indices")
+        logical_source_base = logical_conv_states[
+            logical_conv_indices.to(torch.long)
+        ]
+        source_base = torch.where(
+            logical_mask[:, None, None], logical_source_base, source_base
+        )
     base_conv[pages] = torch.where(
         (positions == 0)[:, None, None], source_base, old_base
     )
@@ -529,6 +541,11 @@ class GDNAttnBackend(MambaAttnBackendBase):
         replayssm_write_pos: Optional[torch.Tensor],
         replayssm_force_flush: Optional[torch.Tensor],
         replayssm_factor_page_indices: Optional[torch.Tensor],
+        logical_conv_states: Optional[torch.Tensor] = None,
+        logical_ssm_states: Optional[torch.Tensor] = None,
+        logical_conv_cache_indices: Optional[torch.Tensor] = None,
+        logical_state_cache_indices: Optional[torch.Tensor] = None,
+        logical_mask: Optional[torch.Tensor] = None,
     ) -> torch.Tensor:
         layer_cache = self.req_to_token_pool.mamba2_layer_cache(layer.layer_id)
         replayssm_d = layer_cache.replayssm_d
@@ -545,6 +562,9 @@ class GDNAttnBackend(MambaAttnBackendBase):
                 write_pos=replayssm_write_pos,
                 conv_states=conv_states,
                 conv_indices=conv_cache_indices,
+                logical_conv_states=logical_conv_states,
+                logical_conv_indices=logical_conv_cache_indices,
+                logical_mask=logical_mask,
             )
         mixed_qkv = causal_conv1d_update(
             mixed_qkv,
@@ -553,6 +573,9 @@ class GDNAttnBackend(MambaAttnBackendBase):
             layer.bias,
             layer.activation,
             conv_state_indices=conv_cache_indices,
+            logical_conv_state=logical_conv_states,
+            logical_conv_state_indices=logical_conv_cache_indices,
+            logical_mask=logical_mask,
         )
 
         # Skip split + reshape + separate gating kernel by consuming
@@ -575,6 +598,9 @@ class GDNAttnBackend(MambaAttnBackendBase):
                 replayssm_write_pos=replayssm_write_pos,
                 replayssm_force_flush=replayssm_force_flush,
                 replayssm_factor_page_indices=replayssm_factor_page_indices,
+                replayssm_logical_state=logical_ssm_states,
+                replayssm_logical_state_indices=logical_state_cache_indices,
+                replayssm_logical_mask=logical_mask,
             )
 
         query, key, value = torch.split(
@@ -613,6 +639,43 @@ class GDNAttnBackend(MambaAttnBackendBase):
         assert isinstance(mixed_qkv, torch.Tensor)
         layer_cache = self.req_to_token_pool.mamba2_layer_cache(layer.layer_id)
         metadata = self.forward_metadata
+        graph_logical = getattr(metadata, "replayssm_logical_mask", None) is not None
+        if graph_logical:
+            layer_index = self.req_to_token_pool.mamba2_layer_index(layer.layer_id)
+            logical_pool = self.req_to_token_pool.replayssm_logical_state_pool
+            output = self._forward_decode_with_state(
+                layer,
+                mixed_qkv,
+                a,
+                b,
+                conv_states=layer_cache.conv[0],
+                ssm_states=layer_cache.temporal,
+                conv_cache_indices=metadata.mamba_cache_indices,
+                state_cache_indices=metadata.mamba_cache_indices,
+                query_start_loc=metadata.query_start_loc,
+                replayssm_write_pos=metadata.replayssm_write_pos,
+                replayssm_force_flush=metadata.replayssm_force_flush,
+                replayssm_factor_page_indices=(
+                    metadata.replayssm_factor_page_indices
+                ),
+                logical_conv_states=logical_pool.conv[0][layer_index],
+                logical_ssm_states=logical_pool.bundle_pool.temporal[layer_index],
+                logical_conv_cache_indices=(
+                    metadata.replayssm_logical_conv_indices
+                ),
+                logical_state_cache_indices=(
+                    metadata.replayssm_logical_checkpoint_indices
+                ),
+                logical_mask=metadata.replayssm_logical_mask,
+            )
+            self._track_mamba_state_decode(
+                forward_batch,
+                layer_cache.conv[0],
+                layer_cache.temporal,
+                metadata.mamba_cache_indices,
+                layer.layer_id,
+            )
+            return output
         logical = forward_batch.mamba_logical_cursors is not None
         logical_rows = forward_batch.mamba_logical_row_indices if logical else None
         mixed = (

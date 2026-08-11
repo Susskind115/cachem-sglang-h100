@@ -188,6 +188,7 @@ class GraphSlot:
 
     # runtime
     buffer: Optional[torch.Tensor] = field(default=None, repr=False)
+    source_was_present: bool = field(default=False, repr=False)
 
     def __post_init__(self) -> None:
         if self.axis not in ("bs", "tokens", "none"):
@@ -456,11 +457,23 @@ class CudaGraphBufferRegistry:
             else:
                 src = getattr(forward_batch, slot.name, None)
                 if src is None:
+                    # Optional index inputs must not retain a previous request's
+                    # active rows. Clear once on the present -> absent transition;
+                    # the full buffer is required because later graph buckets may
+                    # expose rows beyond this iteration's padded size.
+                    if (
+                        slot.source_was_present
+                        and slot.padding_policy == PaddingPolicy.ZERO
+                        and slot.name in INDEX_SEMANTIC_BUFFERS
+                    ):
+                        slot.buffer.zero_()
+                    slot.source_was_present = False
                     continue
                 if not isinstance(src, torch.Tensor):
                     # Non-tensor FB fields (e.g. dicts, dataclasses) are not
                     # auto-copied — caller handles via source_fn or post_fill.
                     continue
+                slot.source_was_present = True
                 raw_n = slot._raw_n(raw_bs, raw_num_tokens)
                 if slot.slice_fn is not None:
                     dst = slot.slice_fn(slot.buffer, raw_n)
@@ -531,6 +544,7 @@ def build_decode_registry(
     seq_len_fill_value: int,
     cache_loc_dtype: torch.dtype,
     enable_mamba_track: bool = False,
+    enable_mamba_logical_cursor: bool = False,
     is_encoder_decoder: bool = False,
     encoder_len_fill_value: int = 0,
     encoder_lens_dtype: torch.dtype = torch.int32,
@@ -641,6 +655,16 @@ def build_decode_registry(
                 "mamba_track_mask",
                 _bs,
                 torch.bool,
+                axis="bs",
+                padding_policy=PaddingPolicy.ZERO,
+            )
+        )
+    if enable_mamba_logical_cursor:
+        slots.append(
+            GraphSlot(
+                "mamba_logical_cursor_slots",
+                _bs,
+                torch.int32,
                 axis="bs",
                 padding_policy=PaddingPolicy.ZERO,
             )

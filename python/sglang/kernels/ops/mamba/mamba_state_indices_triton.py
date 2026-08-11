@@ -218,10 +218,19 @@ def _fused_replayssm_replay_metadata_kernel(
     force_flush_ptr,
     seq_lens_ptr,
     factor_page_map_ptr,
+    logical_cursor_slots_ptr,
+    logical_cursor_map_ptr,
+    logical_checkpoint_table_ptr,
+    logical_conv_table_ptr,
+    logical_factor_page_table_ptr,
+    logical_pending_table_ptr,
     out_state_indices_ptr,
     out_write_pos_ptr,
     out_force_flush_ptr,
     out_factor_page_indices_ptr,
+    out_logical_mask_ptr,
+    out_logical_checkpoint_indices_ptr,
+    out_logical_conv_indices_ptr,
     out_query_start_loc_ptr,
     valid_bs,
     total_bs,
@@ -233,6 +242,8 @@ def _fused_replayssm_replay_metadata_kernel(
     FACTOR_MODE: tl.constexpr,
     VALID_FROM_REQ_POOL_INDICES: tl.constexpr,
     WRITE_QUERY_START_LOC: tl.constexpr,
+    HAS_LOGICAL_STATE: tl.constexpr,
+    LOGICAL_CURSOR_FROM_REQ: tl.constexpr,
     BS_UPPER: tl.constexpr,
 ):
     """Prepare ReplaySSM state, cursor, flush, and optional page metadata."""
@@ -246,27 +257,78 @@ def _fused_replayssm_replay_metadata_kernel(
         valid = in_range & (req != 0)
     else:
         valid = offs < valid_bs
-    state_idx = tl.load(mamba_map_ptr + req, mask=valid, other=0).to(tl.int32)
-    state_idx = tl.where(valid, state_idx, -1)
+    if HAS_LOGICAL_STATE:
+        if LOGICAL_CURSOR_FROM_REQ:
+            logical_cursor = tl.load(
+                logical_cursor_map_ptr + req, mask=valid, other=0
+            ).to(tl.int32)
+        else:
+            logical_cursor = tl.load(
+                logical_cursor_slots_ptr + offs, mask=valid, other=0
+            ).to(tl.int32)
+        logical = valid & (logical_cursor > 0)
+        logical_checkpoint_idx = tl.load(
+            logical_checkpoint_table_ptr + logical_cursor,
+            mask=logical,
+            other=0,
+        ).to(tl.int32)
+        logical_conv_idx = tl.load(
+            logical_conv_table_ptr + logical_cursor, mask=logical, other=0
+        ).to(tl.int32)
+        logical_factor_page = tl.load(
+            logical_factor_page_table_ptr + logical_cursor,
+            mask=logical,
+            other=0,
+        ).to(tl.int32)
+        logical_pending = tl.load(
+            logical_pending_table_ptr + logical_cursor, mask=logical, other=0
+        ).to(tl.int32)
+    else:
+        logical_cursor = tl.zeros([BS_UPPER], dtype=tl.int32)
+        logical = tl.zeros([BS_UPPER], dtype=tl.int1)
+        logical_checkpoint_idx = tl.zeros([BS_UPPER], dtype=tl.int32)
+        logical_conv_idx = tl.zeros([BS_UPPER], dtype=tl.int32)
+        logical_factor_page = tl.zeros([BS_UPPER], dtype=tl.int32)
+        logical_pending = tl.zeros([BS_UPPER], dtype=tl.int32)
+    physical_valid = valid & (~logical)
+    state_idx = tl.load(mamba_map_ptr + req, mask=physical_valid, other=0).to(tl.int32)
+    state_idx = tl.where(physical_valid, state_idx, -1)
     tl.store(out_state_indices_ptr + offs, state_idx, mask=in_range)
+    if HAS_LOGICAL_STATE:
+        tl.store(out_logical_mask_ptr + offs, logical, mask=in_range)
+        tl.store(
+            out_logical_checkpoint_indices_ptr + offs,
+            logical_checkpoint_idx,
+            mask=in_range,
+        )
+        tl.store(
+            out_logical_conv_indices_ptr + offs,
+            logical_conv_idx,
+            mask=in_range,
+        )
 
     if FACTOR_MODE == 1:
-        tl.store(out_factor_page_indices_ptr + offs, state_idx, mask=in_range)
+        factor_page = state_idx
     elif FACTOR_MODE == 2:
         # The reference dynamic path gathers padded rows from request row 0 after
         # zeroing req_pool_indices, while state_idx remains the -1 skip sentinel.
         factor_page = tl.load(factor_page_map_ptr + req, mask=in_range, other=0)
+    else:
+        factor_page = state_idx
+    if FACTOR_MODE != 0:
+        factor_page = tl.where(logical, logical_factor_page, factor_page)
         tl.store(out_factor_page_indices_ptr + offs, factor_page, mask=in_range)
 
     zeros_req = tl.zeros([BS_UPPER], dtype=req.dtype)
     tl.store(req_pool_indices_ptr + offs, zeros_req, mask=in_range & (~valid))
 
     safe_slot = tl.maximum(state_idx, 0)
-    cur_pos = tl.load(write_pos_ptr + safe_slot, mask=in_range, other=0)
-    tl.store(out_write_pos_ptr + offs, cur_pos, mask=in_range)
+    cur_pos = tl.load(write_pos_ptr + safe_slot, mask=physical_valid, other=0)
+    effective_pos = tl.where(logical, logical_pending, cur_pos)
+    tl.store(out_write_pos_ptr + offs, effective_pos, mask=in_range)
 
     if COMPUTE_FORCE_FLUSH:
-        seq_len = tl.load(seq_lens_ptr + offs, mask=valid, other=1)
+        seq_len = tl.load(seq_lens_ptr + offs, mask=physical_valid, other=1)
         force_flush = (seq_len % TRACK_INTERVAL == 0).to(tl.int32)
     elif HAS_FORCE_FLUSH:
         force_flush = tl.load(force_flush_ptr + offs, mask=in_range, other=0).to(
@@ -274,6 +336,7 @@ def _fused_replayssm_replay_metadata_kernel(
         )
     else:
         force_flush = tl.zeros([BS_UPPER], dtype=tl.int32)
+    force_flush = tl.where(logical, 0, force_flush)
     tl.store(out_force_flush_ptr + offs, force_flush, mask=in_range)
 
     if WRITE_QUERY_START_LOC:
@@ -290,7 +353,13 @@ def _fused_replayssm_replay_metadata_kernel(
         next_pos = tl.where(flushed, 0, (cur_pos + 1) % CACHE_LEN)
         # Shared state slots have the same cursor and flush decision. Atomic exchange
         # preserves the reference dedup semantics without a sort/unique launch chain.
-        tl.atomic_xchg(write_pos_ptr + safe_slot, next_pos, mask=valid)
+        tl.atomic_xchg(write_pos_ptr + safe_slot, next_pos, mask=physical_valid)
+        if HAS_LOGICAL_STATE:
+            tl.atomic_xchg(
+                logical_pending_table_ptr + logical_cursor,
+                logical_pending + 1,
+                mask=logical,
+            )
 
 
 def fused_replayssm_replay_metadata(
@@ -313,6 +382,15 @@ def fused_replayssm_replay_metadata(
     advance_cursor: bool,
     factor_pool_mode: str,
     valid_from_req_pool_indices: bool = False,
+    logical_cursor_slots: torch.Tensor | None = None,
+    logical_cursor_mapping: torch.Tensor | None = None,
+    logical_checkpoint_table: torch.Tensor | None = None,
+    logical_conv_table: torch.Tensor | None = None,
+    logical_factor_page_table: torch.Tensor | None = None,
+    logical_pending_table: torch.Tensor | None = None,
+    out_logical_mask: torch.Tensor | None = None,
+    out_logical_checkpoint_indices: torch.Tensor | None = None,
+    out_logical_conv_indices: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Refresh fixed-ring ReplaySSM replay buffers and advance slot cursors.
 
@@ -336,6 +414,23 @@ def fused_replayssm_replay_metadata(
         raise ValueError("pass either force_flush or seq_lens, not both")
     if seq_lens is not None and track_interval < 1:
         raise ValueError(f"track_interval must be >= 1, got {track_interval}")
+    logical_tables = (
+        logical_checkpoint_table,
+        logical_conv_table,
+        logical_factor_page_table,
+        logical_pending_table,
+        out_logical_mask,
+        out_logical_checkpoint_indices,
+        out_logical_conv_indices,
+    )
+    logical_sources = (logical_cursor_slots, logical_cursor_mapping)
+    has_logical_state = any(arg is not None for arg in logical_sources + logical_tables)
+    if has_logical_state and not all(arg is not None for arg in logical_tables):
+        raise ValueError("logical ReplaySSM metadata requires all cursor-table tensors")
+    if has_logical_state and sum(arg is not None for arg in logical_sources) != 1:
+        raise ValueError(
+            "logical ReplaySSM metadata requires exactly one cursor source"
+        )
 
     force_flush_arg = out_force_flush if force_flush is None else force_flush
     seq_lens_arg = out_force_flush if seq_lens is None else seq_lens
@@ -352,6 +447,43 @@ def fused_replayssm_replay_metadata(
     out_query_start_loc_arg = (
         out_state_indices if out_query_start_loc is None else out_query_start_loc
     )
+    logical_cursor_slots_arg = (
+        out_state_indices if logical_cursor_slots is None else logical_cursor_slots
+    )
+    logical_cursor_mapping_arg = (
+        out_state_indices
+        if logical_cursor_mapping is None
+        else logical_cursor_mapping
+    )
+    logical_checkpoint_table_arg = (
+        out_state_indices
+        if logical_checkpoint_table is None
+        else logical_checkpoint_table
+    )
+    logical_conv_table_arg = (
+        out_state_indices if logical_conv_table is None else logical_conv_table
+    )
+    logical_factor_page_table_arg = (
+        out_state_indices
+        if logical_factor_page_table is None
+        else logical_factor_page_table
+    )
+    logical_pending_table_arg = (
+        out_state_indices if logical_pending_table is None else logical_pending_table
+    )
+    out_logical_mask_arg = (
+        out_state_indices if out_logical_mask is None else out_logical_mask
+    )
+    out_logical_checkpoint_indices_arg = (
+        out_state_indices
+        if out_logical_checkpoint_indices is None
+        else out_logical_checkpoint_indices
+    )
+    out_logical_conv_indices_arg = (
+        out_state_indices
+        if out_logical_conv_indices is None
+        else out_logical_conv_indices
+    )
     _fused_replayssm_replay_metadata_kernel[(1,)](
         req_pool_indices,
         mamba_index_mapping,
@@ -359,10 +491,19 @@ def fused_replayssm_replay_metadata(
         force_flush_arg,
         seq_lens_arg,
         factor_page_mapping_arg,
+        logical_cursor_slots_arg,
+        logical_cursor_mapping_arg,
+        logical_checkpoint_table_arg,
+        logical_conv_table_arg,
+        logical_factor_page_table_arg,
+        logical_pending_table_arg,
         out_state_indices,
         out_write_pos,
         out_force_flush,
         out_factor_page_indices_arg,
+        out_logical_mask_arg,
+        out_logical_checkpoint_indices_arg,
+        out_logical_conv_indices_arg,
         out_query_start_loc_arg,
         valid_bs,
         total_bs,
@@ -374,6 +515,8 @@ def fused_replayssm_replay_metadata(
         FACTOR_MODE=factor_modes[factor_pool_mode],
         VALID_FROM_REQ_POOL_INDICES=valid_from_req_pool_indices,
         WRITE_QUERY_START_LOC=out_query_start_loc is not None,
+        HAS_LOGICAL_STATE=has_logical_state,
+        LOGICAL_CURSOR_FROM_REQ=logical_cursor_mapping is not None,
         BS_UPPER=triton.next_power_of_2(total_bs),
     )
     return out_state_indices[:total_bs]

@@ -414,6 +414,19 @@ class ReplaySSMLogicalStatePool:
             )
             for tensor in active_conv
         ]
+        device = factor_d.device
+        self.device_checkpoint_slots = torch.zeros(
+            capacity + 1, dtype=torch.int32, device=device
+        )
+        self.device_conv_slots = torch.zeros(
+            capacity + 1, dtype=torch.int32, device=device
+        )
+        self.device_factor_pages = torch.zeros(
+            capacity + 1, dtype=torch.int32, device=device
+        )
+        self.device_pending_lengths = torch.zeros(
+            capacity + 1, dtype=torch.int32, device=device
+        )
         self._generation = [0] * (capacity + 1)
         self.clear()
 
@@ -571,6 +584,10 @@ class ReplaySSMLogicalStatePool:
             pages = private_factor_pages
             if len(pages) != len(cursors):
                 raise ValueError("private factor pages must match cursors")
+        device_slots = []
+        checkpoint_slots = []
+        factor_pages = []
+        pending_lengths = []
         for cursor, private_page in zip(cursors, pages):
             self._validate(cursor)
             slot = cursor.slot_id
@@ -584,38 +601,105 @@ class ReplaySSMLogicalStatePool:
                         f"logical cursor {slot} changed private factor page from "
                         f"{prepared_page} to {private_page}"
                     )
+            else:
+                if self._pending_len[slot] > self.cache_len:
+                    raise ValueError(
+                        "logical factor prefix exceeds the single-page bound"
+                    )
+                dst_offset = 0
+                for span in descriptor.factor_spans:
+                    src = slice(span.offset, span.offset + span.length)
+                    dst = slice(dst_offset, dst_offset + span.length)
+                    self.factor_d[:, private_page, :, dst].copy_(
+                        self.factor_d[:, span.page_id, :, src], non_blocking=True
+                    )
+                    self.factor_k[:, private_page, :, dst].copy_(
+                        self.factor_k[:, span.page_id, :, src], non_blocking=True
+                    )
+                    self.factor_g[:, private_page, :, dst].copy_(
+                        self.factor_g[:, span.page_id, :, src], non_blocking=True
+                    )
+                    self.conv_inputs[:, private_page, :, dst].copy_(
+                        self.conv_inputs[:, span.page_id, :, src], non_blocking=True
+                    )
+                    dst_offset += span.length
+                base_page = (
+                    descriptor.factor_spans[0].page_id
+                    if descriptor.factor_spans
+                    else descriptor.conv_recovery.base_conv_slot
+                )
+                if base_page is None:
+                    raise ValueError("logical state has no base conv page")
+                self.base_conv[:, private_page].copy_(
+                    self.base_conv[:, base_page], non_blocking=True
+                )
+                self._factor_page[slot] = private_page
+
+            if not self._device_prepared[slot]:
+                device_slots.append(slot)
+                checkpoint_slots.append(descriptor.checkpoint.slot_id)
+                factor_pages.append(private_page)
+                pending_lengths.append(self._pending_len[slot])
+
+        if device_slots:
+            slots_tensor = torch.tensor(
+                device_slots, dtype=torch.long, device=self.factor_d.device
+            )
+            self.device_checkpoint_slots[slots_tensor] = torch.tensor(
+                checkpoint_slots, dtype=torch.int32, device=self.factor_d.device
+            )
+            self.device_conv_slots[slots_tensor] = slots_tensor.to(torch.int32)
+            self.device_factor_pages[slots_tensor] = torch.tensor(
+                factor_pages, dtype=torch.int32, device=self.factor_d.device
+            )
+            self.device_pending_lengths[slots_tensor] = torch.tensor(
+                pending_lengths, dtype=torch.int32, device=self.factor_d.device
+            )
+            for slot in device_slots:
+                self._device_prepared[slot] = True
+
+    def prepare_for_materialization_many(
+        self,
+        cursors: list[ReplaySSMLogicalStateCursor],
+        private_factor_pages: torch.Tensor | list[int],
+    ) -> None:
+        """Flatten only logical prefixes that cannot be replayed in place."""
+        if not cursors:
+            return
+        if isinstance(private_factor_pages, torch.Tensor):
+            if private_factor_pages.ndim != 1 or private_factor_pages.numel() != len(
+                cursors
+            ):
+                raise ValueError(
+                    "private factor pages must be one-dimensional and match cursors"
+                )
+            pages = private_factor_pages.to(device="cpu", dtype=torch.long).tolist()
+        else:
+            pages = private_factor_pages
+            if len(pages) != len(cursors):
+                raise ValueError("private factor pages must match cursors")
+
+        flatten_cursors = []
+        flatten_pages = []
+        for cursor, private_page in zip(cursors, pages):
+            self._validate(cursor)
+            slot = cursor.slot_id
+            prepared_page = self._factor_page[slot]
+            if prepared_page is not None:
+                if prepared_page != private_page:
+                    raise ValueError(
+                        f"logical cursor {slot} changed private factor page from "
+                        f"{prepared_page} to {private_page}"
+                    )
                 continue
 
-            if self._pending_len[slot] > self.cache_len:
-                raise ValueError("logical factor prefix exceeds the single-page bound")
-            dst_offset = 0
-            for span in descriptor.factor_spans:
-                src = slice(span.offset, span.offset + span.length)
-                dst = slice(dst_offset, dst_offset + span.length)
-                self.factor_d[:, private_page, :, dst].copy_(
-                    self.factor_d[:, span.page_id, :, src], non_blocking=True
-                )
-                self.factor_k[:, private_page, :, dst].copy_(
-                    self.factor_k[:, span.page_id, :, src], non_blocking=True
-                )
-                self.factor_g[:, private_page, :, dst].copy_(
-                    self.factor_g[:, span.page_id, :, src], non_blocking=True
-                )
-                self.conv_inputs[:, private_page, :, dst].copy_(
-                    self.conv_inputs[:, span.page_id, :, src], non_blocking=True
-                )
-                dst_offset += span.length
-            base_page = (
-                descriptor.factor_spans[0].page_id
-                if descriptor.factor_spans
-                else descriptor.conv_recovery.base_conv_slot
-            )
-            if base_page is None:
-                raise ValueError("logical state has no base conv page")
-            self.base_conv[:, private_page].copy_(
-                self.base_conv[:, base_page], non_blocking=True
-            )
-            self._factor_page[slot] = private_page
+            spans = self._descriptor(slot).factor_spans
+            if len(spans) == 1 and spans[0].offset == 0:
+                continue
+            flatten_cursors.append(cursor)
+            flatten_pages.append(private_page)
+
+        self.prepare_many(flatten_cursors, flatten_pages)
 
     def describe_many(
         self, cursors: list[ReplaySSMLogicalStateCursor], *, device: torch.device | str
@@ -650,7 +734,11 @@ class ReplaySSMLogicalStatePool:
         )
 
     def advance_many(
-        self, cursors: list[ReplaySSMLogicalStateCursor], token_count: int
+        self,
+        cursors: list[ReplaySSMLogicalStateCursor],
+        token_count: int,
+        *,
+        sync_device: bool = True,
     ) -> None:
         if token_count < 0:
             raise ValueError("logical cursor token count must be non-negative")
@@ -665,6 +753,17 @@ class ReplaySSMLogicalStatePool:
                 )
             self._pending_len[slot] = next_pending
             self._logical_seq_len[slot] += token_count
+        if sync_device and cursors:
+            slots = torch.tensor(
+                [cursor.slot_id for cursor in cursors],
+                dtype=torch.long,
+                device=self.factor_d.device,
+            )
+            self.device_pending_lengths[slots] = torch.tensor(
+                [self._pending_len[cursor.slot_id] for cursor in cursors],
+                dtype=torch.int32,
+                device=self.factor_d.device,
+            )
 
     def materialize_many(
         self,
@@ -802,6 +901,7 @@ class ReplaySSMLogicalStatePool:
         self._cache_virtual_release_reader[slot] = None
         self._factor_page[slot] = None
         self._conv_prepared[slot] = False
+        self._device_prepared[slot] = False
         self._free_slots.append(slot)
 
     def is_live(self, cursor: ReplaySSMLogicalStateCursor) -> bool:
@@ -856,6 +956,11 @@ class ReplaySSMLogicalStatePool:
         self._cache_virtual_release_reader = [None] * (self.capacity + 1)
         self._factor_page: list[int | None] = [None] * (self.capacity + 1)
         self._conv_prepared = [False] * (self.capacity + 1)
+        self._device_prepared = [False] * (self.capacity + 1)
+        self.device_checkpoint_slots.zero_()
+        self.device_conv_slots.zero_()
+        self.device_factor_pages.zero_()
+        self.device_pending_lengths.zero_()
         self.virtual_state_table.clear()
 
     def _validate(self, cursor: ReplaySSMLogicalStateCursor) -> None:
