@@ -1260,6 +1260,9 @@ class HybridReqToTokenPool(ReqToTokenPool):
         linear_replayssm_recovery_endpoint_pool_size: int = 64,
         enable_linear_replayssm_prefix_runtime: bool = False,
         linear_replayssm_prefix_block_size: Optional[int] = None,
+        enable_linear_replayssm_prefix_dram: bool = False,
+        linear_replayssm_prefix_dram_state_pool_size: int = 2,
+        linear_replayssm_prefix_dram_factor_pool_size: int = 64,
         mamba_envelope_layout: bool = False,
         enable_linear_replayssm_spec: bool = False,
     ):
@@ -1302,6 +1305,13 @@ class HybridReqToTokenPool(ReqToTokenPool):
                 enable_linear_replayssm_prefix_runtime
             ),
             linear_replayssm_prefix_block_size=linear_replayssm_prefix_block_size,
+            enable_linear_replayssm_prefix_dram=enable_linear_replayssm_prefix_dram,
+            linear_replayssm_prefix_dram_state_pool_size=(
+                linear_replayssm_prefix_dram_state_pool_size
+            ),
+            linear_replayssm_prefix_dram_factor_pool_size=(
+                linear_replayssm_prefix_dram_factor_pool_size
+            ),
             mamba_envelope_layout=mamba_envelope_layout,
             enable_linear_replayssm_spec=enable_linear_replayssm_spec,
             enable_linear_replayssm_conv_recovery=(
@@ -1328,6 +1338,9 @@ class HybridReqToTokenPool(ReqToTokenPool):
         linear_replayssm_recovery_endpoint_pool_size: int = 64,
         enable_linear_replayssm_prefix_runtime: bool = False,
         linear_replayssm_prefix_block_size: Optional[int] = None,
+        enable_linear_replayssm_prefix_dram: bool = False,
+        linear_replayssm_prefix_dram_state_pool_size: int = 2,
+        linear_replayssm_prefix_dram_factor_pool_size: int = 64,
         mamba_envelope_layout: bool = False,
         enable_linear_replayssm_spec: bool = False,
         enable_linear_replayssm_conv_recovery: bool = False,
@@ -1466,6 +1479,16 @@ class HybridReqToTokenPool(ReqToTokenPool):
                 factor_k=self.mamba_pool.mamba_cache.replayssm_k,
                 factor_g=self.mamba_pool.mamba_cache.replayssm_g,
                 conv_inputs=self.mamba_pool.mamba_cache.replayssm_conv_inputs,
+                dram_state_capacity=(
+                    linear_replayssm_prefix_dram_state_pool_size
+                    if enable_linear_replayssm_prefix_dram
+                    else 0
+                ),
+                dram_factor_capacity=(
+                    linear_replayssm_prefix_dram_factor_pool_size
+                    if enable_linear_replayssm_prefix_dram
+                    else 0
+                ),
             )
 
         # Optional int8 checkpoint pool: the radix caches states here (int8) instead

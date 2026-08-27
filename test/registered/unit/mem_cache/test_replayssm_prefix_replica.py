@@ -217,7 +217,19 @@ def test_hybrid_request_pool_allocates_prefix_runtime_only_when_enabled():
     )
     assert enabled.replayssm_prefix_runtime.block.block_size == 64
     assert enabled.replayssm_prefix_runtime.state_capacity == 2
-    assert enabled.replayssm_prefix_runtime.catalog_capacity == 12
+    assert enabled.replayssm_prefix_runtime.catalog_capacity == 6
+
+    tiered = HybridReqToTokenPool(
+        **common,
+        enable_linear_replayssm_prefix_runtime=True,
+        linear_replayssm_prefix_block_size=64,
+        enable_linear_replayssm_prefix_dram=True,
+        linear_replayssm_prefix_dram_state_pool_size=3,
+        linear_replayssm_prefix_dram_factor_pool_size=5,
+    )
+    assert tiered.replayssm_prefix_runtime.dram_state_capacity == 3
+    assert tiered.replayssm_prefix_runtime.dram_factor_capacity == 5
+    assert tiered.replayssm_prefix_runtime.catalog_capacity == 14
 
 
 def test_prefix_runtime_captures_reconciles_compiles_and_pins_state():
@@ -356,4 +368,11 @@ def test_prefix_runtime_server_args_reject_misaligned_or_unscoped_block_size():
         pytest.raises(ValueError, match="UNIFIED_RADIX_TREE"),
         envs.SGLANG_ENABLE_UNIFIED_RADIX_TREE.override(False),
     ):
+        args._handle_linear_attn_backend()
+
+    args = _prefix_runtime_server_args(
+        enable_linear_replayssm_prefix_runtime=False,
+        enable_linear_replayssm_prefix_dram=True,
+    )
+    with pytest.raises(ValueError, match="prefix-dram requires"):
         args._handle_linear_attn_backend()

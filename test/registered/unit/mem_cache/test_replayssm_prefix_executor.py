@@ -144,6 +144,7 @@ def test_mixed_executor_runs_factor_recompute_factor_and_recovers_conv_window():
         factor_k=factor_k,
         factor_g=factor_g,
         conv_inputs=conv_inputs,
+        factor_store=runtime._factor_store,
         factor_fold=_additive_factor_fold,
     )
     result = executor.execute(execution, active_slot=1, recompute=recompute)
@@ -365,6 +366,7 @@ def test_real_gdn_kernel_mixed_factor_recompute_factor_matches_reference():
         factor_k=factor_k,
         factor_g=factor_g,
         conv_inputs=conv_inputs,
+        factor_store=runtime._factor_store,
     )
     result = executor.execute(
         execution,

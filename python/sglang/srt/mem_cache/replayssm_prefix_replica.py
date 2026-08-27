@@ -72,15 +72,29 @@ class ReplaySSMStateReplicaPool:
 
     def capture(self, active_slot: int) -> ReplaySSMStateReplicaRef | None:
         """Capture one canonical active State and create one cache owner."""
+        return self.capture_from(
+            temporal=self.active_temporal,
+            conv=self.active_conv,
+            source_slot=active_slot,
+        )
+
+    def capture_from(
+        self,
+        *,
+        temporal: torch.Tensor,
+        conv: list[torch.Tensor],
+        source_slot: int,
+    ) -> ReplaySSMStateReplicaRef | None:
+        """Copy a complete State from another tier into this immutable pool."""
         if not self._free_slots:
             return None
+        if len(conv) != len(self.conv):
+            raise ValueError("State source has the wrong conv tensor count")
         slot = self._free_slots.pop()
         self._generation[slot] += 1
-        self.temporal[:, slot].copy_(
-            self.active_temporal[:, active_slot], non_blocking=True
-        )
-        for destination, source in zip(self.conv, self.active_conv):
-            destination[:, slot].copy_(source[:, active_slot], non_blocking=True)
+        self.temporal[:, slot].copy_(temporal[:, source_slot], non_blocking=True)
+        for destination, source in zip(self.conv, conv):
+            destination[:, slot].copy_(source[:, source_slot], non_blocking=True)
         self._cache_refs[slot] = 1
         self._reader_refs[slot] = 0
         return ReplaySSMStateReplicaRef(slot, self._generation[slot])
@@ -308,6 +322,17 @@ class ReplaySSMHBMRealizationAdapter:
             return None
         return self._offers.pop(self._request_key(request), None)
 
+    def peek(
+        self,
+        *,
+        kind: ReplaySSMReplicaKind,
+        logical_id,
+        compatibility: ReplaySSMCompatibilityKey,
+    ) -> ReplaySSMReplicaSpec | None:
+        return self._offers.get(
+            (kind, logical_id, ReplaySSMReplicaTier.HBM, compatibility)
+        )
+
     def validate(self, spec: ReplaySSMReplicaSpec) -> bool:
         if spec.kind == ReplaySSMReplicaKind.STATE:
             return isinstance(
@@ -398,6 +423,8 @@ class ReplaySSMPrefixRuntime:
         factor_k: torch.Tensor | None = None,
         factor_g: torch.Tensor | None = None,
         conv_inputs: torch.Tensor | None = None,
+        dram_state_capacity: int = 0,
+        dram_factor_capacity: int = 0,
     ) -> None:
         self.block = ReplaySSMPrefixBlockConfig(prefix_block_size)
         self._state_pool = ReplaySSMStateReplicaPool(
@@ -410,14 +437,55 @@ class ReplaySSMPrefixRuntime:
             state_pool=self._state_pool,
             factor_store=self._factor_store,
         )
-        catalog_capacity = 2 * (state_capacity + factor_allocator.size)
+        self._dram_state_pool = None
+        self._dram_factor_pool = None
+        realization_adapter = self._hbm_adapter
+        if dram_state_capacity or dram_factor_capacity:
+            if dram_state_capacity < 1 or dram_factor_capacity < 1:
+                raise ValueError(
+                    "DRAM State and Factor capacities must both be positive"
+                )
+            if any(
+                tensor is None
+                for tensor in (factor_d, factor_k, factor_g, conv_inputs)
+            ):
+                raise ValueError("DRAM Factor replicas require factor tensor pools")
+            from sglang.srt.mem_cache.replayssm_prefix_dram import (
+                ReplaySSMDRAMFactorPool,
+                ReplaySSMDRAMStatePool,
+                ReplaySSMTieredRealizationAdapter,
+            )
+
+            self._dram_state_pool = ReplaySSMDRAMStatePool(
+                capacity=dram_state_capacity, hbm_pool=self._state_pool
+            )
+            self._dram_factor_pool = ReplaySSMDRAMFactorPool(
+                capacity=dram_factor_capacity,
+                block_size=prefix_block_size,
+                factor_store=self._factor_store,
+                factor_d=factor_d,
+                factor_k=factor_k,
+                factor_g=factor_g,
+                conv_inputs=conv_inputs,
+            )
+            realization_adapter = ReplaySSMTieredRealizationAdapter(
+                hbm=self._hbm_adapter,
+                dram_states=self._dram_state_pool,
+                dram_factors=self._dram_factor_pool,
+            )
+        catalog_capacity = (
+            state_capacity
+            + factor_allocator.size
+            + dram_state_capacity
+            + dram_factor_capacity
+        )
         self._catalog = ReplaySSMReplicaCatalog(
             capacity=catalog_capacity,
-            release_payload=self._hbm_adapter.release_record,
+            release_payload=realization_adapter.release_record,
         )
         self._realization = ReplaySSMRealizationManager(
             catalog=self._catalog,
-            adapter=self._hbm_adapter,
+            adapter=realization_adapter,
         )
         self._executor = None
         if all(
@@ -434,6 +502,9 @@ class ReplaySSMPrefixRuntime:
                 factor_k=factor_k,
                 factor_g=factor_g,
                 conv_inputs=conv_inputs,
+                factor_store=self._factor_store,
+                dram_state_pool=self._dram_state_pool,
+                dram_factor_pool=self._dram_factor_pool,
             )
 
     @property
@@ -443,6 +514,14 @@ class ReplaySSMPrefixRuntime:
     @property
     def catalog_capacity(self) -> int:
         return self._catalog.capacity
+
+    @property
+    def dram_state_capacity(self) -> int:
+        return 0 if self._dram_state_pool is None else self._dram_state_pool.capacity
+
+    @property
+    def dram_factor_capacity(self) -> int:
+        return 0 if self._dram_factor_pool is None else self._dram_factor_pool.capacity
 
     def capture_state(
         self,
@@ -503,7 +582,10 @@ class ReplaySSMPrefixRuntime:
     def reconcile(self, layout: ReplaySSMDesiredLayout) -> ReplaySSMRealizationResult:
         if layout.block != self.block:
             raise ValueError("desired layout uses a different prefix block size")
-        return self._realization.reconcile(layout)
+        result = self._realization.reconcile(layout)
+        if result.complete:
+            self._realization.adapter.discard_offers()
+        return result
 
     def snapshot(self) -> ReplaySSMReplicaSnapshot:
         return self._catalog.snapshot()
@@ -527,7 +609,7 @@ class ReplaySSMPrefixRuntime:
         return ReplaySSMPrefixRestoreExecution(program=program, lease=lease)
 
     def discard_unrealized_offers(self) -> None:
-        self._hbm_adapter.discard_offers()
+        self._realization.adapter.discard_offers()
 
     def execute_restore(
         self, execution, *, active_slot: int, recompute, dot_dtype=None

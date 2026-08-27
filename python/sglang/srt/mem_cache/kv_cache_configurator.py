@@ -826,6 +826,15 @@ class KVCacheConfigurator:
                 get_exec().mamba.linear_replayssm_prefix_block_size
                 or self.server_args.mamba_cache_chunk_size
             ),
+            enable_linear_replayssm_prefix_dram=(
+                get_exec().mamba.enable_linear_replayssm_prefix_dram
+            ),
+            linear_replayssm_prefix_dram_state_pool_size=(
+                get_exec().mamba.linear_replayssm_prefix_dram_state_pool_size
+            ),
+            linear_replayssm_prefix_dram_factor_pool_size=(
+                get_exec().mamba.linear_replayssm_prefix_dram_factor_pool_size
+            ),
             mamba_envelope_layout=get_memory().enable_page_major_kv_layout,
             # ReplaySSM spec-verify is for linear-attn models (GDN fold or KDA
             # fold); activate the pool machinery only for those, so any other

@@ -2637,6 +2637,21 @@ class ServerArgs:
         "kernel checkpoint granularity and --linear-replayssm-cache-len.",
         NS("exec.mamba"),
     ] = None
+    enable_linear_replayssm_prefix_dram: A[
+        bool,
+        "Enable pinned-DRAM State and FactorBlock replicas for the ReplaySSM prefix runtime.",
+        NS("exec.mamba"),
+    ] = False
+    linear_replayssm_prefix_dram_state_pool_size: A[
+        int,
+        "Number of complete ReplaySSM prefix State replicas in pinned DRAM.",
+        NS("exec.mamba"),
+    ] = 2
+    linear_replayssm_prefix_dram_factor_pool_size: A[
+        int,
+        "Number of contiguous ReplaySSM FactorBlocks in pinned DRAM.",
+        NS("exec.mamba"),
+    ] = 64
     linear_replayssm_factor_prefix_hit_mode: A[
         str,
         Arg(
@@ -6341,6 +6356,17 @@ class ServerArgs:
                 "--linear-replayssm-prefix-block-size requires "
                 "--enable-linear-replayssm-prefix-runtime."
             )
+        if self.enable_linear_replayssm_prefix_dram:
+            if not self.enable_linear_replayssm_prefix_runtime:
+                raise ValueError(
+                    "--enable-linear-replayssm-prefix-dram requires "
+                    "--enable-linear-replayssm-prefix-runtime."
+                )
+            if (
+                self.linear_replayssm_prefix_dram_state_pool_size < 1
+                or self.linear_replayssm_prefix_dram_factor_pool_size < 1
+            ):
+                raise ValueError("ReplaySSM prefix DRAM pool sizes must be positive")
 
         if self.linear_replayssm_metadata_mode in (
             "fused",

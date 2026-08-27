@@ -949,6 +949,9 @@ class UnifiedHybridReqToTokenPool(HybridReqToTokenPool):
         linear_replayssm_recovery_endpoint_pool_size: int = 64,
         enable_linear_replayssm_prefix_runtime: bool = False,
         linear_replayssm_prefix_block_size: Optional[int] = None,
+        enable_linear_replayssm_prefix_dram: bool = False,
+        linear_replayssm_prefix_dram_state_pool_size: int = 2,
+        linear_replayssm_prefix_dram_factor_pool_size: int = 64,
         enable_linear_replayssm_spec: bool = False,
     ):
         # mamba_envelope_layout / speculative_eagle_topk / enable_linear_replayssm /
@@ -963,6 +966,7 @@ class UnifiedHybridReqToTokenPool(HybridReqToTokenPool):
         assert not enable_linear_replayssm_prefix_runtime, (
             "ReplaySSM prefix runtime is not supported by the unified memory pool"
         )
+        assert not enable_linear_replayssm_prefix_dram
         assert mamba_size == self._shared_mamba_size, (
             f"UnifiedHybridReqToTokenPool._init_mamba_pool: mamba_size={mamba_size} "
             f"!= unified_buffer.max_slots({self._mamba_sub_pool_name!r}) - 1 "

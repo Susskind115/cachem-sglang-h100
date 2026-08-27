@@ -1,0 +1,297 @@
+import torch
+from sglang.srt.mem_cache.allocator.mamba import ReplaySSMFactorPageAllocator
+from sglang.srt.mem_cache.replayssm_prefix_dram import (
+    ReplaySSMDRAMFactorPool,
+    ReplaySSMDRAMStatePool,
+)
+from sglang.srt.mem_cache.replayssm_prefix_replica import (
+    ReplaySSMFactorBlockStore,
+    ReplaySSMPrefixRuntime,
+    ReplaySSMStateReplicaPool,
+)
+from sglang.srt.mem_cache.replayssm_prefix_runtime import (
+    ReplaySSMCompatibilityKey,
+    ReplaySSMDesiredLayout,
+    ReplaySSMLogicalEdgeId,
+    ReplaySSMLogicalNodeId,
+    ReplaySSMPrefixBlockConfig,
+    ReplaySSMReplicaTier,
+    ReplaySSMRestoreCosts,
+)
+
+
+def _state_pools():
+    temporal = torch.randn(2, 3, 2, 4, 4)
+    conv = [torch.randn(2, 3, 6, 3)]
+    hbm = ReplaySSMStateReplicaPool(
+        capacity=2, active_temporal=temporal, active_conv=conv
+    )
+    dram = ReplaySSMDRAMStatePool(capacity=2, hbm_pool=hbm)
+    return temporal, conv, hbm, dram
+
+
+def _factor_pools(*, page_size=4, pages=4, block_size=8):
+    allocator = ReplaySSMFactorPageAllocator(size=pages)
+    factor_d = torch.randn(1, pages + 1, 2, page_size, 3)
+    factor_k = torch.randn(1, pages + 1, 1, page_size, 4)
+    factor_g = torch.randn(1, pages + 1, 2, page_size)
+    conv_inputs = torch.randn(1, pages + 1, 5, page_size)
+    store = ReplaySSMFactorBlockStore(allocator)
+    dram = ReplaySSMDRAMFactorPool(
+        capacity=2,
+        block_size=block_size,
+        factor_store=store,
+        factor_d=factor_d,
+        factor_k=factor_k,
+        factor_g=factor_g,
+        conv_inputs=conv_inputs,
+    )
+    return allocator, store, dram, factor_d, factor_k, factor_g, conv_inputs
+
+
+def _freeze(allocator, owner, length):
+    allocation = allocator.alloc(1, owner=owner)
+    assert allocation is not None
+    return allocator.freeze(allocation[0], owner=owner, length=length)
+
+
+def test_complete_state_roundtrips_through_dram_and_restores_active_slot():
+    temporal, conv, hbm, dram = _state_pools()
+    expected_temporal = temporal[:, 1].clone()
+    expected_conv = conv[0][:, 1].clone()
+    hbm_ref = hbm.capture(1)
+    assert hbm_ref is not None
+    dram_ref = dram.copy_from_hbm(hbm_ref)
+    assert dram_ref is not None
+    hbm.release_cache(hbm_ref)
+    assert hbm.available_size() == 2
+
+    temporal[:, 2].zero_()
+    conv[0][:, 2].zero_()
+    dram.restore_to_active(dram_ref, active_slot=2)
+    torch.testing.assert_close(temporal[:, 2], expected_temporal)
+    torch.testing.assert_close(conv[0][:, 2], expected_conv)
+
+    promoted = dram.copy_to_hbm(dram_ref)
+    assert promoted is not None
+    torch.testing.assert_close(hbm.temporal[:, promoted.slot_id], expected_temporal)
+    torch.testing.assert_close(hbm.conv[0][:, promoted.slot_id], expected_conv)
+    hbm.release_cache(promoted)
+    dram.release_cache(dram_ref)
+    assert dram.available_size() == 2
+
+
+def test_factor_block_roundtrips_through_dram_and_staging_pages():
+    allocator, store, dram, factor_d, factor_k, factor_g, conv_inputs = _factor_pools()
+    first = _freeze(allocator, "first", 4)
+    second = _freeze(allocator, "second", 4)
+    source = store.publish((first, second), adopt_cache_refs=True)
+    expected_d = torch.cat(
+        (factor_d[:, first.page_id], factor_d[:, second.page_id]), dim=2
+    )
+    expected_k = torch.cat(
+        (factor_k[:, first.page_id], factor_k[:, second.page_id]), dim=2
+    )
+    expected_g = torch.cat(
+        (factor_g[:, first.page_id], factor_g[:, second.page_id]), dim=2
+    )
+    expected_conv = torch.cat(
+        (conv_inputs[:, first.page_id], conv_inputs[:, second.page_id]), dim=2
+    )
+
+    host = dram.copy_from_hbm(source)
+    assert host is not None
+    store.release_cache(source)
+    assert allocator.available_size() == 4
+    staged = dram.stage_to_hbm(host)
+    assert staged is not None
+    assert len(staged.spans) == 2
+    actual_d = torch.cat(
+        tuple(factor_d[:, span.page_id, :, : span.length] for span in staged.spans),
+        dim=2,
+    )
+    actual_k = torch.cat(
+        tuple(factor_k[:, span.page_id, :, : span.length] for span in staged.spans),
+        dim=2,
+    )
+    actual_g = torch.cat(
+        tuple(factor_g[:, span.page_id, :, : span.length] for span in staged.spans),
+        dim=2,
+    )
+    actual_conv = torch.cat(
+        tuple(conv_inputs[:, span.page_id, :, : span.length] for span in staged.spans),
+        dim=2,
+    )
+    torch.testing.assert_close(actual_d, expected_d)
+    torch.testing.assert_close(actual_k, expected_k)
+    torch.testing.assert_close(actual_g, expected_g)
+    torch.testing.assert_close(actual_conv, expected_conv)
+
+    store.release_cache(staged)
+    dram.release_cache(host)
+    assert allocator.available_size() == 4
+    assert dram.available_size() == 2
+
+
+def test_runtime_atomically_realizes_and_migrates_dual_tier_replicas():
+    temporal = torch.randn(1, 3, 2, 3, 4)
+    conv = [torch.randn(1, 3, 5, 3)]
+    allocator, _, _, factor_d, factor_k, factor_g, conv_inputs = _factor_pools()
+    runtime = ReplaySSMPrefixRuntime(
+        prefix_block_size=8,
+        state_capacity=1,
+        factor_allocator=allocator,
+        active_temporal=temporal,
+        active_conv=conv,
+        factor_d=factor_d,
+        factor_k=factor_k,
+        factor_g=factor_g,
+        conv_inputs=conv_inputs,
+        dram_state_capacity=1,
+        dram_factor_capacity=1,
+    )
+    compatibility = ReplaySSMCompatibilityKey(
+        model_id="qwen3.5-9b",
+        model_revision="r1",
+        tp_rank=0,
+        tp_size=1,
+        dtype="fp32",
+        layer_group="all-gdn",
+    )
+    root = ReplaySSMLogicalNodeId("tiered", "root", 0)
+    node = ReplaySSMLogicalNodeId("tiered", "node-8", 8)
+    edge = ReplaySSMLogicalEdgeId(root, node)
+    assert (
+        runtime.capture_state(node=node, compatibility=compatibility, active_slot=1)
+        is not None
+    )
+    spans = (_freeze(allocator, "block-a", 4), _freeze(allocator, "block-b", 4))
+    runtime.offer_factor_block(
+        edge=edge,
+        compatibility=compatibility,
+        spans=spans,
+        adopt_cache_refs=True,
+    )
+
+    def layout(epoch, tiers):
+        return ReplaySSMDesiredLayout(
+            epoch=epoch,
+            namespace="tiered",
+            compatibility=compatibility,
+            block=ReplaySSMPrefixBlockConfig(8),
+            state_replicas={node: frozenset(tiers)},
+            factor_replicas={edge: frozenset(tiers)},
+        )
+
+    assert runtime.reconcile(
+        layout(1, {ReplaySSMReplicaTier.HBM, ReplaySSMReplicaTier.DRAM})
+    ).complete
+    assert {record.handle.tier for record in runtime.snapshot().records} == {
+        ReplaySSMReplicaTier.HBM,
+        ReplaySSMReplicaTier.DRAM,
+    }
+    assert len(runtime.snapshot().records) == 4
+
+    assert runtime.reconcile(layout(2, {ReplaySSMReplicaTier.DRAM})).complete
+    assert {record.handle.tier for record in runtime.snapshot().records} == {
+        ReplaySSMReplicaTier.DRAM
+    }
+    assert allocator.available_size() == 4
+
+    assert runtime.reconcile(layout(3, {ReplaySSMReplicaTier.HBM})).complete
+    assert {record.handle.tier for record in runtime.snapshot().records} == {
+        ReplaySSMReplicaTier.HBM
+    }
+    assert allocator.available_size() == 2
+
+    empty = ReplaySSMDesiredLayout(
+        epoch=4,
+        namespace="tiered",
+        compatibility=compatibility,
+        block=ReplaySSMPrefixBlockConfig(8),
+        state_replicas={},
+        factor_replicas={},
+    )
+    assert runtime.reconcile(empty).complete
+    assert runtime.snapshot().records == ()
+    assert allocator.available_size() == 4
+
+
+def test_dram_factor_restore_uses_temporary_hbm_staging_and_keeps_host_replica():
+    allocator, _, _, factor_d, factor_k, factor_g, conv_inputs = _factor_pools()
+    temporal = torch.zeros(1, 3, 2, 3, 4)
+    conv = [torch.zeros(1, 3, 5, 3)]
+    runtime = ReplaySSMPrefixRuntime(
+        prefix_block_size=8,
+        state_capacity=1,
+        factor_allocator=allocator,
+        active_temporal=temporal,
+        active_conv=conv,
+        factor_d=factor_d,
+        factor_k=factor_k,
+        factor_g=factor_g,
+        conv_inputs=conv_inputs,
+        dram_state_capacity=1,
+        dram_factor_capacity=1,
+    )
+    compatibility = ReplaySSMCompatibilityKey(
+        model_id="qwen3.5-9b",
+        model_revision="r1",
+        tp_rank=0,
+        tp_size=1,
+        dtype="fp32",
+        layer_group="all-gdn",
+    )
+    root = ReplaySSMLogicalNodeId("dram-restore", "root", 0)
+    target = ReplaySSMLogicalNodeId("dram-restore", "target", 8)
+    edge = ReplaySSMLogicalEdgeId(root, target)
+    spans = (_freeze(allocator, "restore-a", 4), _freeze(allocator, "restore-b", 4))
+    expected_conv = torch.cat(
+        tuple(conv_inputs[:, span.page_id] for span in spans), dim=-1
+    )[..., -3:]
+    runtime.offer_factor_block(
+        edge=edge,
+        compatibility=compatibility,
+        spans=spans,
+        adopt_cache_refs=True,
+    )
+    desired = ReplaySSMDesiredLayout(
+        epoch=1,
+        namespace="dram-restore",
+        compatibility=compatibility,
+        block=ReplaySSMPrefixBlockConfig(8),
+        state_replicas={},
+        factor_replicas={edge: frozenset({ReplaySSMReplicaTier.DRAM})},
+    )
+    assert runtime.reconcile(desired).complete
+    assert allocator.available_size() == 4
+
+    def fold(**kwargs):
+        for state_index, page, offset, length in zip(
+            kwargs["state_indices"].tolist(),
+            kwargs["factor_page_indices"].tolist(),
+            kwargs["factor_offsets"].tolist(),
+            kwargs["factor_lengths"].tolist(),
+        ):
+            kwargs["checkpoint_state"][:, state_index].add_(
+                kwargs["d_cache"][:, page, :, offset : offset + length].sum()
+            )
+
+    runtime._executor._factor_fold = fold
+    execution = runtime.compile_restore(
+        root=root,
+        edges=(edge,),
+        compatibility=compatibility,
+        costs=ReplaySSMRestoreCosts(0.1, 0.5, 0.2, 0.4, 2.0),
+    )
+    result = runtime.execute_restore(
+        execution,
+        active_slot=1,
+        recompute=object(),
+    )
+    execution.release()
+    assert result.factor_blocks == 1
+    torch.testing.assert_close(conv[0][:, 1], expected_conv)
+    assert allocator.available_size() == 4
+    assert len(runtime.snapshot().records) == 1
+    assert runtime.snapshot().records[0].handle.tier == ReplaySSMReplicaTier.DRAM

@@ -9,6 +9,7 @@ from typing import Protocol
 import torch
 from sglang.srt.mem_cache.replayssm_prefix_replica import (
     ReplaySSMFactorBlockRef,
+    ReplaySSMFactorBlockStore,
     ReplaySSMPrefixRestoreExecution,
     ReplaySSMStateReplicaPool,
     ReplaySSMStateReplicaRef,
@@ -59,6 +60,9 @@ class ReplaySSMMixedRestoreExecutor:
         factor_k: torch.Tensor,
         factor_g: torch.Tensor,
         conv_inputs: torch.Tensor,
+        factor_store: ReplaySSMFactorBlockStore,
+        dram_state_pool=None,
+        dram_factor_pool=None,
         factor_fold: Callable | None = None,
     ) -> None:
         self.state_pool = state_pool
@@ -67,6 +71,9 @@ class ReplaySSMMixedRestoreExecutor:
         self.factor_k = factor_k
         self.factor_g = factor_g
         self.conv_inputs = conv_inputs
+        self.factor_store = factor_store
+        self.dram_state_pool = dram_state_pool
+        self.dram_factor_pool = dram_factor_pool
         self._factor_fold = factor_fold
 
     def execute(
@@ -130,6 +137,19 @@ class ReplaySSMMixedRestoreExecutor:
             ) from error
 
     def _load_state(self, record: ReplaySSMReplicaRecord, *, active_slot: int) -> None:
+        if record.handle.tier == ReplaySSMReplicaTier.DRAM:
+            from sglang.srt.mem_cache.replayssm_prefix_dram import (
+                ReplaySSMDRAMStateRef,
+            )
+
+            if self.dram_state_pool is None or not isinstance(
+                record.payload, ReplaySSMDRAMStateRef
+            ):
+                raise ValueError("DRAM State load has no valid host payload")
+            self.dram_state_pool.restore_to_active(
+                record.payload, active_slot=active_slot
+            )
+            return
         if (
             record.handle.kind != ReplaySSMReplicaKind.STATE
             or record.handle.tier != ReplaySSMReplicaTier.HBM
@@ -145,12 +165,41 @@ class ReplaySSMMixedRestoreExecutor:
         active_slot: int,
         dot_dtype: torch.dtype | None,
     ) -> int:
+        if record.handle.tier == ReplaySSMReplicaTier.DRAM:
+            from sglang.srt.mem_cache.replayssm_prefix_dram import (
+                ReplaySSMDRAMFactorBlockRef,
+            )
+
+            if self.dram_factor_pool is None or not isinstance(
+                record.payload, ReplaySSMDRAMFactorBlockRef
+            ):
+                raise ValueError("DRAM Factor fold has no valid host payload")
+            staged = self.dram_factor_pool.stage_to_hbm(record.payload)
+            if staged is None:
+                raise RuntimeError("HBM Factor staging pool is exhausted")
+            try:
+                return self._fold_factor_payload(
+                    staged, active_slot=active_slot, dot_dtype=dot_dtype
+                )
+            finally:
+                self.factor_store.release_cache(staged)
         if (
             record.handle.kind != ReplaySSMReplicaKind.FACTOR
             or record.handle.tier != ReplaySSMReplicaTier.HBM
             or not isinstance(record.payload, ReplaySSMFactorBlockRef)
         ):
             raise ValueError("Factor fold requires an HBM FactorBlock replica")
+        return self._fold_factor_payload(
+            record.payload, active_slot=active_slot, dot_dtype=dot_dtype
+        )
+
+    def _fold_factor_payload(
+        self,
+        payload: ReplaySSMFactorBlockRef,
+        *,
+        active_slot: int,
+        dot_dtype: torch.dtype | None,
+    ) -> int:
         fold = self._factor_fold
         if fold is None:
             from sglang.kernels.ops.attention.fla.replayssm_factor_recovery import (
@@ -159,7 +208,7 @@ class ReplaySSMMixedRestoreExecutor:
 
             fold = recover_replayssm_factor_suffix_all_layers
         device = self.factor_d.device
-        for span in record.payload.spans:
+        for span in payload.spans:
             state_indices = torch.tensor([active_slot], dtype=torch.long, device=device)
             pages = torch.tensor([span.page_id], dtype=torch.int32, device=device)
             offsets = torch.tensor([span.offset], dtype=torch.int32, device=device)
@@ -177,7 +226,7 @@ class ReplaySSMMixedRestoreExecutor:
                 dot_dtype=dot_dtype,
             )
             self._advance_conv(span, active_slot=active_slot)
-        return record.payload.token_length
+        return payload.token_length
 
     def _advance_conv(self, span, *, active_slot: int) -> None:
         if len(self.active_conv) != 1:
