@@ -1,0 +1,114 @@
+"""Static all-factor bootstrap for the scheduler-independent prefix runtime."""
+
+from __future__ import annotations
+
+import hashlib
+from array import array
+from itertools import pairwise
+
+import torch
+from sglang.srt.mem_cache.replayssm_prefix_model_adapter import (
+    ReplaySSMModelRestoreRequest,
+)
+from sglang.srt.mem_cache.replayssm_prefix_runtime import (
+    ReplaySSMCompatibilityKey,
+    ReplaySSMLogicalEdgeId,
+    ReplaySSMLogicalNodeId,
+    ReplaySSMReplicaTier,
+    ReplaySSMRestoreCosts,
+    ReplaySSMStaticLayoutAdapter,
+    ReplaySSMStaticPolicy,
+)
+
+
+def _prefix_hash(token_ids: list[int], length: int) -> str:
+    if length == 0:
+        return "root"
+    payload = array("q", token_ids[:length]).tobytes()
+    return hashlib.sha256(payload).hexdigest()
+
+
+def _compatibility(model_runner) -> ReplaySSMCompatibilityKey:
+    hf_config = model_runner.model_config.hf_config
+    return ReplaySSMCompatibilityKey(
+        model_id=str(model_runner.server_args.model_path),
+        model_revision=str(getattr(hf_config, "_commit_hash", None) or "runtime"),
+        tp_rank=int(model_runner.ps.tp_rank),
+        tp_size=int(model_runner.server_args.tp_size),
+        dtype=str(model_runner.server_args.mamba_ssm_dtype or "model-default"),
+        layer_group="all-gdn",
+    )
+
+
+def build_replayssm_prefix_restore_requests(batch, model_runner):
+    if not model_runner.server_args.enable_linear_replayssm_prefix_runtime:
+        return None
+    if not batch.forward_mode.is_extend() or not batch.reqs:
+        return None
+    runtime = getattr(model_runner.req_to_token_pool, "replayssm_prefix_runtime", None)
+    if runtime is None:
+        raise RuntimeError("ReplaySSM prefix runtime flag has no initialized runtime")
+    compatibility = _compatibility(model_runner)
+    requests = []
+    for req in batch.reqs:
+        target_length = len(req.prefix_indices)
+        if target_length == 0:
+            continue
+        token_ids = list(req.get_fill_ids()[:target_length])
+        namespace_seed = f"{compatibility.model_id}:{req.extra_key!r}"
+        namespace = hashlib.sha256(namespace_seed.encode("utf-8")).hexdigest()
+        boundaries = list(range(0, target_length, runtime.block.block_size))
+        if not boundaries or boundaries[-1] != target_length:
+            boundaries.append(target_length)
+        nodes = tuple(
+            ReplaySSMLogicalNodeId(
+                namespace=namespace,
+                prefix_hash=_prefix_hash(token_ids, length),
+                token_length=length,
+            )
+            for length in boundaries
+        )
+        edges = tuple(
+            ReplaySSMLogicalEdgeId(parent, child) for parent, child in pairwise(nodes)
+        )
+        layout = ReplaySSMStaticLayoutAdapter.build(
+            policy=ReplaySSMStaticPolicy.ALL_FACTOR,
+            epoch=runtime.allocate_plan_epoch(),
+            block=runtime.block,
+            edges=edges,
+            compatibility=compatibility,
+            tier=(
+                ReplaySSMReplicaTier.DRAM
+                if runtime.dram_factor_capacity > 0
+                else ReplaySSMReplicaTier.HBM
+            ),
+        )
+        runtime.reconcile(layout)
+        execution = runtime.compile_restore(
+            root=nodes[0],
+            edges=edges,
+            compatibility=compatibility,
+            costs=ReplaySSMRestoreCosts(
+                state_hbm=0.1,
+                state_dram=1.0,
+                factor_hbm=0.2,
+                factor_dram=0.8,
+                recompute=2.0,
+            ),
+        )
+        active_slot = int(
+            model_runner.req_to_token_pool.translate_mamba_indices(
+                req.mamba_pool_idx.view(1)
+            )[0].item()
+        )
+        requests.append(
+            ReplaySSMModelRestoreRequest(
+                execution=execution,
+                active_slot=active_slot,
+                req_pool_index=int(req.req_pool_idx),
+                token_ids=torch.tensor(token_ids, dtype=torch.int64),
+                kv_indices=req.prefix_indices[:target_length].detach().clone(),
+                desired_layout=layout,
+            )
+        )
+    return requests or None

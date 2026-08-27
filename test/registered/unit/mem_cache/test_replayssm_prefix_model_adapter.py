@@ -168,6 +168,7 @@ def test_model_runner_consumes_restore_request_before_main_extend():
     batch = SimpleNamespace(
         replayssm_prefix_restore_requests=[request],
         forward_mode=ForwardMode.EXTEND,
+        forward_metadata_ready=True,
     )
     Runner()._maybe_execute_replayssm_prefix_restore(batch)
     assert events == [
@@ -177,6 +178,7 @@ def test_model_runner_consumes_restore_request_before_main_extend():
         "release",
     ]
     assert batch.replayssm_prefix_restore_requests is None
+    assert not batch.forward_metadata_ready
 
 
 def test_model_recompute_lazily_captures_factor_pages_and_restores_mapping(

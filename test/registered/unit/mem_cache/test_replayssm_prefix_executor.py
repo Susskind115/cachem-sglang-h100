@@ -229,6 +229,8 @@ def test_real_gdn_kernel_mixed_factor_recompute_factor_matches_reference():
     ]
     expected_temporal = active_temporal.clone()
     expected_conv = active_conv[0].clone()
+    expected_temporal[:, 1].zero_()
+    expected_conv[:, 1].zero_()
     allocator = ReplaySSMFactorPageAllocator(size=2)
     factor_d = torch.zeros(
         layers,

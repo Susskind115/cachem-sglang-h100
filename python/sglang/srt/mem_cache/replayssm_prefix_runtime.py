@@ -729,6 +729,7 @@ class ReplaySSMRestoreStep:
     end: ReplaySSMLogicalNodeId
     tier: ReplaySSMReplicaTier | None = None
     replicas: tuple[ReplaySSMReplicaHandle, ...] = ()
+    edges: tuple[ReplaySSMLogicalEdgeId, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -896,6 +897,7 @@ class ReplaySSMRestoreProgramCompiler:
                     end=edges[index - 1].child,
                     tier=tier,
                     replicas=handles,
+                    edges=tuple(edges[run_start:index]),
                 )
             )
             run_start = index

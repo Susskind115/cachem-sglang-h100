@@ -298,6 +298,20 @@ def test_restore_compiler_rejects_noncanonical_edge_sequence():
         )
 
 
+def test_restore_program_keeps_block_edges_inside_coalesced_recompute_run():
+    edges = (_edge(0, 64), _edge(64, 128), _edge(128, 192))
+    program = ReplaySSMRestoreProgramCompiler(
+        ReplaySSMRestoreCosts(0.1, 1.0, 0.2, 0.5, 2.0)
+    ).compile(
+        snapshot=ReplaySSMReplicaCatalog(capacity=1).snapshot(),
+        root=_node(0),
+        edges=edges,
+        compatibility=_compat(),
+    )
+    assert program.steps[1].mode == ReplaySSMRestoreMode.RECOMPUTE
+    assert program.steps[1].edges == edges
+
+
 def test_static_policies_keep_regular_blocks_and_partial_endpoint_distinct():
     edges = (
         _edge(0, 64),

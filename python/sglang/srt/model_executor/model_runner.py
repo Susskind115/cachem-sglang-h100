@@ -1938,32 +1938,35 @@ class ModelRunner:
             ReplaySSMModelRecomputeAdapter,
         )
 
-        for request in requests:
-            adapter = ReplaySSMModelRecomputeAdapter(
-                request=request,
-                device=self.device,
-                init_forward_metadata=self.attn_backend.init_forward_metadata,
-                run_model=lambda replay_batch: self.model.forward(
-                    replay_batch.input_ids,
-                    replay_batch.positions,
-                    replay_batch,
-                ),
-                model_is_mrope=self.model_config.model_is_mrope,
-                req_to_token_pool=self.req_to_token_pool,
-                prefix_runtime=runtime,
-            )
-            try:
-                runtime.execute_restore(
-                    request.execution,
-                    active_slot=request.active_slot,
-                    recompute=adapter,
-                    dot_dtype=torch.float32,
+        try:
+            for request in requests:
+                adapter = ReplaySSMModelRecomputeAdapter(
+                    request=request,
+                    device=self.device,
+                    init_forward_metadata=self.attn_backend.init_forward_metadata,
+                    run_model=lambda replay_batch: self.model.forward(
+                        replay_batch.input_ids,
+                        replay_batch.positions,
+                        replay_batch,
+                    ),
+                    model_is_mrope=self.model_config.model_is_mrope,
+                    req_to_token_pool=self.req_to_token_pool,
+                    prefix_runtime=runtime,
                 )
-                if request.desired_layout is not None:
-                    runtime.reconcile(request.desired_layout)
-            finally:
-                request.execution.release()
-        forward_batch.replayssm_prefix_restore_requests = None
+                try:
+                    runtime.execute_restore(
+                        request.execution,
+                        active_slot=request.active_slot,
+                        recompute=adapter,
+                        dot_dtype=torch.float32,
+                    )
+                    if request.desired_layout is not None:
+                        runtime.reconcile(request.desired_layout)
+                finally:
+                    request.execution.release()
+        finally:
+            forward_batch.replayssm_prefix_restore_requests = None
+            forward_batch.forward_metadata_ready = False
 
     def _preprocess_logits(
         self, logits_output: LogitsProcessorOutput, sampling_info: SamplingBatchInfo

@@ -816,6 +816,15 @@ class ForwardBatch(ForwardBatchDeepSeekMHAMixin):
 
         mamba_factor_capture_tokens = None
         server_args = model_runner.server_args
+        replayssm_prefix_restore_requests = None
+        if server_args.enable_linear_replayssm_prefix_runtime:
+            from sglang.srt.mem_cache.replayssm_prefix_bootstrap import (
+                build_replayssm_prefix_restore_requests,
+            )
+
+            replayssm_prefix_restore_requests = (
+                build_replayssm_prefix_restore_requests(batch, model_runner)
+            )
         if (
             server_args.enable_linear_replayssm_shared_checkpoint_prefix_cache
             and server_args.linear_replayssm_factor_pool_mode == "dynamic"
@@ -881,8 +890,11 @@ class ForwardBatch(ForwardBatchDeepSeekMHAMixin):
             ),
             mamba_factor_capture_tokens=mamba_factor_capture_tokens,
             replayssm_prefix_restore_requests=getattr(
-                batch, "replayssm_prefix_restore_requests", None
-            ),
+                batch,
+                "replayssm_prefix_restore_requests",
+                None,
+            )
+            or replayssm_prefix_restore_requests,
             encoder_lens=batch.encoder_lens,
             encoder_out_cache_loc=batch.encoder_out_cache_loc,
             input_embeds=batch.input_embeds,

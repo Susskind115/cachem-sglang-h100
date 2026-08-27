@@ -100,7 +100,10 @@ class ReplaySSMModelRecomputeAdapter(ReplaySSMRecomputeAdapter):
         return (
             edge in layout.factor_replicas
             and bool(layout.factor_replicas[edge])
-            and edge.token_length == layout.block.block_size
+            and (
+                edge.token_length == layout.block.block_size
+                or edge in layout.endpoint_factors
+            )
         )
 
     def _recompute_with_capture(self, start, end) -> None:
@@ -183,6 +186,10 @@ class ReplaySSMModelRecomputeAdapter(ReplaySSMRecomputeAdapter):
                 compatibility=self.request.desired_layout.compatibility,
                 spans=tuple(spans),
                 adopt_cache_refs=True,
+                endpoint=(
+                    ReplaySSMLogicalEdgeId(start, end)
+                    in self.request.desired_layout.endpoint_factors
+                ),
             )
             spans = []
         except Exception:

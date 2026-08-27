@@ -93,6 +93,9 @@ class ReplaySSMMixedRestoreExecutor:
 
         for step in execution.program.steps:
             if step.mode == ReplaySSMRestoreMode.ROOT_STATE:
+                self.state_pool.active_temporal[:, active_slot].zero_()
+                for conv in self.active_conv:
+                    conv[:, active_slot].zero_()
                 continue
             if step.mode == ReplaySSMRestoreMode.LOAD_STATE:
                 if len(step.replicas) != 1:
@@ -110,11 +113,21 @@ class ReplaySSMMixedRestoreExecutor:
                     factor_blocks += 1
                 continue
             if step.mode == ReplaySSMRestoreMode.RECOMPUTE:
-                recompute.recompute(
-                    start=step.start, end=step.end, active_slot=active_slot
-                )
-                recompute_blocks += 1
-                recompute_tokens += step.end.token_length - step.start.token_length
+                if step.edges:
+                    for edge in step.edges:
+                        recompute.recompute(
+                            start=edge.parent,
+                            end=edge.child,
+                            active_slot=active_slot,
+                        )
+                        recompute_blocks += 1
+                        recompute_tokens += edge.token_length
+                else:
+                    recompute.recompute(
+                        start=step.start, end=step.end, active_slot=active_slot
+                    )
+                    recompute_blocks += 1
+                    recompute_tokens += step.end.token_length - step.start.token_length
                 continue
             raise ValueError(f"unsupported restore mode: {step.mode}")
 

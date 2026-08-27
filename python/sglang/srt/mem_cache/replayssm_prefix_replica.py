@@ -488,6 +488,7 @@ class ReplaySSMPrefixRuntime:
             adapter=realization_adapter,
         )
         self._executor = None
+        self._next_plan_epoch = 1
         if all(
             tensor is not None for tensor in (factor_d, factor_k, factor_g, conv_inputs)
         ):
@@ -514,6 +515,11 @@ class ReplaySSMPrefixRuntime:
     @property
     def catalog_capacity(self) -> int:
         return self._catalog.capacity
+
+    def allocate_plan_epoch(self) -> int:
+        epoch = self._next_plan_epoch
+        self._next_plan_epoch += 1
+        return epoch
 
     @property
     def dram_state_capacity(self) -> int:
