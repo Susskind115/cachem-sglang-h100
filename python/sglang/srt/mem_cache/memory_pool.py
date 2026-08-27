@@ -1260,6 +1260,7 @@ class HybridReqToTokenPool(ReqToTokenPool):
         linear_replayssm_recovery_endpoint_pool_size: int = 64,
         enable_linear_replayssm_prefix_runtime: bool = False,
         linear_replayssm_prefix_block_size: Optional[int] = None,
+        linear_replayssm_prefix_state_stride: Optional[int] = None,
         enable_linear_replayssm_prefix_dram: bool = False,
         linear_replayssm_prefix_dram_state_pool_size: int = 2,
         linear_replayssm_prefix_dram_factor_pool_size: int = 64,
@@ -1305,6 +1306,7 @@ class HybridReqToTokenPool(ReqToTokenPool):
                 enable_linear_replayssm_prefix_runtime
             ),
             linear_replayssm_prefix_block_size=linear_replayssm_prefix_block_size,
+            linear_replayssm_prefix_state_stride=linear_replayssm_prefix_state_stride,
             enable_linear_replayssm_prefix_dram=enable_linear_replayssm_prefix_dram,
             linear_replayssm_prefix_dram_state_pool_size=(
                 linear_replayssm_prefix_dram_state_pool_size
@@ -1338,6 +1340,7 @@ class HybridReqToTokenPool(ReqToTokenPool):
         linear_replayssm_recovery_endpoint_pool_size: int = 64,
         enable_linear_replayssm_prefix_runtime: bool = False,
         linear_replayssm_prefix_block_size: Optional[int] = None,
+        linear_replayssm_prefix_state_stride: Optional[int] = None,
         enable_linear_replayssm_prefix_dram: bool = False,
         linear_replayssm_prefix_dram_state_pool_size: int = 2,
         linear_replayssm_prefix_dram_factor_pool_size: int = 64,
@@ -1465,12 +1468,22 @@ class HybridReqToTokenPool(ReqToTokenPool):
                 raise ValueError(
                     "ReplaySSM prefix block size must align with factor pages"
                 )
+            state_stride = (
+                linear_replayssm_prefix_block_size
+                if linear_replayssm_prefix_state_stride is None
+                else linear_replayssm_prefix_state_stride
+            )
+            if state_stride % linear_replayssm_prefix_block_size:
+                raise ValueError(
+                    "ReplaySSM State stride must align with Factor blocks"
+                )
             from sglang.srt.mem_cache.replayssm_prefix_replica import (
                 ReplaySSMPrefixRuntime,
             )
 
             self.replayssm_prefix_runtime = ReplaySSMPrefixRuntime(
                 prefix_block_size=linear_replayssm_prefix_block_size,
+                state_stride=state_stride,
                 state_capacity=linear_replayssm_shared_checkpoint_pool_size,
                 factor_allocator=self.replayssm_factor_page_allocator,
                 active_temporal=self.mamba_pool.mamba_cache.temporal,

@@ -2632,9 +2632,15 @@ class ServerArgs:
     ] = False
     linear_replayssm_prefix_block_size: A[
         Optional[int],
-        "Token granularity for persistent ReplaySSM prefix State/Factor decisions. "
+        "Token span of one persistent ReplaySSM FactorBlock edge. Defaults to "
+        "--linear-replayssm-cache-len and must be divisible by it.",
+        NS("exec.mamba"),
+    ] = None
+    linear_replayssm_prefix_state_stride: A[
+        Optional[int],
+        "Token stride between regular persistent ReplaySSM State candidates. "
         "Defaults to mamba_cache_chunk_size and must be divisible by both the "
-        "kernel checkpoint granularity and --linear-replayssm-cache-len.",
+        "FactorBlock size and the kernel checkpoint granularity.",
         NS("exec.mamba"),
     ] = None
     enable_linear_replayssm_prefix_dram: A[
@@ -6341,6 +6347,11 @@ class ServerArgs:
             prefix_block_size = (
                 self.linear_replayssm_prefix_block_size
                 if self.linear_replayssm_prefix_block_size is not None
+                else self.linear_replayssm_cache_len
+            )
+            state_stride = (
+                self.linear_replayssm_prefix_state_stride
+                if self.linear_replayssm_prefix_state_stride is not None
                 else self.mamba_cache_chunk_size
             )
             if prefix_block_size < 1:
@@ -6352,14 +6363,26 @@ class ServerArgs:
                     "--linear-replayssm-prefix-block-size must be divisible by "
                     "--linear-replayssm-cache-len."
                 )
-            if prefix_block_size % self.mamba_cache_chunk_size != 0:
+            if state_stride < 1:
                 raise ValueError(
-                    "--linear-replayssm-prefix-block-size must be divisible by "
+                    "--linear-replayssm-prefix-state-stride must be positive."
+                )
+            if state_stride % self.mamba_cache_chunk_size != 0:
+                raise ValueError(
+                    "--linear-replayssm-prefix-state-stride must be divisible by "
                     "mamba_cache_chunk_size."
                 )
-        elif self.linear_replayssm_prefix_block_size is not None:
+            if state_stride % prefix_block_size != 0:
+                raise ValueError(
+                    "--linear-replayssm-prefix-state-stride must be divisible by "
+                    "the Factor block size."
+                )
+        elif (
+            self.linear_replayssm_prefix_block_size is not None
+            or self.linear_replayssm_prefix_state_stride is not None
+        ):
             raise ValueError(
-                "--linear-replayssm-prefix-block-size requires "
+                "A ReplaySSM prefix granularity option requires "
                 "--enable-linear-replayssm-prefix-runtime."
             )
         if self.enable_linear_replayssm_prefix_dram:

@@ -86,6 +86,33 @@ def test_desired_layout_enforces_block_states_and_allows_endpoint_exception():
         )
 
 
+def test_desired_layout_separates_factor_edges_from_state_candidates():
+    block = ReplaySSMPrefixBlockConfig(16, state_stride=64)
+    factor_edges = tuple(_edge(start, start + 16) for start in range(0, 64, 16))
+    layout = ReplaySSMDesiredLayout(
+        epoch=1,
+        namespace="model-epoch-1",
+        compatibility=_compat(),
+        block=block,
+        state_replicas={_node(64): frozenset({ReplaySSMReplicaTier.HBM})},
+        factor_replicas={
+            edge: frozenset({ReplaySSMReplicaTier.HBM}) for edge in factor_edges
+        },
+    )
+    assert layout.block.factor_block_size == 16
+    assert layout.block.state_stride == 64
+
+    with pytest.raises(ValueError, match="State candidate"):
+        ReplaySSMDesiredLayout(
+            epoch=2,
+            namespace="model-epoch-1",
+            compatibility=_compat(),
+            block=block,
+            state_replicas={_node(16): frozenset({ReplaySSMReplicaTier.HBM})},
+            factor_replicas={},
+        )
+
+
 def test_catalog_keeps_hbm_and_dram_replicas_for_one_logical_object():
     catalog = ReplaySSMReplicaCatalog(capacity=4)
     node = _node(64)
@@ -341,6 +368,21 @@ def test_static_policies_keep_regular_blocks_and_partial_endpoint_distinct():
     )
     assert set(all_state.state_replicas) == {_node(64), _node(128), _node(150)}
     assert all_state.endpoint_states == frozenset({_node(150)})
+
+
+def test_static_all_state_uses_state_stride_on_finer_factor_edges():
+    edges = tuple(_edge(start, start + 16) for start in range(0, 128, 16))
+    layout = ReplaySSMStaticLayoutAdapter.build(
+        policy=ReplaySSMStaticPolicy.ALL_STATE,
+        epoch=5,
+        block=ReplaySSMPrefixBlockConfig(16, state_stride=64),
+        edges=edges,
+        compatibility=_compat(),
+    )
+    assert set(layout.state_replicas) == {_node(64), _node(128)}
+    assert set(layout.factor_replicas) == {
+        edge for edge in edges if edge.child.token_length not in (64, 128)
+    }
 
 
 class _RealizationAdapter:

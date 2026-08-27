@@ -824,6 +824,10 @@ class KVCacheConfigurator:
             ),
             linear_replayssm_prefix_block_size=(
                 get_exec().mamba.linear_replayssm_prefix_block_size
+                or get_exec().mamba.linear_replayssm_cache_len
+            ),
+            linear_replayssm_prefix_state_stride=(
+                get_exec().mamba.linear_replayssm_prefix_state_stride
                 or self.server_args.mamba_cache_chunk_size
             ),
             enable_linear_replayssm_prefix_dram=(

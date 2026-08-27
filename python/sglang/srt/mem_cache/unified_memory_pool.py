@@ -949,6 +949,7 @@ class UnifiedHybridReqToTokenPool(HybridReqToTokenPool):
         linear_replayssm_recovery_endpoint_pool_size: int = 64,
         enable_linear_replayssm_prefix_runtime: bool = False,
         linear_replayssm_prefix_block_size: Optional[int] = None,
+        linear_replayssm_prefix_state_stride: Optional[int] = None,
         enable_linear_replayssm_prefix_dram: bool = False,
         linear_replayssm_prefix_dram_state_pool_size: int = 2,
         linear_replayssm_prefix_dram_factor_pool_size: int = 64,

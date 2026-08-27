@@ -81,13 +81,33 @@ ReplaySSMLogicalObjectId: TypeAlias = ReplaySSMLogicalNodeId | ReplaySSMLogicalE
 @dataclass(frozen=True)
 class ReplaySSMPrefixBlockConfig:
     block_size: int
+    state_stride: int | None = None
 
     def __post_init__(self) -> None:
         if self.block_size < 1:
-            raise ValueError("prefix block size must be positive")
+            raise ValueError("Factor block size must be positive")
+        state_stride = (
+            self.block_size if self.state_stride is None else self.state_stride
+        )
+        if state_stride < 1:
+            raise ValueError("State candidate stride must be positive")
+        if state_stride % self.block_size != 0:
+            raise ValueError(
+                "State candidate stride must be divisible by Factor block size"
+            )
+        object.__setattr__(self, "state_stride", state_stride)
+
+    @property
+    def factor_block_size(self) -> int:
+        return self.block_size
 
     def is_boundary(self, node: ReplaySSMLogicalNodeId) -> bool:
+        """Return whether a node is aligned to a Factor edge boundary."""
         return node.token_length % self.block_size == 0
+
+    def is_state_candidate(self, node: ReplaySSMLogicalNodeId) -> bool:
+        assert self.state_stride is not None
+        return node.token_length % self.state_stride == 0
 
     def validate_factor_block(self, edge: ReplaySSMLogicalEdgeId) -> None:
         if not self.is_boundary(edge.parent) or not self.is_boundary(edge.child):
@@ -123,9 +143,9 @@ class ReplaySSMDesiredLayout:
                 raise ValueError("desired State belongs to another namespace")
             if not tiers:
                 raise ValueError("desired State entry must request at least one tier")
-            if not self.block.is_boundary(node) and node not in endpoints:
+            if not self.block.is_state_candidate(node) and node not in endpoints:
                 raise ValueError(
-                    "persistent State must be block-aligned or an endpoint"
+                    "persistent State must be State candidate block-aligned or an endpoint"
                 )
         for edge, tiers in factors.items():
             if edge.parent.namespace != self.namespace:
@@ -476,14 +496,20 @@ class ReplaySSMStaticLayoutAdapter:
         factors = {}
         endpoint_states = set()
         endpoint_factors = set()
-        for index, edge in enumerate(edges, start=1):
+        for edge in edges:
             partial = edge.token_length < block.block_size
             if edge.token_length > block.block_size:
                 raise ValueError("static policy edge exceeds one prefix block")
-            use_state = policy == ReplaySSMStaticPolicy.ALL_STATE or (
+            state_candidate = not partial and block.is_state_candidate(edge.child)
+            assert block.state_stride is not None
+            state_candidate_index = edge.child.token_length // block.state_stride
+            use_state = (
+                policy == ReplaySSMStaticPolicy.ALL_STATE
+                and (state_candidate or partial)
+            ) or (
                 policy == ReplaySSMStaticPolicy.PERIODIC
-                and not partial
-                and index % state_period_blocks == 0
+                and state_candidate
+                and state_candidate_index % state_period_blocks == 0
             )
             if partial and materialize_endpoint:
                 use_state = True

@@ -465,6 +465,7 @@ class ReplaySSMPrefixRuntime:
         self,
         *,
         prefix_block_size: int,
+        state_stride: int | None = None,
         state_capacity: int,
         factor_allocator,
         active_temporal: torch.Tensor,
@@ -476,7 +477,9 @@ class ReplaySSMPrefixRuntime:
         dram_state_capacity: int = 0,
         dram_factor_capacity: int = 0,
     ) -> None:
-        self.block = ReplaySSMPrefixBlockConfig(prefix_block_size)
+        self.block = ReplaySSMPrefixBlockConfig(
+            prefix_block_size, state_stride=state_stride
+        )
         self._state_pool = ReplaySSMStateReplicaPool(
             capacity=state_capacity,
             active_temporal=active_temporal,
@@ -611,8 +614,8 @@ class ReplaySSMPrefixRuntime:
         compatibility: ReplaySSMCompatibilityKey,
         active_slot: int,
     ) -> ReplaySSMStateReplicaRef | None:
-        if not self.block.is_boundary(node):
-            raise ValueError("regular State capture must be prefix-block aligned")
+        if not self.block.is_state_candidate(node):
+            raise ValueError("regular State capture must be State candidate aligned")
         payload = self._state_pool.capture(active_slot)
         if payload is not None:
             self._hbm_adapter.offer_state(

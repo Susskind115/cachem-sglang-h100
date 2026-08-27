@@ -14,7 +14,8 @@ def test_static_bootstrap_splits_full_blocks_and_partial_endpoint():
     temporal = torch.zeros(1, 2, 1, 1, 1)
     conv = [torch.zeros(1, 2, 1, 3)]
     runtime = ReplaySSMPrefixRuntime(
-        prefix_block_size=64,
+        prefix_block_size=16,
+        state_stride=64,
         state_capacity=1,
         factor_allocator=ReplaySSMFactorPageAllocator(size=4),
         active_temporal=temporal,
@@ -55,7 +56,7 @@ def test_static_bootstrap_splits_full_blocks_and_partial_endpoint():
         ReplaySSMRestoreMode.ROOT_STATE,
         ReplaySSMRestoreMode.RECOMPUTE,
     ]
-    assert [edge.token_length for edge in steps[1].edges] == [64, 64, 2]
+    assert [edge.token_length for edge in steps[1].edges] == [16] * 8 + [2]
     assert request.execution.program.target.token_length == 130
     assert request.desired_layout.endpoint_factors == frozenset({steps[1].edges[-1]})
     request.execution.release()

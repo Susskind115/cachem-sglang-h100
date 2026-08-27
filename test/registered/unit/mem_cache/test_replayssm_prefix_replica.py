@@ -217,16 +217,19 @@ def test_hybrid_request_pool_allocates_prefix_runtime_only_when_enabled():
     enabled = HybridReqToTokenPool(
         **common,
         enable_linear_replayssm_prefix_runtime=True,
-        linear_replayssm_prefix_block_size=64,
+        linear_replayssm_prefix_block_size=16,
+        linear_replayssm_prefix_state_stride=64,
     )
-    assert enabled.replayssm_prefix_runtime.block.block_size == 64
+    assert enabled.replayssm_prefix_runtime.block.factor_block_size == 16
+    assert enabled.replayssm_prefix_runtime.block.state_stride == 64
     assert enabled.replayssm_prefix_runtime.state_capacity == 2
     assert enabled.replayssm_prefix_runtime.catalog_capacity == 6
 
     tiered = HybridReqToTokenPool(
         **common,
         enable_linear_replayssm_prefix_runtime=True,
-        linear_replayssm_prefix_block_size=64,
+        linear_replayssm_prefix_block_size=16,
+        linear_replayssm_prefix_state_stride=64,
         enable_linear_replayssm_prefix_dram=True,
         linear_replayssm_prefix_dram_state_pool_size=3,
         linear_replayssm_prefix_dram_factor_pool_size=5,
@@ -419,9 +422,12 @@ def _prefix_runtime_server_args(**overrides):
     return args
 
 
-@pytest.mark.parametrize("block_size", [None, 64, 128])
-def test_prefix_runtime_server_args_accept_aligned_block_sizes(block_size):
-    args = _prefix_runtime_server_args(linear_replayssm_prefix_block_size=block_size)
+@pytest.mark.parametrize("block_size", [None, 16, 32, 64])
+def test_prefix_runtime_server_args_accept_factor_block_sizes(block_size):
+    args = _prefix_runtime_server_args(
+        linear_replayssm_prefix_block_size=block_size,
+        linear_replayssm_prefix_state_stride=64,
+    )
     with envs.SGLANG_ENABLE_UNIFIED_RADIX_TREE.override(True):
         args._handle_linear_attn_backend()
 
@@ -444,16 +450,32 @@ def test_tiered_prefix_runtime_allows_hicache_but_device_only_mode_does_not():
 
 def test_prefix_runtime_server_args_reject_misaligned_or_unscoped_block_size():
     with (
-        pytest.raises(ValueError, match="mamba_cache_chunk_size"),
+        pytest.raises(ValueError, match="cache-len"),
         envs.SGLANG_ENABLE_UNIFIED_RADIX_TREE.override(True),
     ):
         _prefix_runtime_server_args(
-            linear_replayssm_prefix_block_size=48
+            linear_replayssm_prefix_block_size=24
+        )._handle_linear_attn_backend()
+
+    with (
+        pytest.raises(ValueError, match="state-stride.*Factor block"),
+        envs.SGLANG_ENABLE_UNIFIED_RADIX_TREE.override(True),
+    ):
+        _prefix_runtime_server_args(
+            linear_replayssm_prefix_block_size=48,
+            linear_replayssm_prefix_state_stride=64,
         )._handle_linear_attn_backend()
 
     args = _prefix_runtime_server_args(
         enable_linear_replayssm_prefix_runtime=False,
         linear_replayssm_prefix_block_size=64,
+    )
+    with pytest.raises(ValueError, match="requires.*prefix-runtime"):
+        args._handle_linear_attn_backend()
+
+    args = _prefix_runtime_server_args(
+        enable_linear_replayssm_prefix_runtime=False,
+        linear_replayssm_prefix_state_stride=64,
     )
     with pytest.raises(ValueError, match="requires.*prefix-runtime"):
         args._handle_linear_attn_backend()
