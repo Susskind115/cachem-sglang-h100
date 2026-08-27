@@ -1,0 +1,123 @@
+import pytest
+from sglang.srt.mem_cache.replayssm_prefix_planner import (
+    ReplaySSMEdgeMode,
+    ReplaySSMPlannerConfig,
+    ReplaySSMPlannerCosts,
+    ReplaySSMPlannerResourceUsage,
+    ReplaySSMWorkloadProfile,
+)
+from sglang.srt.mem_cache.replayssm_prefix_price_controller import (
+    ReplaySSMChainPlanningProblem,
+    ReplaySSMDualPriceController,
+    ReplaySSMDualPriceControllerConfig,
+    ReplaySSMGridPriceController,
+)
+
+
+def _problem(*, hit_intensity=1.0):
+    return ReplaySSMChainPlanningProblem(
+        profile=ReplaySSMWorkloadProfile((0.0, 1.0), hit_intensity=hit_intensity),
+        costs=ReplaySSMPlannerCosts(
+            state_hbm_load=0.0,
+            state_dram_load=0.0,
+            factor_hbm=0.0,
+            factor_dram=5.0,
+            recompute=10.0,
+            state_hbm_usage=ReplaySSMPlannerResourceUsage(hbm_bytes=100),
+            state_dram_usage=ReplaySSMPlannerResourceUsage(dram_bytes=100),
+            factor_hbm_usage=ReplaySSMPlannerResourceUsage(hbm_bytes=10),
+            factor_dram_usage=ReplaySSMPlannerResourceUsage(dram_bytes=10),
+            allow_state_hbm=False,
+            allow_state_dram=False,
+            allow_factor_dram=False,
+        ),
+    )
+
+
+def _planner_config(generation=0):
+    return ReplaySSMPlannerConfig(
+        search_window=2,
+        lambda_hbm=0.0,
+        lambda_dram=0.0,
+        generation=generation,
+    )
+
+
+def test_grid_controller_selects_lowest_unpriced_feasible_plan():
+    result = ReplaySSMGridPriceController(
+        lambda_hbm_values=(0.0, 2.0), lambda_dram_values=(0.0,)
+    ).solve(
+        problems=(_problem(),),
+        planner_config=_planner_config(generation=7),
+        hbm_budget_bytes=10,
+        dram_budget_bytes=0,
+    )
+    assert result.feasible
+    assert result.lambda_hbm == 0.0
+    assert result.predicted_restore_cost == 0.0
+    assert result.usage.hbm_bytes == 10
+    assert result.plans[0].generation == 7
+    assert result.plans[0].edge_mode[1] == ReplaySSMEdgeMode.FACTOR_HBM
+
+
+def test_grid_controller_respects_zero_budget():
+    result = ReplaySSMGridPriceController(
+        lambda_hbm_values=(0.0, 2.0), lambda_dram_values=(0.0,)
+    ).solve(
+        problems=(_problem(),),
+        planner_config=_planner_config(),
+        hbm_budget_bytes=0,
+        dram_budget_bytes=0,
+    )
+    assert result.usage == ReplaySSMPlannerResourceUsage()
+    assert result.plans[0].edge_mode[1] == ReplaySSMEdgeMode.RECOMPUTE
+    assert result.predicted_restore_cost == pytest.approx(10.0)
+
+
+def test_grid_controller_uses_aggregate_multi_chain_budget():
+    result = ReplaySSMGridPriceController(
+        lambda_hbm_values=(0.0, 2.0), lambda_dram_values=(0.0,)
+    ).solve(
+        problems=(_problem(), _problem()),
+        planner_config=_planner_config(),
+        hbm_budget_bytes=10,
+        dram_budget_bytes=0,
+    )
+    assert result.usage.hbm_bytes == 0
+    assert result.predicted_restore_cost == pytest.approx(20.0)
+    assert all(
+        plan.edge_mode[1] == ReplaySSMEdgeMode.RECOMPUTE for plan in result.plans
+    )
+
+
+def test_dual_controller_moves_from_over_budget_to_feasible_plan():
+    controller = ReplaySSMDualPriceController(
+        ReplaySSMDualPriceControllerConfig(
+            max_iterations=4,
+            eta_hbm=0.2,
+            eta_dram=0.0,
+            smoothing=1.0,
+        )
+    )
+    result = controller.solve(
+        problems=(_problem(),),
+        planner_config=_planner_config(),
+        hbm_budget_bytes=0,
+        dram_budget_bytes=0,
+    )
+    assert result.feasible
+    assert result.usage.hbm_bytes == 0
+    assert result.plans[0].edge_mode[1] == ReplaySSMEdgeMode.RECOMPUTE
+    assert result.iterations <= 4
+    assert any(not sample.feasible for sample in result.history)
+    assert any(sample.feasible for sample in result.history)
+
+
+def test_price_controllers_reject_empty_problem_sets():
+    with pytest.raises(ValueError, match="at least one chain"):
+        ReplaySSMGridPriceController((0.0,), (0.0,)).solve(
+            problems=(),
+            planner_config=_planner_config(),
+            hbm_budget_bytes=0,
+            dram_budget_bytes=0,
+        )
