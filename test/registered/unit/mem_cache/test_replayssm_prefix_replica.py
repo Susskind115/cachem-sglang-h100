@@ -365,6 +365,41 @@ def test_prefix_runtime_factor_pressure_evicts_cold_replica_first():
     assert records[0].logical_id == edges[0]
 
 
+def test_prefix_runtime_clear_releases_payloads_and_resets_epochs():
+    active = _state_pool(capacity=1)
+    allocator = ReplaySSMFactorPageAllocator(size=1)
+    runtime = ReplaySSMPrefixRuntime(
+        prefix_block_size=4,
+        state_capacity=1,
+        factor_allocator=allocator,
+        active_temporal=active.active_temporal,
+        active_conv=active.active_conv,
+    )
+    edge = _edge(0, 4)
+    span = _frozen(allocator, "clear", 4)
+    runtime.offer_factor_block(
+        edge=edge,
+        compatibility=_compat(),
+        spans=(span,),
+        adopt_cache_refs=True,
+    )
+    layout = ReplaySSMDesiredLayout(
+        epoch=runtime.allocate_plan_epoch(),
+        namespace="epoch-1",
+        compatibility=_compat(),
+        block=ReplaySSMPrefixBlockConfig(4),
+        state_replicas={},
+        factor_replicas={edge: frozenset({ReplaySSMReplicaTier.HBM})},
+    )
+    assert runtime.reconcile(layout).complete
+    runtime.clear()
+    assert runtime.snapshot().epoch == 0
+    assert runtime.snapshot().records == ()
+    assert allocator.available_size() == 1
+    assert runtime.allocate_plan_epoch() == 1
+    assert runtime.telemetry().reconciles == 0
+
+
 def _prefix_runtime_server_args(**overrides):
     values = {
         "model_path": "dummy",
@@ -406,6 +441,22 @@ def test_prefix_runtime_server_args_reject_misaligned_or_unscoped_block_size():
     )
     with pytest.raises(ValueError, match="requires.*prefix-runtime"):
         args._handle_linear_attn_backend()
+
+
+def test_mamba_cache_chunk_size_uses_fla_default_when_model_value_is_none(
+    monkeypatch,
+):
+    args = ServerArgs(model_path="dummy", page_size=None)
+    monkeypatch.setattr(
+        args,
+        "get_model_config",
+        lambda: type(
+            "ModelConfig",
+            (),
+            {"hf_config": type("HF", (), {"mamba_chunk_size": None})()},
+        )(),
+    )
+    assert args.mamba_cache_chunk_size == 64
 
     args = _prefix_runtime_server_args(
         enable_linear_replayssm_shared_checkpoint_prefix_cache=False

@@ -720,3 +720,18 @@ class ReplaySSMPrefixRuntime:
                 for record in snapshot.records
             ),
         )
+
+    def clear(self) -> None:
+        self._realization.adapter.discard_offers()
+        self._catalog.clear()
+        self._realization.clear()
+        self._state_pool.clear()
+        if self._dram_state_pool is not None:
+            self._dram_state_pool.clear()
+        if self._dram_factor_pool is not None:
+            self._dram_factor_pool.clear()
+        self._next_plan_epoch = 1
+        self._access_clock = 0
+        self._last_access.clear()
+        for key in self._telemetry:
+            self._telemetry[key] = 0

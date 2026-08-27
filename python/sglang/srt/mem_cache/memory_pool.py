@@ -2021,6 +2021,8 @@ class HybridReqToTokenPool(ReqToTokenPool):
             self.mamba_ckpt_pool.clear()
         self.req_index_to_mamba_index_mapping.zero_()
         if self.replayssm_factor_page_allocator is not None:
+            if self.replayssm_prefix_runtime is not None:
+                self.replayssm_prefix_runtime.clear()
             if self.replayssm_recovery_bundle_pool is not None:
                 self.replayssm_logical_state_pool.clear()
                 self.replayssm_virtual_state_store.clear()

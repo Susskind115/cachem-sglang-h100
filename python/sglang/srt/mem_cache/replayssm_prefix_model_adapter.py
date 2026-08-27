@@ -15,7 +15,11 @@ from sglang.srt.mem_cache.replayssm_prefix_runtime import (
     ReplaySSMLogicalEdgeId,
     ReplaySSMLogicalNodeId,
 )
-from sglang.srt.model_executor.forward_batch_info import ForwardBatch, ForwardMode
+from sglang.srt.model_executor.forward_batch_info import (
+    CaptureHiddenMode,
+    ForwardBatch,
+    ForwardMode,
+)
 
 
 @dataclass(frozen=True)
@@ -257,6 +261,7 @@ class ReplaySSMModelRecomputeAdapter(ReplaySSMRecomputeAdapter):
             is_prefill_only=True,
             global_forward_mode=ForwardMode.EXTEND,
             replayssm_prefix_recompute=True,
+            capture_hidden_mode=CaptureHiddenMode.NULL,
         )
         if self.model_is_mrope:
             forward_batch.mrope_positions = positions.unsqueeze(0).expand(3, -1)

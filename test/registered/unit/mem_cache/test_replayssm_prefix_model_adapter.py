@@ -18,7 +18,7 @@ from sglang.srt.mem_cache.replayssm_prefix_runtime import (
     ReplaySSMRestoreProgram,
     ReplaySSMRestoreStep,
 )
-from sglang.srt.model_executor.forward_batch_info import ForwardMode
+from sglang.srt.model_executor.forward_batch_info import CaptureHiddenMode, ForwardMode
 from sglang.srt.model_executor.model_runner import ModelRunner
 
 
@@ -66,6 +66,7 @@ def test_model_recompute_adapter_builds_no_write_block_forward():
     batch = executed[0]
     assert batch.forward_mode == ForwardMode.EXTEND
     assert batch.replayssm_prefix_recompute
+    assert batch.capture_hidden_mode == CaptureHiddenMode.NULL
     assert batch.input_ids.tolist() == [4, 5, 6, 7]
     assert batch.out_cache_loc.tolist() == [104, 105, 106, 107]
     assert batch.extend_prefix_lens_cpu == [4]

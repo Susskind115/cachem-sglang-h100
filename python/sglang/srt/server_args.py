@@ -8956,8 +8956,11 @@ class ServerArgs:
                 FLA_CHUNK_SIZE = 64
 
             hf_config = self.get_model_config().hf_config
-            chunk_size = getattr(hf_config, "mamba_chunk_size", FLA_CHUNK_SIZE)
-            page_size = resolved_view(self).page_size
+            chunk_size = getattr(hf_config, "mamba_chunk_size", None) or FLA_CHUNK_SIZE
+            # ReplaySSM validates its prefix block before the resolution pipeline
+            # necessarily assigns page_size. One is the neutral early value; the
+            # resolved page size is checked again before pool creation.
+            page_size = resolved_view(self).page_size or 1
             assert (
                 max(chunk_size, page_size) % min(chunk_size, page_size) == 0
             ), f"For SSM models, either chunk_size or page_size must be divisible by the other, got {chunk_size=}, {page_size=}"

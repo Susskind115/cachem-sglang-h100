@@ -298,6 +298,17 @@ class ReplaySSMReplicaCatalog:
         )
         return ReplaySSMReplicaSnapshot(epoch=self._epoch, records=records)
 
+    def clear(self) -> None:
+        if any(self._reader_refs):
+            raise RuntimeError("cannot clear replica catalog with active readers")
+        for slot in range(1, self.capacity + 1):
+            if self._records[slot] is not None:
+                self._reclaim(slot)
+            self._generation[slot] += 1
+        self._epoch = 0
+        self._by_key.clear()
+        self._free_slots = list(range(1, self.capacity + 1))
+
     def apply(
         self,
         update: ReplaySSMReplicaUpdate,
@@ -675,6 +686,10 @@ class ReplaySSMRealizationManager:
             complete=True,
             commit=commit,
         )
+
+    def clear(self) -> None:
+        self._last_desired_epoch = -1
+        self._last_layout = None
 
     @staticmethod
     def _desired_keys(layout: ReplaySSMDesiredLayout) -> dict:
