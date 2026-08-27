@@ -1961,6 +1961,11 @@ class ModelRunner:
                         dot_dtype=torch.float32,
                     )
                     if request.desired_layout is not None:
+                        runtime.capture_desired_state(
+                            layout=request.desired_layout,
+                            node=request.execution.program.target,
+                            active_slot=request.active_slot,
+                        )
                         runtime.reconcile(request.desired_layout)
                 finally:
                     request.execution.release()

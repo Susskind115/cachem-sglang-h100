@@ -272,6 +272,75 @@ def test_prefix_runtime_captures_reconciles_compiles_and_pins_state():
         assert len(execution.records) == 1
 
 
+def test_prefix_runtime_opportunistically_captures_desired_target_state():
+    active = _state_pool(capacity=1)
+    runtime = ReplaySSMPrefixRuntime(
+        prefix_block_size=16,
+        state_stride=64,
+        state_capacity=1,
+        factor_allocator=ReplaySSMFactorPageAllocator(size=1),
+        active_temporal=active.active_temporal,
+        active_conv=active.active_conv,
+    )
+    node = _node(64)
+    layout = ReplaySSMDesiredLayout(
+        epoch=1,
+        namespace="epoch-1",
+        compatibility=_compat(),
+        block=ReplaySSMPrefixBlockConfig(16, state_stride=64),
+        state_replicas={node: frozenset({ReplaySSMReplicaTier.HBM})},
+        factor_replicas={},
+    )
+    assert runtime.reconcile(layout).pending
+    captured = runtime.capture_desired_state(
+        layout=layout,
+        node=node,
+        active_slot=1,
+    )
+    assert captured is not None
+    assert runtime.reconcile(layout).complete
+    assert runtime.snapshot().records[0].logical_id == node
+
+    assert (
+        runtime.capture_desired_state(layout=layout, node=node, active_slot=1)
+        is None
+    )
+
+
+def test_prefix_runtime_skips_undesired_or_capacity_blocked_state_capture():
+    active = _state_pool(capacity=1)
+    runtime = ReplaySSMPrefixRuntime(
+        prefix_block_size=16,
+        state_stride=64,
+        state_capacity=1,
+        factor_allocator=ReplaySSMFactorPageAllocator(size=1),
+        active_temporal=active.active_temporal,
+        active_conv=active.active_conv,
+    )
+    desired = _node(64)
+    other = _node(128)
+    layout = ReplaySSMDesiredLayout(
+        epoch=1,
+        namespace="epoch-1",
+        compatibility=_compat(),
+        block=ReplaySSMPrefixBlockConfig(16, state_stride=64),
+        state_replicas={desired: frozenset({ReplaySSMReplicaTier.HBM})},
+        factor_replicas={},
+    )
+    assert (
+        runtime.capture_desired_state(layout=layout, node=other, active_slot=1)
+        is None
+    )
+    occupied = runtime.capture_state(
+        node=other, compatibility=_compat(), active_slot=1
+    )
+    assert occupied is not None
+    assert (
+        runtime.capture_desired_state(layout=layout, node=desired, active_slot=1)
+        is None
+    )
+
+
 def test_prefix_runtime_factor_block_survives_plan_retire_until_restore_releases():
     active = _state_pool(capacity=1)
     allocator = ReplaySSMFactorPageAllocator(size=4)
@@ -427,6 +496,16 @@ def test_prefix_runtime_server_args_accept_factor_block_sizes(block_size):
     args = _prefix_runtime_server_args(
         linear_replayssm_prefix_block_size=block_size,
         linear_replayssm_prefix_state_stride=64,
+    )
+    with envs.SGLANG_ENABLE_UNIFIED_RADIX_TREE.override(True):
+        args._handle_linear_attn_backend()
+
+
+def test_prefix_runtime_server_args_accept_all_state_control_policy():
+    args = _prefix_runtime_server_args(
+        linear_replayssm_prefix_block_size=16,
+        linear_replayssm_prefix_state_stride=64,
+        linear_replayssm_prefix_static_policy="all_state",
     )
     with envs.SGLANG_ENABLE_UNIFIED_RADIX_TREE.override(True):
         args._handle_linear_attn_backend()

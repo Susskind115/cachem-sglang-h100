@@ -182,6 +182,70 @@ def test_model_runner_consumes_restore_request_before_main_extend():
     assert not batch.forward_metadata_ready
 
 
+def test_model_runner_captures_desired_target_state_before_reconcile():
+    events = []
+    compatibility = _execution(target_length=8).program.compatibility
+    node = _node(8)
+    layout = ReplaySSMDesiredLayout(
+        epoch=1,
+        namespace="model-replay",
+        compatibility=compatibility,
+        block=ReplaySSMPrefixBlockConfig(8),
+        state_replicas={node: frozenset({ReplaySSMReplicaTier.HBM})},
+        factor_replicas={},
+    )
+
+    class Execution:
+        program = _execution(target_length=8).program
+
+        def release(self):
+            events.append("release")
+
+    request = ReplaySSMModelRestoreRequest(
+        execution=Execution(),
+        active_slot=1,
+        req_pool_index=0,
+        token_ids=torch.arange(8),
+        kv_indices=100 + torch.arange(8),
+        desired_layout=layout,
+    )
+
+    class Runtime:
+        def execute_restore(self, execution, *, active_slot, recompute, dot_dtype):
+            events.append("execute")
+
+        def capture_desired_state(self, *, layout, node, active_slot):
+            events.append(("capture", node.token_length, active_slot))
+
+        def reconcile(self, desired):
+            events.append(("reconcile", desired.epoch))
+
+    class Runner:
+        _maybe_execute_replayssm_prefix_restore = (
+            ModelRunner._maybe_execute_replayssm_prefix_restore
+        )
+
+        server_args = SimpleNamespace(pp_size=1, tp_size=1)
+        req_to_token_pool = SimpleNamespace(replayssm_prefix_runtime=Runtime())
+        attn_backend = SimpleNamespace(init_forward_metadata=lambda batch: None)
+        model = SimpleNamespace(forward=lambda *args: None)
+        model_config = SimpleNamespace(model_is_mrope=False)
+        device = "cpu"
+
+    batch = SimpleNamespace(
+        replayssm_prefix_restore_requests=[request],
+        forward_mode=ForwardMode.EXTEND,
+        forward_metadata_ready=True,
+    )
+    Runner()._maybe_execute_replayssm_prefix_restore(batch)
+    assert events == [
+        "execute",
+        ("capture", 8, 1),
+        ("reconcile", 1),
+        "release",
+    ]
+
+
 def test_model_recompute_lazily_captures_factor_pages_and_restores_mapping(
     monkeypatch,
 ):

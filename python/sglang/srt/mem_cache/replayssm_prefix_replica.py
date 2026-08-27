@@ -644,6 +644,38 @@ class ReplaySSMPrefixRuntime:
             self._telemetry["endpoint_state_captures"] += 1
         return payload
 
+    def capture_desired_state(
+        self,
+        *,
+        layout: ReplaySSMDesiredLayout,
+        node: ReplaySSMLogicalNodeId,
+        active_slot: int,
+    ) -> ReplaySSMStateReplicaRef | None:
+        """Retain a useful scratch State only when its desired source is absent."""
+        if layout.block != self.block:
+            raise ValueError("desired layout uses a different prefix block size")
+        if node not in layout.state_replicas:
+            return None
+        has_source = any(
+            record.handle.kind == ReplaySSMReplicaKind.STATE
+            and record.logical_id == node
+            and record.compatibility == layout.compatibility
+            for record in self._catalog.snapshot().records
+        )
+        if has_source:
+            return None
+        if node in layout.endpoint_states:
+            return self.capture_endpoint_state(
+                node=node,
+                compatibility=layout.compatibility,
+                active_slot=active_slot,
+            )
+        return self.capture_state(
+            node=node,
+            compatibility=layout.compatibility,
+            active_slot=active_slot,
+        )
+
     def offer_factor_block(
         self,
         *,

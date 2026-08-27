@@ -2644,9 +2644,10 @@ class ServerArgs:
         NS("exec.mamba"),
     ] = None
     linear_replayssm_prefix_static_policy: A[
-        Literal["all_factor", "recompute"],
+        Literal["all_factor", "all_state", "recompute"],
         "Temporary control placement used before Planner V2 is connected. "
-        "The recompute policy requests no persistent recurrent replicas.",
+        "The all-state policy places every eligible State candidate; recompute "
+        "requests no persistent recurrent replicas.",
         NS("exec.mamba"),
     ] = "all_factor"
     enable_linear_replayssm_prefix_dram: A[
