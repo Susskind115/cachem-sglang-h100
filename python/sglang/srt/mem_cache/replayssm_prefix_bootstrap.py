@@ -12,6 +12,7 @@ from sglang.srt.mem_cache.replayssm_prefix_model_adapter import (
 )
 from sglang.srt.mem_cache.replayssm_prefix_runtime import (
     ReplaySSMCompatibilityKey,
+    ReplaySSMDesiredLayout,
     ReplaySSMLogicalEdgeId,
     ReplaySSMLogicalNodeId,
     ReplaySSMReplicaTier,
@@ -38,6 +39,12 @@ def _compatibility(model_runner) -> ReplaySSMCompatibilityKey:
         dtype=str(model_runner.server_args.mamba_ssm_dtype or "model-default"),
         layer_group="all-gdn",
     )
+
+
+def _layout_horizon(layout: ReplaySSMDesiredLayout) -> int:
+    lengths = [node.token_length for node in layout.state_replicas]
+    lengths.extend(edge.child.token_length for edge in layout.factor_replicas)
+    return max(lengths, default=0)
 
 
 def build_replayssm_prefix_restore_requests(batch, model_runner):
@@ -78,18 +85,26 @@ def build_replayssm_prefix_restore_requests(batch, model_runner):
                 ReplaySSMStaticPolicy.ALL_FACTOR.value,
             )
         )
-        layout = ReplaySSMStaticLayoutAdapter.build(
-            policy=policy,
-            epoch=runtime.allocate_plan_epoch(),
-            block=runtime.block,
-            edges=edges,
-            compatibility=compatibility,
-            tier=(
-                ReplaySSMReplicaTier.DRAM
-                if runtime.dram_factor_capacity > 0
-                else ReplaySSMReplicaTier.HBM
-            ),
-        )
+        previous = runtime.desired_store.get(namespace, compatibility)
+        if (
+            policy == ReplaySSMStaticPolicy.ALL_FACTOR
+            and previous is not None
+            and _layout_horizon(previous) >= target_length
+        ):
+            layout = previous
+        else:
+            layout = ReplaySSMStaticLayoutAdapter.build(
+                policy=policy,
+                epoch=runtime.allocate_plan_epoch(),
+                block=runtime.block,
+                edges=edges,
+                compatibility=compatibility,
+                tier=(
+                    ReplaySSMReplicaTier.DRAM
+                    if runtime.dram_factor_capacity > 0
+                    else ReplaySSMReplicaTier.HBM
+                ),
+            )
         runtime.reconcile(layout)
         execution = runtime.compile_restore(
             root=nodes[0],

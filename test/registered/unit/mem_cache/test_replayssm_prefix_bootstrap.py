@@ -103,3 +103,55 @@ def test_static_bootstrap_can_force_recompute_without_factor_capture():
     assert request.desired_layout.factor_replicas == {}
     assert request.execution.program.steps[1].mode == ReplaySSMRestoreMode.RECOMPUTE
     request.execution.release()
+
+
+def test_short_request_does_not_shrink_deeper_static_desired_layout():
+    temporal = torch.zeros(1, 2, 1, 1, 1)
+    conv = [torch.zeros(1, 2, 1, 3)]
+    runtime = ReplaySSMPrefixRuntime(
+        prefix_block_size=16,
+        state_stride=64,
+        state_capacity=1,
+        factor_allocator=ReplaySSMFactorPageAllocator(size=8),
+        active_temporal=temporal,
+        active_conv=conv,
+    )
+    token_ids = list(range(64))
+    req_pool = SimpleNamespace(
+        replayssm_prefix_runtime=runtime,
+        translate_mamba_indices=lambda indices: indices,
+    )
+    server_args = SimpleNamespace(
+        enable_linear_replayssm_prefix_runtime=True,
+        linear_replayssm_prefix_static_policy="all_factor",
+        model_path="qwen3.5-9b",
+        mamba_ssm_dtype="float32",
+        tp_size=1,
+    )
+    model_runner = SimpleNamespace(
+        server_args=server_args,
+        model_config=SimpleNamespace(hf_config=SimpleNamespace(_commit_hash="r1")),
+        ps=SimpleNamespace(tp_rank=0),
+        req_to_token_pool=req_pool,
+    )
+
+    def build_request(length):
+        req = SimpleNamespace(
+            prefix_indices=1000 + torch.arange(length),
+            get_fill_ids=lambda: token_ids,
+            extra_key=None,
+            mamba_pool_idx=torch.tensor(1),
+            req_pool_idx=0,
+        )
+        batch = SimpleNamespace(forward_mode=ForwardMode.EXTEND, reqs=[req])
+        return build_replayssm_prefix_restore_requests(batch, model_runner)[0]
+
+    deep = build_request(64)
+    deep_layout = deep.desired_layout
+    deep.execution.release()
+    short = build_request(32)
+    assert short.desired_layout is deep_layout
+    assert max(
+        edge.child.token_length for edge in short.desired_layout.factor_replicas
+    ) == 64
+    short.execution.release()

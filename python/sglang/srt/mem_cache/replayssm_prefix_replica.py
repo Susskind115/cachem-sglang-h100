@@ -11,6 +11,7 @@ from sglang.srt.mem_cache.allocator.mamba import ReplaySSMFactorSpan
 from sglang.srt.mem_cache.replayssm_prefix_runtime import (
     ReplaySSMCompatibilityKey,
     ReplaySSMDesiredLayout,
+    ReplaySSMDesiredLayoutStore,
     ReplaySSMLogicalEdgeId,
     ReplaySSMLogicalNodeId,
     ReplaySSMPrefixBlockConfig,
@@ -584,6 +585,10 @@ class ReplaySSMPrefixRuntime:
     @property
     def catalog_capacity(self) -> int:
         return self._catalog.capacity
+
+    @property
+    def desired_store(self) -> ReplaySSMDesiredLayoutStore:
+        return self._realization.desired_store
 
     def allocate_plan_epoch(self) -> int:
         epoch = self._next_plan_epoch

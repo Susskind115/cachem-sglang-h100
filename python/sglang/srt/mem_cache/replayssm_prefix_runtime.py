@@ -173,6 +173,39 @@ class ReplaySSMDesiredLayout:
         object.__setattr__(self, "endpoint_factors", endpoint_factors)
 
 
+class ReplaySSMDesiredLayoutStore:
+    """Authoritative desired layouts, independent from physical convergence."""
+
+    def __init__(self) -> None:
+        self._layouts: dict[
+            tuple[str, ReplaySSMCompatibilityKey], ReplaySSMDesiredLayout
+        ] = {}
+
+    def publish(self, layout: ReplaySSMDesiredLayout) -> bool:
+        key = layout.namespace, layout.compatibility
+        current = self._layouts.get(key)
+        if current is not None and layout.epoch < current.epoch:
+            raise ReplaySSMCatalogEpochError(
+                f"desired layout moved backwards: {layout.epoch} < {current.epoch}"
+            )
+        if current is not None and layout.epoch == current.epoch:
+            if layout != current:
+                raise ReplaySSMCatalogEpochError(
+                    f"desired layout epoch {layout.epoch} was reused with new content"
+                )
+            return False
+        self._layouts[key] = layout
+        return True
+
+    def get(
+        self, namespace: str, compatibility: ReplaySSMCompatibilityKey
+    ) -> ReplaySSMDesiredLayout | None:
+        return self._layouts.get((namespace, compatibility))
+
+    def clear(self) -> None:
+        self._layouts.clear()
+
+
 @dataclass(frozen=True)
 class ReplaySSMReplicaHandle:
     slot_id: int
@@ -557,6 +590,7 @@ class ReplaySSMRealizationResult:
     complete: bool
     pending: tuple[ReplaySSMRealizationRequest, ...] = ()
     commit: ReplaySSMReplicaCommit | None = None
+    commits: tuple[ReplaySSMReplicaCommit, ...] = ()
 
 
 class ReplaySSMRealizationAdapter(Protocol):
@@ -574,18 +608,22 @@ class ReplaySSMRealizationAdapter(Protocol):
 
 
 class ReplaySSMRealizationManager:
-    """Converge realized replicas to a versioned desired layout atomically."""
+    """Incrementally converge the Catalog to an authoritative desired layout."""
 
     def __init__(
         self,
         *,
         catalog: ReplaySSMReplicaCatalog,
         adapter: ReplaySSMRealizationAdapter,
+        desired_store: ReplaySSMDesiredLayoutStore | None = None,
     ) -> None:
         self.catalog = catalog
         self.adapter = adapter
-        self._last_desired_epoch = -1
-        self._last_layout: ReplaySSMDesiredLayout | None = None
+        self.desired_store = (
+            ReplaySSMDesiredLayoutStore()
+            if desired_store is None
+            else desired_store
+        )
 
     def diff(
         self,
@@ -649,74 +687,100 @@ class ReplaySSMRealizationManager:
         )
 
     def reconcile(self, layout: ReplaySSMDesiredLayout) -> ReplaySSMRealizationResult:
-        if layout.epoch < self._last_desired_epoch:
-            raise ReplaySSMCatalogEpochError(
-                f"desired layout moved backwards: {layout.epoch} < "
-                f"{self._last_desired_epoch}"
-            )
-        if (
-            layout.epoch == self._last_desired_epoch
-            and self._last_layout is not None
-            and layout != self._last_layout
-        ):
-            raise ReplaySSMCatalogEpochError(
-                f"desired layout epoch {layout.epoch} was reused with new content"
-            )
+        self.desired_store.publish(layout)
+        commits = []
+        desired = self._desired_keys(layout)
         snapshot = self.catalog.snapshot()
-        diff = self.diff(layout, snapshot)
-        if not diff.creates and not diff.retires:
-            self._last_desired_epoch = layout.epoch
-            self._last_layout = layout
-            return ReplaySSMRealizationResult(
-                desired_epoch=layout.epoch,
-                catalog_epoch=snapshot.epoch,
-                complete=True,
+        current = self._current_records(snapshot, layout)
+        object_keys = {
+            (kind, logical_id) for kind, logical_id, _tier in desired
+        } | {(kind, logical_id) for kind, logical_id, _tier in current}
+        for kind, logical_id in sorted(object_keys, key=self._object_order):
+            snapshot = self.catalog.snapshot()
+            current = self._current_records(snapshot, layout)
+            desired_tiers = {
+                tier
+                for desired_kind, desired_id, tier in desired
+                if desired_kind == kind and desired_id == logical_id
+            }
+            records = {
+                tier: record
+                for (record_kind, record_id, tier), record in current.items()
+                if record_kind == kind and record_id == logical_id
+            }
+            missing = sorted(desired_tiers - records.keys(), key=lambda tier: tier.value)
+            obsolete = tuple(
+                record.handle
+                for tier, record in records.items()
+                if tier not in desired_tiers
             )
-        prepared = []
-        pending = []
-        try:
-            for request in diff.creates:
-                spec = self.adapter.prepare(request, snapshot)
-                if spec is None:
-                    pending.append(request)
-                    continue
-                try:
-                    self._validate_prepared(request, spec)
-                    if not self.adapter.validate(spec):
-                        raise ValueError("prepared replica failed Adapter validation")
-                except Exception:
-                    self.adapter.release(spec)
-                    raise
-                prepared.append(spec)
-            if pending:
+            source = next(iter(records.values()), None)
+            prepared = []
+            pending = []
+            try:
+                for tier in missing:
+                    request = ReplaySSMRealizationRequest(
+                        kind=kind,
+                        logical_id=logical_id,
+                        tier=tier,
+                        compatibility=layout.compatibility,
+                        source=source,
+                    )
+                    spec = self.adapter.prepare(request, snapshot)
+                    if spec is None:
+                        pending.append(request)
+                        continue
+                    try:
+                        self._validate_prepared(request, spec)
+                        if not self.adapter.validate(spec):
+                            raise ValueError(
+                                "prepared replica failed Adapter validation"
+                            )
+                    except Exception:
+                        self.adapter.release(spec)
+                        raise
+                    prepared.append(spec)
+
+                if pending:
+                    while prepared:
+                        spec = prepared.pop(0)
+                        try:
+                            commit = self.catalog.apply(
+                                ReplaySSMReplicaUpdate(publishes=(spec,)),
+                                expected_epoch=self.catalog.epoch,
+                            )
+                        except Exception:
+                            self.adapter.release(spec)
+                            raise
+                        commits.append(commit)
+                elif prepared or obsolete:
+                    commit = self.catalog.apply(
+                        ReplaySSMReplicaUpdate(
+                            publishes=tuple(prepared), retires=obsolete
+                        ),
+                        expected_epoch=self.catalog.epoch,
+                    )
+                    prepared.clear()
+                    commits.append(commit)
+            except Exception:
                 for spec in prepared:
                     self.adapter.release(spec)
-                return ReplaySSMRealizationResult(
-                    desired_epoch=layout.epoch,
-                    catalog_epoch=snapshot.epoch,
-                    complete=False,
-                    pending=tuple(pending),
-                )
-            commit = self.catalog.apply(
-                ReplaySSMReplicaUpdate(publishes=tuple(prepared), retires=diff.retires),
-                expected_epoch=snapshot.epoch,
-            )
-        except Exception:
-            for spec in prepared:
-                self.adapter.release(spec)
-            raise
-        self._last_desired_epoch = layout.epoch
-        self._last_layout = layout
+                raise
+
+        final_snapshot = self.catalog.snapshot()
+        final_diff = self.diff(layout, final_snapshot)
+        complete = not final_diff.creates and not final_diff.retires
         return ReplaySSMRealizationResult(
             desired_epoch=layout.epoch,
-            catalog_epoch=commit.epoch,
-            complete=True,
-            commit=commit,
+            catalog_epoch=final_snapshot.epoch,
+            complete=complete,
+            pending=final_diff.creates,
+            commit=commits[0] if len(commits) == 1 else None,
+            commits=tuple(commits),
         )
 
     def clear(self) -> None:
-        self._last_desired_epoch = -1
-        self._last_layout = None
+        self.desired_store.clear()
 
     @staticmethod
     def _desired_keys(layout: ReplaySSMDesiredLayout) -> dict:
@@ -728,6 +792,24 @@ class ReplaySSMRealizationManager:
             for tier in tiers:
                 result[(ReplaySSMReplicaKind.FACTOR, edge, tier)] = None
         return result
+
+    @classmethod
+    def _current_records(cls, snapshot, layout):
+        return {
+            (record.handle.kind, record.logical_id, record.handle.tier): record
+            for record in snapshot.records
+            if cls._in_scope(record, layout)
+        }
+
+    @staticmethod
+    def _object_order(object_key):
+        kind, logical_id = object_key
+        token_length = (
+            logical_id.child.token_length
+            if isinstance(logical_id, ReplaySSMLogicalEdgeId)
+            else logical_id.token_length
+        )
+        return token_length, kind.value, repr(logical_id)
 
     @staticmethod
     def _in_scope(

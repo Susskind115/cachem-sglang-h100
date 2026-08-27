@@ -4,6 +4,7 @@ from sglang.srt.mem_cache.replayssm_prefix_runtime import (
     ReplaySSMCatalogEpochError,
     ReplaySSMCompatibilityKey,
     ReplaySSMDesiredLayout,
+    ReplaySSMDesiredLayoutStore,
     ReplaySSMLogicalEdgeId,
     ReplaySSMLogicalNodeId,
     ReplaySSMPrefixBlockConfig,
@@ -464,9 +465,10 @@ def test_realization_waits_without_retiring_source_when_one_replica_is_pending()
     assert len(result.pending) == 1
     assert catalog.snapshot().records[0].handle == hbm
     assert catalog.epoch == 1
+    assert manager.desired_store.get(layout.namespace, layout.compatibility) == layout
 
 
-def test_realization_releases_prepared_candidates_when_later_replica_is_pending():
+def test_realization_publishes_ready_object_while_later_object_is_pending():
     first = _edge(0, 64)
     second = _edge(64, 128)
     pending_payload = (
@@ -491,9 +493,114 @@ def test_realization_releases_prepared_candidates_when_later_replica_is_pending(
         )
     )
     assert not result.complete
-    assert catalog.epoch == 0
-    assert catalog.snapshot().records == ()
-    assert adapter.released == adapter.prepared[:1]
+    assert catalog.epoch == 1
+    assert [record.logical_id for record in catalog.snapshot().records] == [first]
+    assert adapter.released == []
+
+    adapter.pending_payloads.clear()
+    completed = manager.reconcile(
+        ReplaySSMDesiredLayout(
+            epoch=1,
+            namespace="model-epoch-1",
+            compatibility=_compat(),
+            block=ReplaySSMPrefixBlockConfig(64),
+            state_replicas={},
+            factor_replicas={
+                first: frozenset({ReplaySSMReplicaTier.HBM}),
+                second: frozenset({ReplaySSMReplicaTier.HBM}),
+            },
+        )
+    )
+    assert completed.complete
+    assert {record.logical_id for record in catalog.snapshot().records} == {
+        first,
+        second,
+    }
+
+
+def test_realization_incrementally_fills_two_tiers_of_one_logical_object():
+    edge = _edge(0, 64)
+    pending_payload = (
+        ReplaySSMReplicaKind.FACTOR.value,
+        edge,
+        ReplaySSMReplicaTier.DRAM.value,
+    )
+    adapter = _RealizationAdapter(pending_payloads={pending_payload})
+    catalog = ReplaySSMReplicaCatalog(capacity=4)
+    manager = ReplaySSMRealizationManager(catalog=catalog, adapter=adapter)
+    layout = ReplaySSMDesiredLayout(
+        epoch=1,
+        namespace="model-epoch-1",
+        compatibility=_compat(),
+        block=ReplaySSMPrefixBlockConfig(64),
+        state_replicas={},
+        factor_replicas={
+            edge: frozenset(
+                {ReplaySSMReplicaTier.HBM, ReplaySSMReplicaTier.DRAM}
+            )
+        },
+    )
+    partial = manager.reconcile(layout)
+    assert not partial.complete
+    assert {record.handle.tier for record in catalog.snapshot().records} == {
+        ReplaySSMReplicaTier.HBM
+    }
+
+    adapter.pending_payloads.clear()
+    complete = manager.reconcile(layout)
+    assert complete.complete
+    assert {record.handle.tier for record in catalog.snapshot().records} == set(
+        ReplaySSMReplicaTier
+    )
+
+
+def test_desired_layout_store_tracks_scopes_before_realization_completes():
+    store = ReplaySSMDesiredLayoutStore()
+    main = ReplaySSMDesiredLayout(
+        epoch=3,
+        namespace="model-epoch-1",
+        compatibility=_compat(),
+        block=ReplaySSMPrefixBlockConfig(64),
+        state_replicas={},
+        factor_replicas={_edge(0, 64): frozenset({ReplaySSMReplicaTier.HBM})},
+    )
+    other = ReplaySSMDesiredLayout(
+        epoch=1,
+        namespace="other-chain",
+        compatibility=_compat(),
+        block=ReplaySSMPrefixBlockConfig(64),
+        state_replicas={},
+        factor_replicas={},
+    )
+    assert store.publish(main)
+    assert not store.publish(main)
+    assert store.publish(other)
+    assert store.get(main.namespace, main.compatibility) == main
+    assert store.get(other.namespace, other.compatibility) == other
+
+    with pytest.raises(ReplaySSMCatalogEpochError, match="backwards"):
+        store.publish(
+            ReplaySSMDesiredLayout(
+                epoch=2,
+                namespace=main.namespace,
+                compatibility=main.compatibility,
+                block=main.block,
+                state_replicas={},
+                factor_replicas={},
+            )
+        )
+
+    with pytest.raises(ReplaySSMCatalogEpochError, match="reused"):
+        store.publish(
+            ReplaySSMDesiredLayout(
+                epoch=3,
+                namespace=main.namespace,
+                compatibility=main.compatibility,
+                block=main.block,
+                state_replicas={},
+                factor_replicas={},
+            )
+        )
 
 
 def test_realization_promotes_before_atomically_retiring_old_tier():
