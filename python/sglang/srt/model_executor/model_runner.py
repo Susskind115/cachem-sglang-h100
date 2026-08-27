@@ -1864,6 +1864,7 @@ class ModelRunner:
             # dispatch below reads the pool.
             if not forward_batch.forward_mode.is_decode():
                 self._maybe_execute_deferred_mamba_cow_and_clear(forward_batch)
+                self._maybe_execute_replayssm_prefix_restore(forward_batch)
 
             dwdp_mgr = get_global_dwdp_manager()
             if dwdp_mgr is not None:
@@ -1916,6 +1917,49 @@ class ModelRunner:
                 forward_batch.post_forward_mlp_sync_batch(ret)
 
             return ModelRunnerOutput(logits_output=ret, can_run_graph=can_run_graph)
+
+    def _maybe_execute_replayssm_prefix_restore(
+        self, forward_batch: ForwardBatch
+    ) -> None:
+        requests = forward_batch.replayssm_prefix_restore_requests
+        if not requests:
+            return
+        if not forward_batch.forward_mode.is_extend():
+            raise RuntimeError("ReplaySSM prefix restore requires an extend batch")
+        if self.server_args.pp_size != 1 or self.server_args.tp_size != 1:
+            raise RuntimeError(
+                "ReplaySSM prefix recompute currently supports single-GPU execution"
+            )
+        runtime = getattr(self.req_to_token_pool, "replayssm_prefix_runtime", None)
+        if runtime is None:
+            raise RuntimeError("ReplaySSM prefix restore runtime is not initialized")
+
+        from sglang.srt.mem_cache.replayssm_prefix_model_adapter import (
+            ReplaySSMModelRecomputeAdapter,
+        )
+
+        for request in requests:
+            adapter = ReplaySSMModelRecomputeAdapter(
+                request=request,
+                device=self.device,
+                init_forward_metadata=self.attn_backend.init_forward_metadata,
+                run_model=lambda replay_batch: self.model.forward(
+                    replay_batch.input_ids,
+                    replay_batch.positions,
+                    replay_batch,
+                ),
+                model_is_mrope=self.model_config.model_is_mrope,
+            )
+            try:
+                runtime.execute_restore(
+                    request.execution,
+                    active_slot=request.active_slot,
+                    recompute=adapter,
+                    dot_dtype=torch.float32,
+                )
+            finally:
+                request.execution.release()
+        forward_batch.replayssm_prefix_restore_requests = None
 
     def _preprocess_logits(
         self, logits_output: LogitsProcessorOutput, sampling_info: SamplingBatchInfo

@@ -2093,6 +2093,7 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
     mamba_logical_materialize_cursors: Optional[List[Any]] = None
     mamba_logical_materialize_factor_pages_cpu: Optional[List[int]] = None
     mamba_logical_materialize_state_indices: Optional[torch.Tensor] = None
+    replayssm_prefix_restore_requests: Optional[List[Any]] = None
 
     # Encoder-decoder device tensors (host fields in the host metadata group)
     encoder_lens: Optional[torch.Tensor] = None

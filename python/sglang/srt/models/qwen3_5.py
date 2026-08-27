@@ -1151,7 +1151,15 @@ class Qwen3_5AttentionDecoderLayer(nn.Module):
                 forward_batch=forward_batch,
             )
 
-        attn_output = self.attn(q, k, v, forward_batch)
+        attn_output = self.attn(
+            q,
+            k,
+            v,
+            forward_batch,
+            save_kv_cache=not getattr(
+                forward_batch, "replayssm_prefix_recompute", False
+            ),
+        )
 
         if self.attn_output_gate:
             if not _is_npu:

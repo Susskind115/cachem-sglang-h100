@@ -473,6 +473,10 @@ class ForwardBatch(ForwardBatchDeepSeekMHAMixin):
     # Non-None keeps an exact matched checkpoint immutable while the equal-length
     # short extend publishes an endpoint-private factor page.
     mamba_factor_capture_tokens: Optional[int] = None
+    # Internal exact-prefix recompute reads existing attention KV but must not
+    # overwrite it. This mode is eager-only and never enters a captured graph.
+    replayssm_prefix_recompute: bool = False
+    replayssm_prefix_restore_requests: Optional[List[Any]] = None
 
     # For input embeddings
     input_embeds: Optional[torch.Tensor] = None
@@ -876,6 +880,9 @@ class ForwardBatch(ForwardBatchDeepSeekMHAMixin):
                 batch.mamba_logical_materialize_state_indices
             ),
             mamba_factor_capture_tokens=mamba_factor_capture_tokens,
+            replayssm_prefix_restore_requests=getattr(
+                batch, "replayssm_prefix_restore_requests", None
+            ),
             encoder_lens=batch.encoder_lens,
             encoder_out_cache_loc=batch.encoder_out_cache_loc,
             input_embeds=batch.input_embeds,
