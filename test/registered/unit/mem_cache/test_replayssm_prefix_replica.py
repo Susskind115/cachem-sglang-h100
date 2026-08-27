@@ -313,6 +313,11 @@ def test_prefix_runtime_factor_block_survives_plan_retire_until_restore_releases
     assert allocator.available_size() == 0
     execution.release()
     assert allocator.available_size() == 4
+    telemetry = runtime.telemetry()
+    assert telemetry.factor_block_offers == 1
+    assert telemetry.factor_tokens_offered == 64
+    assert telemetry.restore_compiles == 1
+    assert telemetry.replicas_hbm == 0
 
 
 def _prefix_runtime_server_args(**overrides):

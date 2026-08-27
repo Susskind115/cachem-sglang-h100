@@ -188,6 +188,25 @@ class ReplaySSMFactorBlockRef:
         return sum(span.length for span in self.spans)
 
 
+@dataclass(frozen=True)
+class ReplaySSMPrefixRuntimeTelemetry:
+    state_captures: int
+    endpoint_state_captures: int
+    factor_block_offers: int
+    factor_tokens_offered: int
+    reconciles: int
+    incomplete_reconciles: int
+    restore_compiles: int
+    restore_executes: int
+    state_loads: int
+    factor_blocks_folded: int
+    factor_tokens_folded: int
+    recompute_blocks: int
+    recompute_tokens: int
+    replicas_hbm: int
+    replicas_dram: int
+
+
 class ReplaySSMFactorBlockStore:
     """Ownership operations for immutable FactorBlocks without payload copies."""
 
@@ -446,8 +465,7 @@ class ReplaySSMPrefixRuntime:
                     "DRAM State and Factor capacities must both be positive"
                 )
             if any(
-                tensor is None
-                for tensor in (factor_d, factor_k, factor_g, conv_inputs)
+                tensor is None for tensor in (factor_d, factor_k, factor_g, conv_inputs)
             ):
                 raise ValueError("DRAM Factor replicas require factor tensor pools")
             from sglang.srt.mem_cache.replayssm_prefix_dram import (
@@ -489,6 +507,21 @@ class ReplaySSMPrefixRuntime:
         )
         self._executor = None
         self._next_plan_epoch = 1
+        self._telemetry = {
+            "state_captures": 0,
+            "endpoint_state_captures": 0,
+            "factor_block_offers": 0,
+            "factor_tokens_offered": 0,
+            "reconciles": 0,
+            "incomplete_reconciles": 0,
+            "restore_compiles": 0,
+            "restore_executes": 0,
+            "state_loads": 0,
+            "factor_blocks_folded": 0,
+            "factor_tokens_folded": 0,
+            "recompute_blocks": 0,
+            "recompute_tokens": 0,
+        }
         if all(
             tensor is not None for tensor in (factor_d, factor_k, factor_g, conv_inputs)
         ):
@@ -543,6 +576,7 @@ class ReplaySSMPrefixRuntime:
             self._hbm_adapter.offer_state(
                 node=node, compatibility=compatibility, payload=payload
             )
+            self._telemetry["state_captures"] += 1
         return payload
 
     def capture_endpoint_state(
@@ -557,6 +591,7 @@ class ReplaySSMPrefixRuntime:
             self._hbm_adapter.offer_state(
                 node=node, compatibility=compatibility, payload=payload
             )
+            self._telemetry["endpoint_state_captures"] += 1
         return payload
 
     def offer_factor_block(
@@ -583,12 +618,17 @@ class ReplaySSMPrefixRuntime:
         except Exception:
             self._factor_store.release_cache(payload)
             raise
+        self._telemetry["factor_block_offers"] += 1
+        self._telemetry["factor_tokens_offered"] += payload.token_length
         return payload
 
     def reconcile(self, layout: ReplaySSMDesiredLayout) -> ReplaySSMRealizationResult:
         if layout.block != self.block:
             raise ValueError("desired layout uses a different prefix block size")
         result = self._realization.reconcile(layout)
+        self._telemetry["reconciles"] += 1
+        if not result.complete:
+            self._telemetry["incomplete_reconciles"] += 1
         if result.complete:
             self._realization.adapter.discard_offers()
         return result
@@ -611,6 +651,7 @@ class ReplaySSMPrefixRuntime:
             edges=tuple(edges),
             compatibility=compatibility,
         )
+        self._telemetry["restore_compiles"] += 1
         lease = self._catalog.acquire_many(program.replica_handles)
         return ReplaySSMPrefixRestoreExecution(program=program, lease=lease)
 
@@ -622,9 +663,30 @@ class ReplaySSMPrefixRuntime:
     ):
         if self._executor is None:
             raise RuntimeError("ReplaySSM mixed restore executor is not configured")
-        return self._executor.execute(
+        result = self._executor.execute(
             execution,
             active_slot=active_slot,
             recompute=recompute,
             dot_dtype=dot_dtype,
+        )
+        self._telemetry["restore_executes"] += 1
+        self._telemetry["state_loads"] += result.state_loads
+        self._telemetry["factor_blocks_folded"] += result.factor_blocks
+        self._telemetry["factor_tokens_folded"] += result.factor_tokens
+        self._telemetry["recompute_blocks"] += result.recompute_blocks
+        self._telemetry["recompute_tokens"] += result.recompute_tokens
+        return result
+
+    def telemetry(self) -> ReplaySSMPrefixRuntimeTelemetry:
+        snapshot = self._catalog.snapshot()
+        return ReplaySSMPrefixRuntimeTelemetry(
+            **self._telemetry,
+            replicas_hbm=sum(
+                record.handle.tier == ReplaySSMReplicaTier.HBM
+                for record in snapshot.records
+            ),
+            replicas_dram=sum(
+                record.handle.tier == ReplaySSMReplicaTier.DRAM
+                for record in snapshot.records
+            ),
         )
