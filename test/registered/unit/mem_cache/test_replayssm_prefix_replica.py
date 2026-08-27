@@ -1,0 +1,359 @@
+import pytest
+import torch
+from sglang.srt.configs.mamba_utils import Mamba2CacheParams, Mamba2StateShape
+from sglang.srt.environ import envs
+from sglang.srt.mem_cache.allocator.mamba import ReplaySSMFactorPageAllocator
+from sglang.srt.mem_cache.memory_pool import HybridReqToTokenPool
+from sglang.srt.mem_cache.replayssm_prefix_replica import (
+    ReplaySSMFactorBlockStore,
+    ReplaySSMHBMRealizationAdapter,
+    ReplaySSMPrefixRuntime,
+    ReplaySSMStateReplicaPool,
+)
+from sglang.srt.mem_cache.replayssm_prefix_runtime import (
+    ReplaySSMCompatibilityKey,
+    ReplaySSMDesiredLayout,
+    ReplaySSMLogicalEdgeId,
+    ReplaySSMLogicalNodeId,
+    ReplaySSMPrefixBlockConfig,
+    ReplaySSMRealizationManager,
+    ReplaySSMReplicaCatalog,
+    ReplaySSMReplicaKind,
+    ReplaySSMReplicaTier,
+    ReplaySSMRestoreCosts,
+    ReplaySSMRestoreMode,
+)
+from sglang.srt.server_args import ServerArgs
+
+
+def _compat():
+    return ReplaySSMCompatibilityKey(
+        model_id="qwen3.5-9b",
+        model_revision="r1",
+        tp_rank=0,
+        tp_size=1,
+        dtype="fp32",
+        layer_group="all-gdn",
+    )
+
+
+def _node(length):
+    return ReplaySSMLogicalNodeId("epoch-1", f"prefix-{length}", length)
+
+
+def _state_pool(capacity=2):
+    temporal = torch.randn(2, 4, 3, 5, 5)
+    conv = [torch.randn(2, 4, 9, 3)]
+    return ReplaySSMStateReplicaPool(
+        capacity=capacity, active_temporal=temporal, active_conv=conv
+    )
+
+
+def _frozen(allocator, owner, length, *, offset=0):
+    page = allocator.alloc(1, owner=owner)
+    assert page is not None
+    return allocator.freeze(page[0], owner=owner, offset=offset, length=length)
+
+
+def test_complete_state_replica_restores_temporal_and_conv_after_cache_eviction():
+    pool = _state_pool(capacity=1)
+    expected_temporal = pool.active_temporal[:, 2].clone()
+    expected_conv = pool.active_conv[0][:, 2].clone()
+    ref = pool.capture(2)
+    assert ref is not None
+    pool.acquire(ref)
+    pool.release_cache(ref)
+    assert pool.ref_counts(ref) == (0, 1)
+
+    pool.active_temporal[:, 1].zero_()
+    pool.active_conv[0][:, 1].zero_()
+    pool.restore(ref, active_slot=1)
+    torch.testing.assert_close(pool.active_temporal[:, 1], expected_temporal)
+    torch.testing.assert_close(pool.active_conv[0][:, 1], expected_conv)
+    pool.release_reader(ref)
+    assert not pool.is_live(ref)
+    assert pool.available_size() == 1
+
+
+def test_factor_block_uses_one_ref_per_unique_page_without_copying_spans():
+    allocator = ReplaySSMFactorPageAllocator(size=3)
+    first = _frozen(allocator, "first", 16)
+    second = _frozen(allocator, "second", 16)
+    store = ReplaySSMFactorBlockStore(allocator)
+    block = store.publish((first, second, first))
+    assert block.spans == (first, second, first)
+    assert block.token_length == 48
+    assert allocator.ref_counts(first) == (2, 0)
+    assert allocator.ref_counts(second) == (2, 0)
+
+    store.acquire(block)
+    assert allocator.ref_counts(first) == (2, 1)
+    assert allocator.ref_counts(second) == (2, 1)
+    store.release_cache(block)
+    allocator.release_cache(first)
+    allocator.release_cache(second)
+    assert store.is_live(block)
+    store.release_reader(block)
+    assert allocator.available_size() == 3
+
+
+def test_hbm_adapter_realizes_offered_state_and_factor_then_releases_on_retire():
+    state_pool = _state_pool(capacity=1)
+    allocator = ReplaySSMFactorPageAllocator(size=1)
+    factor_store = ReplaySSMFactorBlockStore(allocator)
+    adapter = ReplaySSMHBMRealizationAdapter(
+        state_pool=state_pool, factor_store=factor_store
+    )
+    catalog = ReplaySSMReplicaCatalog(
+        capacity=4, release_payload=adapter.release_record
+    )
+    manager = ReplaySSMRealizationManager(catalog=catalog, adapter=adapter)
+
+    state = state_pool.capture(1)
+    assert state is not None
+    edge = ReplaySSMLogicalEdgeId(_node(64), _node(80))
+    factor = factor_store.publish(
+        (_frozen(allocator, "tail", 16),), adopt_cache_refs=True
+    )
+    adapter.offer_state(node=_node(64), compatibility=_compat(), payload=state)
+    adapter.offer_factor(edge=edge, compatibility=_compat(), payload=factor)
+    desired = ReplaySSMDesiredLayout(
+        epoch=1,
+        namespace="epoch-1",
+        compatibility=_compat(),
+        block=ReplaySSMPrefixBlockConfig(64),
+        state_replicas={_node(64): frozenset({ReplaySSMReplicaTier.HBM})},
+        factor_replicas={edge: frozenset({ReplaySSMReplicaTier.HBM})},
+        endpoint_factors=frozenset({edge}),
+    )
+    result = manager.reconcile(desired)
+    assert result.complete
+    assert {record.handle.kind for record in catalog.snapshot().records} == {
+        ReplaySSMReplicaKind.STATE,
+        ReplaySSMReplicaKind.FACTOR,
+    }
+
+    empty = ReplaySSMDesiredLayout(
+        epoch=2,
+        namespace="epoch-1",
+        compatibility=_compat(),
+        block=ReplaySSMPrefixBlockConfig(64),
+        state_replicas={},
+        factor_replicas={},
+    )
+    assert manager.reconcile(empty).complete
+    assert state_pool.available_size() == 1
+    assert allocator.available_size() == 1
+
+
+def test_hbm_adapter_does_not_consume_offer_for_dram_request():
+    state_pool = _state_pool(capacity=1)
+    allocator = ReplaySSMFactorPageAllocator(size=1)
+    adapter = ReplaySSMHBMRealizationAdapter(
+        state_pool=state_pool,
+        factor_store=ReplaySSMFactorBlockStore(allocator),
+    )
+    catalog = ReplaySSMReplicaCatalog(
+        capacity=2, release_payload=adapter.release_record
+    )
+    manager = ReplaySSMRealizationManager(catalog=catalog, adapter=adapter)
+    state = state_pool.capture(1)
+    assert state is not None
+    adapter.offer_state(node=_node(64), compatibility=_compat(), payload=state)
+    result = manager.reconcile(
+        ReplaySSMDesiredLayout(
+            epoch=1,
+            namespace="epoch-1",
+            compatibility=_compat(),
+            block=ReplaySSMPrefixBlockConfig(64),
+            state_replicas={_node(64): frozenset({ReplaySSMReplicaTier.DRAM})},
+            factor_replicas={},
+        )
+    )
+    assert not result.complete
+    assert state_pool.available_size() == 0
+    adapter.discard_offers()
+    assert state_pool.available_size() == 1
+
+
+def test_hybrid_request_pool_allocates_prefix_runtime_only_when_enabled():
+    with envs.SGLANG_MAMBA_SSM_DTYPE.override("float32"):
+        shape = Mamba2StateShape.create(
+            tp_world_size=1,
+            intermediate_size=64,
+            n_groups=1,
+            num_heads=2,
+            head_dim=16,
+            state_size=16,
+            conv_kernel=4,
+        )
+        cache_params = Mamba2CacheParams(shape=shape, layers=[0])
+
+    common = {
+        "size": 2,
+        "mamba_size": 4,
+        "mamba_spec_state_size": 2,
+        "max_context_len": 64,
+        "device": "cpu",
+        "enable_memory_saver": False,
+        "cache_params": cache_params,
+        "mamba_layer_ids": [0],
+        "enable_mamba_extra_buffer": False,
+        "enable_linear_replayssm": True,
+        "linear_replayssm_cache_len": 16,
+        "linear_replayssm_factor_pool_mode": "dynamic",
+        "linear_replayssm_factor_pool_size": 4,
+        "enable_linear_replayssm_shared_checkpoint_prefix_cache": True,
+        "linear_replayssm_shared_checkpoint_pool_size": 2,
+        "linear_replayssm_recovery_endpoint_pool_size": 4,
+    }
+    baseline = HybridReqToTokenPool(**common)
+    assert baseline.replayssm_prefix_runtime is None
+
+    enabled = HybridReqToTokenPool(
+        **common,
+        enable_linear_replayssm_prefix_runtime=True,
+        linear_replayssm_prefix_block_size=64,
+    )
+    assert enabled.replayssm_prefix_runtime.block.block_size == 64
+    assert enabled.replayssm_prefix_runtime.state_capacity == 2
+    assert enabled.replayssm_prefix_runtime.catalog_capacity == 12
+
+
+def test_prefix_runtime_captures_reconciles_compiles_and_pins_state():
+    state_pool = _state_pool(capacity=1)
+    runtime = ReplaySSMPrefixRuntime(
+        prefix_block_size=64,
+        state_capacity=1,
+        factor_allocator=ReplaySSMFactorPageAllocator(size=2),
+        active_temporal=state_pool.active_temporal,
+        active_conv=state_pool.active_conv,
+    )
+    node = _node(64)
+    assert (
+        runtime.capture_state(node=node, compatibility=_compat(), active_slot=1)
+        is not None
+    )
+    layout = ReplaySSMDesiredLayout(
+        epoch=1,
+        namespace="epoch-1",
+        compatibility=_compat(),
+        block=ReplaySSMPrefixBlockConfig(64),
+        state_replicas={node: frozenset({ReplaySSMReplicaTier.HBM})},
+        factor_replicas={},
+    )
+    assert runtime.reconcile(layout).complete
+    with runtime.compile_restore(
+        root=_node(0),
+        edges=(ReplaySSMLogicalEdgeId(_node(0), node),),
+        compatibility=_compat(),
+        costs=ReplaySSMRestoreCosts(0.1, 1.0, 0.2, 0.5, 2.0),
+    ) as execution:
+        assert execution.program.steps[0].mode == ReplaySSMRestoreMode.LOAD_STATE
+        assert len(execution.records) == 1
+
+
+def test_prefix_runtime_factor_block_survives_plan_retire_until_restore_releases():
+    active = _state_pool(capacity=1)
+    allocator = ReplaySSMFactorPageAllocator(size=4)
+    runtime = ReplaySSMPrefixRuntime(
+        prefix_block_size=64,
+        state_capacity=1,
+        factor_allocator=allocator,
+        active_temporal=active.active_temporal,
+        active_conv=active.active_conv,
+    )
+    spans = tuple(_frozen(allocator, f"page-{index}", 16) for index in range(4))
+    edge = ReplaySSMLogicalEdgeId(_node(0), _node(64))
+    runtime.offer_factor_block(
+        edge=edge,
+        compatibility=_compat(),
+        spans=spans,
+        adopt_cache_refs=True,
+    )
+    desired = ReplaySSMDesiredLayout(
+        epoch=1,
+        namespace="epoch-1",
+        compatibility=_compat(),
+        block=ReplaySSMPrefixBlockConfig(64),
+        state_replicas={},
+        factor_replicas={edge: frozenset({ReplaySSMReplicaTier.HBM})},
+    )
+    assert runtime.reconcile(desired).complete
+    execution = runtime.compile_restore(
+        root=_node(0),
+        edges=(edge,),
+        compatibility=_compat(),
+        costs=ReplaySSMRestoreCosts(0.1, 1.0, 0.2, 0.5, 2.0),
+    )
+    assert execution.program.steps[1].mode == ReplaySSMRestoreMode.FOLD_FACTORS
+    assert len(execution.records) == 1
+
+    empty = ReplaySSMDesiredLayout(
+        epoch=2,
+        namespace="epoch-1",
+        compatibility=_compat(),
+        block=ReplaySSMPrefixBlockConfig(64),
+        state_replicas={},
+        factor_replicas={},
+    )
+    assert runtime.reconcile(empty).complete
+    assert allocator.available_size() == 0
+    execution.release()
+    assert allocator.available_size() == 4
+
+
+def _prefix_runtime_server_args(**overrides):
+    values = {
+        "model_path": "dummy",
+        "mamba_ssm_dtype": "float32",
+        "linear_attn_backend": "triton",
+        "linear_attn_decode_backend": "triton",
+        "enable_linear_replayssm": True,
+        "linear_replayssm_cache_len": 16,
+        "linear_replayssm_factor_pool_mode": "dynamic",
+        "enable_linear_replayssm_factor_prefix_cache": True,
+        "enable_linear_replayssm_shared_checkpoint_prefix_cache": True,
+        "enable_linear_replayssm_prefix_runtime": True,
+    }
+    values.update(overrides)
+    args = ServerArgs(**values)
+    args._mamba_cache_chunk_size = 64
+    return args
+
+
+@pytest.mark.parametrize("block_size", [None, 64, 128])
+def test_prefix_runtime_server_args_accept_aligned_block_sizes(block_size):
+    args = _prefix_runtime_server_args(linear_replayssm_prefix_block_size=block_size)
+    with envs.SGLANG_ENABLE_UNIFIED_RADIX_TREE.override(True):
+        args._handle_linear_attn_backend()
+
+
+def test_prefix_runtime_server_args_reject_misaligned_or_unscoped_block_size():
+    with (
+        pytest.raises(ValueError, match="mamba_cache_chunk_size"),
+        envs.SGLANG_ENABLE_UNIFIED_RADIX_TREE.override(True),
+    ):
+        _prefix_runtime_server_args(
+            linear_replayssm_prefix_block_size=48
+        )._handle_linear_attn_backend()
+
+    args = _prefix_runtime_server_args(
+        enable_linear_replayssm_prefix_runtime=False,
+        linear_replayssm_prefix_block_size=64,
+    )
+    with pytest.raises(ValueError, match="requires.*prefix-runtime"):
+        args._handle_linear_attn_backend()
+
+    args = _prefix_runtime_server_args(
+        enable_linear_replayssm_shared_checkpoint_prefix_cache=False
+    )
+    with pytest.raises(ValueError, match="requires.*shared-checkpoint"):
+        args._handle_linear_attn_backend()
+
+    args = _prefix_runtime_server_args()
+    with (
+        pytest.raises(ValueError, match="UNIFIED_RADIX_TREE"),
+        envs.SGLANG_ENABLE_UNIFIED_RADIX_TREE.override(False),
+    ):
+        args._handle_linear_attn_backend()

@@ -1,0 +1,510 @@
+"""HBM State and FactorBlock replicas for ReplaySSM prefix reconstruction."""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+from dataclasses import dataclass
+from typing import Self
+
+import torch
+from sglang.srt.mem_cache.allocator.mamba import ReplaySSMFactorSpan
+from sglang.srt.mem_cache.replayssm_prefix_runtime import (
+    ReplaySSMCompatibilityKey,
+    ReplaySSMDesiredLayout,
+    ReplaySSMLogicalEdgeId,
+    ReplaySSMLogicalNodeId,
+    ReplaySSMPrefixBlockConfig,
+    ReplaySSMRealizationManager,
+    ReplaySSMRealizationRequest,
+    ReplaySSMRealizationResult,
+    ReplaySSMReplicaCatalog,
+    ReplaySSMReplicaKind,
+    ReplaySSMReplicaRecord,
+    ReplaySSMReplicaSnapshot,
+    ReplaySSMReplicaSpec,
+    ReplaySSMReplicaTier,
+    ReplaySSMRestoreCosts,
+    ReplaySSMRestoreProgram,
+    ReplaySSMRestoreProgramCompiler,
+)
+
+
+@dataclass(frozen=True)
+class ReplaySSMStateReplicaRef:
+    slot_id: int
+    generation: int
+
+
+class ReplaySSMStateReplicaPool:
+    """Immutable complete recurrent States, including temporal and conv tensors."""
+
+    def __init__(
+        self,
+        *,
+        capacity: int,
+        active_temporal: torch.Tensor,
+        active_conv: list[torch.Tensor],
+    ) -> None:
+        if capacity < 1:
+            raise ValueError("State replica capacity must be positive")
+        if active_temporal.ndim < 3:
+            raise ValueError("active temporal State must include layer and slot axes")
+        if not active_conv:
+            raise ValueError("complete State requires at least one conv tensor")
+        self.capacity = capacity
+        self.active_temporal = active_temporal
+        self.active_conv = active_conv
+        self.temporal = torch.empty(
+            (active_temporal.shape[0], capacity + 1) + tuple(active_temporal.shape[2:]),
+            dtype=active_temporal.dtype,
+            device=active_temporal.device,
+        )
+        self.conv = [
+            torch.empty(
+                (tensor.shape[0], capacity + 1) + tuple(tensor.shape[2:]),
+                dtype=tensor.dtype,
+                device=tensor.device,
+            )
+            for tensor in active_conv
+        ]
+        self._generation = [0] * (capacity + 1)
+        self.clear()
+
+    def capture(self, active_slot: int) -> ReplaySSMStateReplicaRef | None:
+        """Capture one canonical active State and create one cache owner."""
+        if not self._free_slots:
+            return None
+        slot = self._free_slots.pop()
+        self._generation[slot] += 1
+        self.temporal[:, slot].copy_(
+            self.active_temporal[:, active_slot], non_blocking=True
+        )
+        for destination, source in zip(self.conv, self.active_conv):
+            destination[:, slot].copy_(source[:, active_slot], non_blocking=True)
+        self._cache_refs[slot] = 1
+        self._reader_refs[slot] = 0
+        return ReplaySSMStateReplicaRef(slot, self._generation[slot])
+
+    def restore(self, ref: ReplaySSMStateReplicaRef, *, active_slot: int) -> None:
+        self._validate(ref, allow_orphan=True)
+        self.active_temporal[:, active_slot].copy_(
+            self.temporal[:, ref.slot_id], non_blocking=True
+        )
+        for destination, source in zip(self.active_conv, self.conv):
+            destination[:, active_slot].copy_(source[:, ref.slot_id], non_blocking=True)
+
+    def acquire(self, ref: ReplaySSMStateReplicaRef) -> None:
+        self._validate(ref)
+        self._reader_refs[ref.slot_id] += 1
+
+    def release_reader(self, ref: ReplaySSMStateReplicaRef) -> None:
+        self._validate(ref, allow_orphan=True)
+        slot = ref.slot_id
+        if self._reader_refs[slot] == 0:
+            raise ValueError("State replica reader released twice")
+        self._reader_refs[slot] -= 1
+        self._maybe_reclaim(slot)
+
+    def add_cache_ref(self, ref: ReplaySSMStateReplicaRef) -> None:
+        self._validate(ref)
+        self._cache_refs[ref.slot_id] += 1
+
+    def release_cache(self, ref: ReplaySSMStateReplicaRef) -> None:
+        self._validate(ref, allow_orphan=True)
+        slot = ref.slot_id
+        if self._cache_refs[slot] == 0:
+            raise ValueError("State replica cache ref released twice")
+        self._cache_refs[slot] -= 1
+        self._maybe_reclaim(slot)
+
+    def is_live(self, ref: ReplaySSMStateReplicaRef) -> bool:
+        try:
+            self._validate(ref, allow_orphan=True)
+        except ValueError:
+            return False
+        return True
+
+    def ref_counts(self, ref: ReplaySSMStateReplicaRef) -> tuple[int, int]:
+        self._validate(ref, allow_orphan=True)
+        return self._cache_refs[ref.slot_id], self._reader_refs[ref.slot_id]
+
+    def available_size(self) -> int:
+        return len(self._free_slots)
+
+    def storage_bytes(self) -> int:
+        return self.temporal.numel() * self.temporal.element_size() + sum(
+            tensor.numel() * tensor.element_size() for tensor in self.conv
+        )
+
+    def clear(self) -> None:
+        for slot in range(1, self.capacity + 1):
+            self._generation[slot] += 1
+        self._free_slots = list(range(1, self.capacity + 1))
+        self._cache_refs = [0] * (self.capacity + 1)
+        self._reader_refs = [0] * (self.capacity + 1)
+
+    def _validate(
+        self, ref: ReplaySSMStateReplicaRef, *, allow_orphan: bool = False
+    ) -> None:
+        slot = ref.slot_id
+        if not 1 <= slot <= self.capacity:
+            raise ValueError("State replica slot is out of range")
+        if self._generation[slot] != ref.generation or slot in self._free_slots:
+            raise ValueError("stale State replica reference")
+        if not allow_orphan and self._cache_refs[slot] == 0:
+            raise ValueError("State replica has no cache owner")
+
+    def _maybe_reclaim(self, slot: int) -> None:
+        if self._cache_refs[slot] == 0 and self._reader_refs[slot] == 0:
+            self._free_slots.append(slot)
+
+
+@dataclass(frozen=True)
+class ReplaySSMFactorBlockRef:
+    """One logical FactorBlock backed by one or more immutable HBM pages."""
+
+    spans: tuple[ReplaySSMFactorSpan, ...]
+
+    def __post_init__(self) -> None:
+        if not self.spans or any(span.length < 1 for span in self.spans):
+            raise ValueError("FactorBlock requires non-empty immutable spans")
+
+    @property
+    def token_length(self) -> int:
+        return sum(span.length for span in self.spans)
+
+
+class ReplaySSMFactorBlockStore:
+    """Ownership operations for immutable FactorBlocks without payload copies."""
+
+    def __init__(self, factor_allocator) -> None:
+        self.factor_allocator = factor_allocator
+
+    def publish(
+        self,
+        spans: Iterable[ReplaySSMFactorSpan],
+        *,
+        adopt_cache_refs: bool = False,
+    ) -> ReplaySSMFactorBlockRef:
+        ref = ReplaySSMFactorBlockRef(tuple(spans))
+        pages = self._unique_pages(ref)
+        for span in pages:
+            if not self.factor_allocator.is_live(span):
+                raise ValueError("FactorBlock contains a stale page")
+            if adopt_cache_refs:
+                cache_refs, _ = self.factor_allocator.ref_counts(span)
+                if cache_refs == 0:
+                    raise ValueError("adopted FactorBlock page has no cache owner")
+        if not adopt_cache_refs:
+            acquired = []
+            try:
+                for span in pages:
+                    self.factor_allocator.add_cache_ref(span)
+                    acquired.append(span)
+            except Exception:
+                for span in acquired:
+                    self.factor_allocator.release_cache(span)
+                raise
+        return ref
+
+    def acquire(self, ref: ReplaySSMFactorBlockRef) -> None:
+        acquired = []
+        try:
+            for span in self._unique_pages(ref):
+                self.factor_allocator.acquire(span)
+                acquired.append(span)
+        except Exception:
+            for span in acquired:
+                self.factor_allocator.release_reader(span)
+            raise
+
+    def release_reader(self, ref: ReplaySSMFactorBlockRef) -> None:
+        for span in self._unique_pages(ref):
+            self.factor_allocator.release_reader(span)
+
+    def release_cache(self, ref: ReplaySSMFactorBlockRef) -> None:
+        for span in self._unique_pages(ref):
+            self.factor_allocator.release_cache(span)
+
+    def is_live(self, ref: ReplaySSMFactorBlockRef) -> bool:
+        return all(
+            self.factor_allocator.is_live(span) for span in self._unique_pages(ref)
+        )
+
+    @staticmethod
+    def _unique_pages(
+        ref: ReplaySSMFactorBlockRef,
+    ) -> tuple[ReplaySSMFactorSpan, ...]:
+        result = []
+        seen = set()
+        for span in ref.spans:
+            key = span.page_id, span.generation
+            if key not in seen:
+                seen.add(key)
+                result.append(span)
+        return tuple(result)
+
+
+class ReplaySSMHBMRealizationAdapter:
+    """Transfer offered HBM payload ownership into the replica catalog."""
+
+    def __init__(
+        self,
+        *,
+        state_pool: ReplaySSMStateReplicaPool,
+        factor_store: ReplaySSMFactorBlockStore,
+    ) -> None:
+        self.state_pool = state_pool
+        self.factor_store = factor_store
+        self._offers: dict[tuple, ReplaySSMReplicaSpec] = {}
+
+    def offer_state(
+        self,
+        *,
+        node: ReplaySSMLogicalNodeId,
+        compatibility: ReplaySSMCompatibilityKey,
+        payload: ReplaySSMStateReplicaRef,
+    ) -> None:
+        if not self.state_pool.is_live(payload):
+            raise ValueError("offered State replica is stale")
+        self._offer(
+            ReplaySSMReplicaSpec(
+                kind=ReplaySSMReplicaKind.STATE,
+                logical_id=node,
+                tier=ReplaySSMReplicaTier.HBM,
+                compatibility=compatibility,
+                payload=payload,
+            )
+        )
+
+    def offer_factor(
+        self,
+        *,
+        edge: ReplaySSMLogicalEdgeId,
+        compatibility: ReplaySSMCompatibilityKey,
+        payload: ReplaySSMFactorBlockRef,
+    ) -> None:
+        if payload.token_length != edge.token_length:
+            raise ValueError("FactorBlock length does not match its logical edge")
+        if not self.factor_store.is_live(payload):
+            raise ValueError("offered FactorBlock is stale")
+        self._offer(
+            ReplaySSMReplicaSpec(
+                kind=ReplaySSMReplicaKind.FACTOR,
+                logical_id=edge,
+                tier=ReplaySSMReplicaTier.HBM,
+                compatibility=compatibility,
+                payload=payload,
+            )
+        )
+
+    def prepare(
+        self,
+        request: ReplaySSMRealizationRequest,
+        snapshot: ReplaySSMReplicaSnapshot,
+    ) -> ReplaySSMReplicaSpec | None:
+        del snapshot
+        if request.tier != ReplaySSMReplicaTier.HBM:
+            return None
+        return self._offers.pop(self._request_key(request), None)
+
+    def validate(self, spec: ReplaySSMReplicaSpec) -> bool:
+        if spec.kind == ReplaySSMReplicaKind.STATE:
+            return isinstance(
+                spec.payload, ReplaySSMStateReplicaRef
+            ) and self.state_pool.is_live(spec.payload)
+        return isinstance(
+            spec.payload, ReplaySSMFactorBlockRef
+        ) and self.factor_store.is_live(spec.payload)
+
+    def release(self, spec: ReplaySSMReplicaSpec) -> None:
+        self._release_payload(spec.kind, spec.payload)
+
+    def release_record(self, record: ReplaySSMReplicaRecord) -> None:
+        if record.handle.tier != ReplaySSMReplicaTier.HBM:
+            raise ValueError("HBM Adapter cannot release a non-HBM replica")
+        self._release_payload(record.handle.kind, record.payload)
+
+    def discard_offers(self) -> None:
+        offers = tuple(self._offers.values())
+        self._offers.clear()
+        for spec in offers:
+            self.release(spec)
+
+    def _offer(self, spec: ReplaySSMReplicaSpec) -> None:
+        key = self._spec_key(spec)
+        previous = self._offers.get(key)
+        if previous is not None:
+            self.release(previous)
+        self._offers[key] = spec
+
+    @staticmethod
+    def _spec_key(spec: ReplaySSMReplicaSpec) -> tuple:
+        return spec.kind, spec.logical_id, spec.tier, spec.compatibility
+
+    @staticmethod
+    def _request_key(request: ReplaySSMRealizationRequest) -> tuple:
+        return (
+            request.kind,
+            request.logical_id,
+            request.tier,
+            request.compatibility,
+        )
+
+    def _release_payload(self, kind, payload) -> None:
+        if kind == ReplaySSMReplicaKind.STATE:
+            if not isinstance(payload, ReplaySSMStateReplicaRef):
+                raise TypeError("State replica payload has the wrong type")
+            self.state_pool.release_cache(payload)
+            return
+        if not isinstance(payload, ReplaySSMFactorBlockRef):
+            raise TypeError("Factor replica payload has the wrong type")
+        self.factor_store.release_cache(payload)
+
+
+class ReplaySSMPrefixRestoreExecution:
+    """One compiled restore program with every referenced replica pinned."""
+
+    def __init__(self, *, program: ReplaySSMRestoreProgram, lease) -> None:
+        self.program = program
+        self.lease = lease
+
+    @property
+    def records(self) -> tuple[ReplaySSMReplicaRecord, ...]:
+        return self.lease.records
+
+    def release(self) -> None:
+        self.lease.release()
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, exc_type, exc, traceback) -> None:
+        self.release()
+
+
+class ReplaySSMPrefixRuntime:
+    """Own scheduler-independent prefix replicas and compile safe restore work."""
+
+    def __init__(
+        self,
+        *,
+        prefix_block_size: int,
+        state_capacity: int,
+        factor_allocator,
+        active_temporal: torch.Tensor,
+        active_conv: list[torch.Tensor],
+    ) -> None:
+        self.block = ReplaySSMPrefixBlockConfig(prefix_block_size)
+        self._state_pool = ReplaySSMStateReplicaPool(
+            capacity=state_capacity,
+            active_temporal=active_temporal,
+            active_conv=active_conv,
+        )
+        self._factor_store = ReplaySSMFactorBlockStore(factor_allocator)
+        self._hbm_adapter = ReplaySSMHBMRealizationAdapter(
+            state_pool=self._state_pool,
+            factor_store=self._factor_store,
+        )
+        catalog_capacity = 2 * (state_capacity + factor_allocator.size)
+        self._catalog = ReplaySSMReplicaCatalog(
+            capacity=catalog_capacity,
+            release_payload=self._hbm_adapter.release_record,
+        )
+        self._realization = ReplaySSMRealizationManager(
+            catalog=self._catalog,
+            adapter=self._hbm_adapter,
+        )
+
+    @property
+    def state_capacity(self) -> int:
+        return self._state_pool.capacity
+
+    @property
+    def catalog_capacity(self) -> int:
+        return self._catalog.capacity
+
+    def capture_state(
+        self,
+        *,
+        node: ReplaySSMLogicalNodeId,
+        compatibility: ReplaySSMCompatibilityKey,
+        active_slot: int,
+    ) -> ReplaySSMStateReplicaRef | None:
+        if not self.block.is_boundary(node):
+            raise ValueError("regular State capture must be prefix-block aligned")
+        payload = self._state_pool.capture(active_slot)
+        if payload is not None:
+            self._hbm_adapter.offer_state(
+                node=node, compatibility=compatibility, payload=payload
+            )
+        return payload
+
+    def capture_endpoint_state(
+        self,
+        *,
+        node: ReplaySSMLogicalNodeId,
+        compatibility: ReplaySSMCompatibilityKey,
+        active_slot: int,
+    ) -> ReplaySSMStateReplicaRef | None:
+        payload = self._state_pool.capture(active_slot)
+        if payload is not None:
+            self._hbm_adapter.offer_state(
+                node=node, compatibility=compatibility, payload=payload
+            )
+        return payload
+
+    def offer_factor_block(
+        self,
+        *,
+        edge: ReplaySSMLogicalEdgeId,
+        compatibility: ReplaySSMCompatibilityKey,
+        spans: Iterable[ReplaySSMFactorSpan],
+        adopt_cache_refs: bool = False,
+        endpoint: bool = False,
+    ) -> ReplaySSMFactorBlockRef:
+        if endpoint:
+            if not self.block.is_boundary(edge.parent):
+                raise ValueError("endpoint Factor must start at a block boundary")
+            if edge.token_length >= self.block.block_size:
+                raise ValueError("endpoint Factor must be shorter than one block")
+        else:
+            self.block.validate_factor_block(edge)
+        payload = self._factor_store.publish(spans, adopt_cache_refs=adopt_cache_refs)
+        try:
+            self._hbm_adapter.offer_factor(
+                edge=edge, compatibility=compatibility, payload=payload
+            )
+        except Exception:
+            self._factor_store.release_cache(payload)
+            raise
+        return payload
+
+    def reconcile(self, layout: ReplaySSMDesiredLayout) -> ReplaySSMRealizationResult:
+        if layout.block != self.block:
+            raise ValueError("desired layout uses a different prefix block size")
+        return self._realization.reconcile(layout)
+
+    def snapshot(self) -> ReplaySSMReplicaSnapshot:
+        return self._catalog.snapshot()
+
+    def compile_restore(
+        self,
+        *,
+        root: ReplaySSMLogicalNodeId,
+        edges: Iterable[ReplaySSMLogicalEdgeId],
+        compatibility: ReplaySSMCompatibilityKey,
+        costs: ReplaySSMRestoreCosts,
+    ) -> ReplaySSMPrefixRestoreExecution:
+        snapshot = self._catalog.snapshot()
+        program = ReplaySSMRestoreProgramCompiler(costs).compile(
+            snapshot=snapshot,
+            root=root,
+            edges=tuple(edges),
+            compatibility=compatibility,
+        )
+        lease = self._catalog.acquire_many(program.replica_handles)
+        return ReplaySSMPrefixRestoreExecution(program=program, lease=lease)
+
+    def discard_unrealized_offers(self) -> None:
+        self._hbm_adapter.discard_offers()

@@ -2623,6 +2623,20 @@ class ServerArgs:
         "Maximum number of endpoint conv snapshots in the ReplaySSM recovery-bundle pool.",
         NS("exec.mamba"),
     ] = 64
+    enable_linear_replayssm_prefix_runtime: A[
+        bool,
+        "Enable the scheduler-independent tiered ReplaySSM prefix runtime. "
+        "This allocates an immutable complete-State replica pool and exposes "
+        "versioned desired-layout, replica-catalog, and restore-program contracts.",
+        NS("exec.mamba"),
+    ] = False
+    linear_replayssm_prefix_block_size: A[
+        Optional[int],
+        "Token granularity for persistent ReplaySSM prefix State/Factor decisions. "
+        "Defaults to mamba_cache_chunk_size and must be divisible by both the "
+        "kernel checkpoint granularity and --linear-replayssm-cache-len.",
+        NS("exec.mamba"),
+    ] = None
     linear_replayssm_factor_prefix_hit_mode: A[
         str,
         Arg(
@@ -6290,6 +6304,42 @@ class ServerArgs:
             raise ValueError(
                 "--linear-replayssm-factor-prefix-hit-mode=logical requires "
                 "--enable-linear-replayssm-shared-checkpoint-prefix-cache."
+            )
+
+        if self.enable_linear_replayssm_prefix_runtime:
+            if not self.enable_linear_replayssm_shared_checkpoint_prefix_cache:
+                raise ValueError(
+                    "--enable-linear-replayssm-prefix-runtime requires "
+                    "--enable-linear-replayssm-shared-checkpoint-prefix-cache."
+                )
+            if not envs.SGLANG_ENABLE_UNIFIED_RADIX_TREE.get():
+                raise ValueError(
+                    "--enable-linear-replayssm-prefix-runtime requires "
+                    "SGLANG_ENABLE_UNIFIED_RADIX_TREE=1."
+                )
+            prefix_block_size = (
+                self.linear_replayssm_prefix_block_size
+                if self.linear_replayssm_prefix_block_size is not None
+                else self.mamba_cache_chunk_size
+            )
+            if prefix_block_size < 1:
+                raise ValueError(
+                    "--linear-replayssm-prefix-block-size must be positive."
+                )
+            if prefix_block_size % self.linear_replayssm_cache_len != 0:
+                raise ValueError(
+                    "--linear-replayssm-prefix-block-size must be divisible by "
+                    "--linear-replayssm-cache-len."
+                )
+            if prefix_block_size % self.mamba_cache_chunk_size != 0:
+                raise ValueError(
+                    "--linear-replayssm-prefix-block-size must be divisible by "
+                    "mamba_cache_chunk_size."
+                )
+        elif self.linear_replayssm_prefix_block_size is not None:
+            raise ValueError(
+                "--linear-replayssm-prefix-block-size requires "
+                "--enable-linear-replayssm-prefix-runtime."
             )
 
         if self.linear_replayssm_metadata_mode in (

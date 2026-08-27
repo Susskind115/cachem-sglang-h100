@@ -762,6 +762,13 @@ class KVCacheConfigurator:
         max_num_reqs: int,
         extra_max_context_len: int,
     ) -> ReqToTokenPool:
+        if (
+            get_exec().mamba.enable_linear_replayssm_prefix_runtime
+            and self.hybrid_gdn_config is None
+        ):
+            raise ValueError(
+                "ReplaySSM prefix runtime currently supports GDN models only"
+            )
         # DSPARK/DFLASH commit routes through the backend fold (KDA-only); a
         # non-KDA model there would scatter a None intermediate_ssm and crash.
         _algo = (self.server_args.speculative_algorithm or "").upper()
@@ -811,6 +818,13 @@ class KVCacheConfigurator:
             ),
             linear_replayssm_recovery_endpoint_pool_size=(
                 get_exec().mamba.linear_replayssm_recovery_endpoint_pool_size
+            ),
+            enable_linear_replayssm_prefix_runtime=(
+                get_exec().mamba.enable_linear_replayssm_prefix_runtime
+            ),
+            linear_replayssm_prefix_block_size=(
+                get_exec().mamba.linear_replayssm_prefix_block_size
+                or self.server_args.mamba_cache_chunk_size
             ),
             mamba_envelope_layout=get_memory().enable_page_major_kv_layout,
             # ReplaySSM spec-verify is for linear-attn models (GDN fold or KDA

@@ -1258,6 +1258,8 @@ class HybridReqToTokenPool(ReqToTokenPool):
         enable_linear_replayssm_shared_checkpoint_prefix_cache: bool = False,
         linear_replayssm_shared_checkpoint_pool_size: int = 2,
         linear_replayssm_recovery_endpoint_pool_size: int = 64,
+        enable_linear_replayssm_prefix_runtime: bool = False,
+        linear_replayssm_prefix_block_size: Optional[int] = None,
         mamba_envelope_layout: bool = False,
         enable_linear_replayssm_spec: bool = False,
     ):
@@ -1296,6 +1298,10 @@ class HybridReqToTokenPool(ReqToTokenPool):
             linear_replayssm_recovery_endpoint_pool_size=(
                 linear_replayssm_recovery_endpoint_pool_size
             ),
+            enable_linear_replayssm_prefix_runtime=(
+                enable_linear_replayssm_prefix_runtime
+            ),
+            linear_replayssm_prefix_block_size=linear_replayssm_prefix_block_size,
             mamba_envelope_layout=mamba_envelope_layout,
             enable_linear_replayssm_spec=enable_linear_replayssm_spec,
             enable_linear_replayssm_conv_recovery=(
@@ -1320,6 +1326,8 @@ class HybridReqToTokenPool(ReqToTokenPool):
         enable_linear_replayssm_shared_checkpoint_prefix_cache: bool = False,
         linear_replayssm_shared_checkpoint_pool_size: int = 2,
         linear_replayssm_recovery_endpoint_pool_size: int = 64,
+        enable_linear_replayssm_prefix_runtime: bool = False,
+        linear_replayssm_prefix_block_size: Optional[int] = None,
         mamba_envelope_layout: bool = False,
         enable_linear_replayssm_spec: bool = False,
         enable_linear_replayssm_conv_recovery: bool = False,
@@ -1369,6 +1377,7 @@ class HybridReqToTokenPool(ReqToTokenPool):
         self.replayssm_logical_state_pool = None
         self.replayssm_virtual_state_store = None
         self.replayssm_resident_budget = None
+        self.replayssm_prefix_runtime = None
         self.req_index_to_replayssm_logical_cursor_mapping = None
         if enable_linear_replayssm_shared_checkpoint_prefix_cache:
             if self.replayssm_factor_page_allocator is None:
@@ -1428,6 +1437,31 @@ class HybridReqToTokenPool(ReqToTokenPool):
             req_pool_size = self.req_to_token.shape[0]
             self.req_index_to_replayssm_logical_cursor_mapping = torch.zeros(
                 req_pool_size, dtype=torch.int32, device=device
+            )
+
+        if enable_linear_replayssm_prefix_runtime:
+            if not enable_linear_replayssm_shared_checkpoint_prefix_cache:
+                raise ValueError(
+                    "ReplaySSM prefix runtime requires shared checkpoints"
+                )
+            if self.replayssm_factor_page_allocator is None:
+                raise ValueError("ReplaySSM prefix runtime requires dynamic factor pages")
+            if linear_replayssm_prefix_block_size is None:
+                raise ValueError("ReplaySSM prefix runtime requires a block size")
+            if linear_replayssm_prefix_block_size % linear_replayssm_cache_len != 0:
+                raise ValueError(
+                    "ReplaySSM prefix block size must align with factor pages"
+                )
+            from sglang.srt.mem_cache.replayssm_prefix_replica import (
+                ReplaySSMPrefixRuntime,
+            )
+
+            self.replayssm_prefix_runtime = ReplaySSMPrefixRuntime(
+                prefix_block_size=linear_replayssm_prefix_block_size,
+                state_capacity=linear_replayssm_shared_checkpoint_pool_size,
+                factor_allocator=self.replayssm_factor_page_allocator,
+                active_temporal=self.mamba_pool.mamba_cache.temporal,
+                active_conv=self.mamba_pool.mamba_cache.conv,
             )
 
         # Optional int8 checkpoint pool: the radix caches states here (int8) instead

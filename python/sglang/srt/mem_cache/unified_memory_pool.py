@@ -947,6 +947,8 @@ class UnifiedHybridReqToTokenPool(HybridReqToTokenPool):
         enable_linear_replayssm_shared_checkpoint_prefix_cache: bool = False,
         linear_replayssm_shared_checkpoint_pool_size: int = 2,
         linear_replayssm_recovery_endpoint_pool_size: int = 64,
+        enable_linear_replayssm_prefix_runtime: bool = False,
+        linear_replayssm_prefix_block_size: Optional[int] = None,
         enable_linear_replayssm_spec: bool = False,
     ):
         # mamba_envelope_layout / speculative_eagle_topk / enable_linear_replayssm /
@@ -957,6 +959,9 @@ class UnifiedHybridReqToTokenPool(HybridReqToTokenPool):
         assert not enable_linear_replayssm_shared_checkpoint_prefix_cache, (
             "ReplaySSM recovery bundles are not supported by the unified memory "
             "pool layout"
+        )
+        assert not enable_linear_replayssm_prefix_runtime, (
+            "ReplaySSM prefix runtime is not supported by the unified memory pool"
         )
         assert mamba_size == self._shared_mamba_size, (
             f"UnifiedHybridReqToTokenPool._init_mamba_pool: mamba_size={mamba_size} "
