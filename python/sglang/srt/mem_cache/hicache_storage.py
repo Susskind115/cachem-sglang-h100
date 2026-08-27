@@ -62,6 +62,8 @@ class PoolName(str, Enum):
     MAMBA = "mamba"
     SWA = "swa"
     INDEXER = "indexer"
+    REPLAYSSM_PREFIX_STATE = "replayssm_prefix_state"
+    REPLAYSSM_PREFIX_FACTOR = "replayssm_prefix_factor"
     # TODO(hzh0425): Current DeepSeek V4 pool naming is verbose; will be normalized to
     # 'COMPRESSED_KV / COMPRESSED_INDEXER / COMPRESSED_STATE' in the next PR.
     DEEPSEEK_V4_C4 = "deepseek_v4_c4"
@@ -107,6 +109,9 @@ class PoolTransfer:
     hit_policy: PoolHitPolicy = PoolHitPolicy.ALL_PAGES
     nodes_to_load: Optional[List[Any]] = None
     indices_from_pool: Optional[PoolName] = None
+    # Opaque pool-owned metadata for direct transfers whose logical object does
+    # not have a one-host-slot/one-device-slot representation.
+    context: Optional[Any] = None
 
 
 @dataclass(frozen=True)

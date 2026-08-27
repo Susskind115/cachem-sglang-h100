@@ -6,6 +6,8 @@ import math
 from dataclasses import dataclass
 
 import torch
+from sglang.srt.mem_cache.hicache_storage import PoolName, PoolTransfer
+from sglang.srt.mem_cache.memory_pool_host import PoolEntry
 from sglang.srt.mem_cache.replayssm_prefix_replica import (
     ReplaySSMFactorBlockRef,
     ReplaySSMFactorBlockStore,
@@ -32,6 +34,19 @@ def _synchronize_if_cuda(tensor: torch.Tensor) -> None:
 class ReplaySSMDRAMStateRef:
     slot_id: int
     generation: int
+
+
+@dataclass(frozen=True)
+class ReplaySSMStatePoolTransferContext:
+    hbm: ReplaySSMStateReplicaRef
+    dram: ReplaySSMDRAMStateRef
+
+
+@dataclass(frozen=True)
+class ReplaySSMFactorPoolTransferContext:
+    hbm: ReplaySSMFactorBlockRef | None
+    dram: ReplaySSMDRAMFactorBlockRef
+    destination_pages: tuple[int, ...] = ()
 
 
 class ReplaySSMDRAMStatePool:
@@ -65,7 +80,26 @@ class ReplaySSMDRAMStatePool:
             for tensor in hbm_pool.conv
         ]
         self._generation = [0] * (capacity + 1)
+        self._hicache_controller = None
+        self._hicache_entry = None
         self.clear()
+
+    def attach_hicache(self, controller) -> None:
+        if self._hicache_controller is controller:
+            return
+        if self._hicache_controller is not None:
+            raise RuntimeError("DRAM State pool is already attached to HiCache")
+        entry = PoolEntry(
+            name=PoolName.REPLAYSSM_PREFIX_STATE,
+            host_pool=self,
+            device_pool=self.hbm_pool,
+            layer_mapper=lambda _: None,
+            direct_backup_fn=self._backup_from_hbm,
+            direct_load_fn=self._load_to_hbm,
+        )
+        controller.register_direct_pool_entry(entry)
+        self._hicache_controller = controller
+        self._hicache_entry = entry
 
     def copy_from_hbm(
         self, source: ReplaySSMStateReplicaRef
@@ -74,30 +108,92 @@ class ReplaySSMDRAMStatePool:
             return None
         slot = self._free_slots.pop()
         self._generation[slot] += 1
-        self.temporal[:, slot].copy_(
-            self.hbm_pool.temporal[:, source.slot_id], non_blocking=True
-        )
-        for destination, source_tensor in zip(self.conv, self.hbm_pool.conv):
-            destination[:, slot].copy_(
-                source_tensor[:, source.slot_id], non_blocking=True
-            )
-        _synchronize_if_cuda(self.hbm_pool.temporal)
-        self._cache_refs[slot] = 1
+        destination = ReplaySSMDRAMStateRef(slot, self._generation[slot])
+        self._cache_refs[slot] = 0
         self._reader_refs[slot] = 0
-        return ReplaySSMDRAMStateRef(slot, self._generation[slot])
+        try:
+            self._transfer(
+                PoolTransfer(
+                    name=PoolName.REPLAYSSM_PREFIX_STATE,
+                    host_indices=torch.tensor([slot], dtype=torch.int64),
+                    device_indices=torch.tensor(
+                        [source.slot_id],
+                        dtype=torch.int64,
+                        device=self.hbm_pool.temporal.device,
+                    ),
+                    context=ReplaySSMStatePoolTransferContext(source, destination),
+                ),
+                to_host=True,
+            )
+        except Exception:
+            self._free_slots.append(slot)
+            raise
+        self._cache_refs[slot] = 1
+        return destination
 
     def copy_to_hbm(
         self, source: ReplaySSMDRAMStateRef
     ) -> ReplaySSMStateReplicaRef | None:
         self._validate(source)
-        result = self.hbm_pool.capture_from(
-            temporal=self.temporal,
-            conv=self.conv,
-            source_slot=source.slot_id,
+        destination = self.hbm_pool.reserve()
+        if destination is None:
+            return None
+        try:
+            self._transfer(
+                PoolTransfer(
+                    name=PoolName.REPLAYSSM_PREFIX_STATE,
+                    host_indices=torch.tensor([source.slot_id], dtype=torch.int64),
+                    device_indices=torch.tensor(
+                        [destination.slot_id],
+                        dtype=torch.int64,
+                        device=self.hbm_pool.temporal.device,
+                    ),
+                    context=ReplaySSMStatePoolTransferContext(destination, source),
+                ),
+                to_host=False,
+            )
+            return self.hbm_pool.publish_reserved(destination)
+        except Exception:
+            self.hbm_pool.discard_reserved(destination)
+            raise
+
+    def _transfer(self, transfer: PoolTransfer, *, to_host: bool) -> None:
+        if self._hicache_controller is not None:
+            self._hicache_controller.transfer_registered_pool(
+                self._hicache_entry, transfer, to_host=to_host, synchronize=True
+            )
+            return
+        callback = self._backup_from_hbm if to_host else self._load_to_hbm
+        callback(transfer)
+        _synchronize_if_cuda(self.hbm_pool.temporal)
+
+    def _backup_from_hbm(self, transfer: PoolTransfer) -> None:
+        context = transfer.context
+        if not isinstance(context, ReplaySSMStatePoolTransferContext):
+            raise TypeError("ReplaySSM State transfer context has the wrong type")
+        self.hbm_pool._validate(context.hbm)
+        self._validate(context.dram, allow_orphan=True)
+        self.temporal[:, context.dram.slot_id].copy_(
+            self.hbm_pool.temporal[:, context.hbm.slot_id], non_blocking=True
         )
-        if result is not None:
-            _synchronize_if_cuda(self.hbm_pool.temporal)
-        return result
+        for destination, source_tensor in zip(self.conv, self.hbm_pool.conv):
+            destination[:, context.dram.slot_id].copy_(
+                source_tensor[:, context.hbm.slot_id], non_blocking=True
+            )
+
+    def _load_to_hbm(self, transfer: PoolTransfer) -> None:
+        context = transfer.context
+        if not isinstance(context, ReplaySSMStatePoolTransferContext):
+            raise TypeError("ReplaySSM State transfer context has the wrong type")
+        self._validate(context.dram, allow_orphan=True)
+        self.hbm_pool._validate(context.hbm, allow_orphan=True)
+        self.hbm_pool.temporal[:, context.hbm.slot_id].copy_(
+            self.temporal[:, context.dram.slot_id], non_blocking=True
+        )
+        for destination, source_tensor in zip(self.hbm_pool.conv, self.conv):
+            destination[:, context.hbm.slot_id].copy_(
+                source_tensor[:, context.dram.slot_id], non_blocking=True
+            )
 
     def restore_to_active(
         self, source: ReplaySSMDRAMStateRef, *, active_slot: int
@@ -205,7 +301,26 @@ class ReplaySSMDRAMFactorPool:
         self.factor_g = self._host_tensor(factor_g, capacity, block_size, pin)
         self.conv_inputs = self._host_tensor(conv_inputs, capacity, block_size, pin)
         self._generation = [0] * (capacity + 1)
+        self._hicache_controller = None
+        self._hicache_entry = None
         self.clear()
+
+    def attach_hicache(self, controller) -> None:
+        if self._hicache_controller is controller:
+            return
+        if self._hicache_controller is not None:
+            raise RuntimeError("DRAM Factor pool is already attached to HiCache")
+        entry = PoolEntry(
+            name=PoolName.REPLAYSSM_PREFIX_FACTOR,
+            host_pool=self,
+            device_pool=self.factor_store,
+            layer_mapper=lambda _: None,
+            direct_backup_fn=self._backup_from_hbm,
+            direct_load_fn=self._load_to_hbm,
+        )
+        controller.register_direct_pool_entry(entry)
+        self._hicache_controller = controller
+        self._hicache_entry = entry
 
     @staticmethod
     def _host_tensor(template, capacity, block_size, pin):
@@ -225,33 +340,58 @@ class ReplaySSMDRAMFactorPool:
             return None
         slot = self._free_slots.pop()
         self._generation[slot] += 1
+        destination_ref = ReplaySSMDRAMFactorBlockRef(
+            slot, self._generation[slot], source.token_length
+        )
+        self._cache_refs[slot] = 0
+        self._reader_refs[slot] = 0
+        transfer = PoolTransfer(
+            name=PoolName.REPLAYSSM_PREFIX_FACTOR,
+            host_indices=torch.tensor([slot], dtype=torch.int64),
+            device_indices=torch.tensor(
+                [span.page_id for span in source.spans],
+                dtype=torch.int64,
+                device=self.factor_d_hbm.device,
+            ),
+            context=ReplaySSMFactorPoolTransferContext(source, destination_ref),
+        )
+        try:
+            self._transfer(transfer, to_host=True)
+        except Exception:
+            self._free_slots.append(slot)
+            raise
+        self._cache_refs[slot] = 1
+        return destination_ref
+
+    def _backup_from_hbm(self, transfer: PoolTransfer) -> None:
+        context = transfer.context
+        if not isinstance(context, ReplaySSMFactorPoolTransferContext):
+            raise TypeError("ReplaySSM Factor transfer context has the wrong type")
+        source = context.hbm
+        if source is None or not self.factor_store.is_live(source):
+            raise ValueError("ReplaySSM Factor transfer source is stale")
+        self._validate(context.dram, allow_orphan=True)
         offset = 0
         for span in source.spans:
             destination = slice(offset, offset + span.length)
             source_range = slice(span.offset, span.offset + span.length)
-            self.factor_d[:, slot, :, destination].copy_(
+            self.factor_d[:, context.dram.slot_id, :, destination].copy_(
                 self.factor_d_hbm[:, span.page_id, :, source_range],
                 non_blocking=True,
             )
-            self.factor_k[:, slot, :, destination].copy_(
+            self.factor_k[:, context.dram.slot_id, :, destination].copy_(
                 self.factor_k_hbm[:, span.page_id, :, source_range],
                 non_blocking=True,
             )
-            self.factor_g[:, slot, :, destination].copy_(
+            self.factor_g[:, context.dram.slot_id, :, destination].copy_(
                 self.factor_g_hbm[:, span.page_id, :, source_range],
                 non_blocking=True,
             )
-            self.conv_inputs[:, slot, :, destination].copy_(
+            self.conv_inputs[:, context.dram.slot_id, :, destination].copy_(
                 self.conv_inputs_hbm[:, span.page_id, :, source_range],
                 non_blocking=True,
             )
             offset += span.length
-        _synchronize_if_cuda(self.factor_d_hbm)
-        self._cache_refs[slot] = 1
-        self._reader_refs[slot] = 0
-        return ReplaySSMDRAMFactorBlockRef(
-            slot, self._generation[slot], source.token_length
-        )
 
     def stage_to_hbm(
         self, source: ReplaySSMDRAMFactorBlockRef
@@ -266,29 +406,27 @@ class ReplaySSMDRAMFactorPool:
         spans = []
         offset = 0
         try:
+            self._transfer(
+                PoolTransfer(
+                    name=PoolName.REPLAYSSM_PREFIX_FACTOR,
+                    host_indices=torch.tensor([source.slot_id], dtype=torch.int64),
+                    device_indices=torch.tensor(
+                        pages, dtype=torch.int64, device=self.factor_d_hbm.device
+                    ),
+                    context=ReplaySSMFactorPoolTransferContext(
+                        None, source, tuple(pages)
+                    ),
+                ),
+                to_host=False,
+            )
             for page in pages:
                 length = min(page_size, source.token_length - offset)
-                source_range = slice(offset, offset + length)
-                self.factor_d_hbm[:, page, :, :length].copy_(
-                    self.factor_d[:, source.slot_id, :, source_range], non_blocking=True
-                )
-                self.factor_k_hbm[:, page, :, :length].copy_(
-                    self.factor_k[:, source.slot_id, :, source_range], non_blocking=True
-                )
-                self.factor_g_hbm[:, page, :, :length].copy_(
-                    self.factor_g[:, source.slot_id, :, source_range], non_blocking=True
-                )
-                self.conv_inputs_hbm[:, page, :, :length].copy_(
-                    self.conv_inputs[:, source.slot_id, :, source_range],
-                    non_blocking=True,
-                )
                 spans.append(
                     self.factor_store.factor_allocator.freeze(
                         page, owner=owner, length=length
                     )
                 )
                 offset += length
-            _synchronize_if_cuda(self.factor_d_hbm)
             return self.factor_store.publish(spans, adopt_cache_refs=True)
         except Exception:
             frozen_pages = {span.page_id for span in spans}
@@ -298,6 +436,45 @@ class ReplaySSMDRAMFactorPool:
                 page for page in pages if page not in frozen_pages
             )
             raise
+
+    def _load_to_hbm(self, transfer: PoolTransfer) -> None:
+        context = transfer.context
+        if not isinstance(context, ReplaySSMFactorPoolTransferContext):
+            raise TypeError("ReplaySSM Factor transfer context has the wrong type")
+        self._validate(context.dram, allow_orphan=True)
+        offset = 0
+        for page in context.destination_pages:
+            length = min(
+                self.factor_d_hbm.shape[-2], context.dram.token_length - offset
+            )
+            source_range = slice(offset, offset + length)
+            self.factor_d_hbm[:, page, :, :length].copy_(
+                self.factor_d[:, context.dram.slot_id, :, source_range],
+                non_blocking=True,
+            )
+            self.factor_k_hbm[:, page, :, :length].copy_(
+                self.factor_k[:, context.dram.slot_id, :, source_range],
+                non_blocking=True,
+            )
+            self.factor_g_hbm[:, page, :, :length].copy_(
+                self.factor_g[:, context.dram.slot_id, :, source_range],
+                non_blocking=True,
+            )
+            self.conv_inputs_hbm[:, page, :, :length].copy_(
+                self.conv_inputs[:, context.dram.slot_id, :, source_range],
+                non_blocking=True,
+            )
+            offset += length
+
+    def _transfer(self, transfer: PoolTransfer, *, to_host: bool) -> None:
+        if self._hicache_controller is not None:
+            self._hicache_controller.transfer_registered_pool(
+                self._hicache_entry, transfer, to_host=to_host, synchronize=True
+            )
+            return
+        callback = self._backup_from_hbm if to_host else self._load_to_hbm
+        callback(transfer)
+        _synchronize_if_cuda(self.factor_d_hbm)
 
     def acquire(self, ref: ReplaySSMDRAMFactorBlockRef) -> None:
         self._validate(ref)
@@ -376,6 +553,10 @@ class ReplaySSMTieredRealizationAdapter:
         self.hbm = hbm
         self.dram_states = dram_states
         self.dram_factors = dram_factors
+
+    def attach_hicache(self, controller) -> None:
+        self.dram_states.attach_hicache(controller)
+        self.dram_factors.attach_hicache(controller)
 
     def prepare(
         self,

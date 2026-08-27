@@ -6290,10 +6290,16 @@ class ServerArgs:
                     "--enable-linear-replayssm-factor-prefix-cache requires the "
                     "radix cache to be enabled."
                 )
-            if self.enable_hierarchical_cache:
+            prefix_runtime_hicache = (
+                self.enable_linear_replayssm_prefix_runtime
+                and self.enable_linear_replayssm_prefix_dram
+                and envs.SGLANG_ENABLE_UNIFIED_RADIX_TREE.get()
+            )
+            if self.enable_hierarchical_cache and not prefix_runtime_hicache:
                 raise ValueError(
                     "--enable-linear-replayssm-factor-prefix-cache does not yet "
-                    "support HiCache because frozen factor spans are device-only."
+                    "support HiCache unless the tiered ReplaySSM prefix runtime "
+                    "is enabled."
                 )
         elif self.linear_replayssm_factor_prefix_hit_mode != "eager":
             raise ValueError(

@@ -20,6 +20,7 @@ from sglang.srt.mem_cache.unified_cache.components.mamba_component import (
     MambaComponent,
 )
 from sglang.srt.mem_cache.unified_cache.components.tree_component import (
+    CacheTransferPhase,
     ComponentType,
     EvictLayer,
 )
@@ -32,6 +33,27 @@ def _conv_recovery_pools(conv, factor_d):
     return (
         torch.randn(layers, pages, conv_dim, factor_d.shape[-2]),
         torch.randn(layers, pages, conv_dim, window),
+    )
+
+
+@pytest.mark.parametrize(
+    "metadata_key",
+    [
+        mamba_component._REPLAYSSM_RECOVERY_BUNDLE_KEY,
+        mamba_component._REPLAYSSM_VIRTUAL_STATE_KEY,
+    ],
+)
+def test_hicache_does_not_backup_logical_replayssm_ids_as_physical_slots(
+    metadata_key,
+):
+    node = UnifiedTreeNode((ComponentType.FULL, ComponentType.MAMBA))
+    cd = node.component_data[ComponentType.MAMBA]
+    cd.value = torch.tensor([32], dtype=torch.int64)
+    cd.metadata[metadata_key] = object()
+    component = object.__new__(MambaComponent)
+
+    assert (
+        component.build_hicache_transfers(node, CacheTransferPhase.BACKUP_HOST) is None
     )
 
 

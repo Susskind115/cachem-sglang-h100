@@ -426,6 +426,22 @@ def test_prefix_runtime_server_args_accept_aligned_block_sizes(block_size):
         args._handle_linear_attn_backend()
 
 
+def test_tiered_prefix_runtime_allows_hicache_but_device_only_mode_does_not():
+    args = _prefix_runtime_server_args(
+        enable_hierarchical_cache=True,
+        enable_linear_replayssm_prefix_dram=True,
+    )
+    with envs.SGLANG_ENABLE_UNIFIED_RADIX_TREE.override(True):
+        args._handle_linear_attn_backend()
+
+    args = _prefix_runtime_server_args(
+        enable_hierarchical_cache=True,
+        enable_linear_replayssm_prefix_runtime=False,
+    )
+    with pytest.raises(ValueError, match="does not yet support HiCache"):
+        args._handle_linear_attn_backend()
+
+
 def test_prefix_runtime_server_args_reject_misaligned_or_unscoped_block_size():
     with (
         pytest.raises(ValueError, match="mamba_cache_chunk_size"),

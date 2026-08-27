@@ -87,18 +87,48 @@ class ReplaySSMStateReplicaPool:
         source_slot: int,
     ) -> ReplaySSMStateReplicaRef | None:
         """Copy a complete State from another tier into this immutable pool."""
-        if not self._free_slots:
-            return None
         if len(conv) != len(self.conv):
             raise ValueError("State source has the wrong conv tensor count")
+        reserved = self.reserve()
+        if reserved is None:
+            return None
+        try:
+            self.temporal[:, reserved.slot_id].copy_(
+                temporal[:, source_slot], non_blocking=True
+            )
+            for destination, source in zip(self.conv, conv):
+                destination[:, reserved.slot_id].copy_(
+                    source[:, source_slot], non_blocking=True
+                )
+            return self.publish_reserved(reserved)
+        except Exception:
+            self.discard_reserved(reserved)
+            raise
+
+    def reserve(self) -> ReplaySSMStateReplicaRef | None:
+        """Reserve an unpublished slot for a transactional transfer."""
+        if not self._free_slots:
+            return None
         slot = self._free_slots.pop()
         self._generation[slot] += 1
-        self.temporal[:, slot].copy_(temporal[:, source_slot], non_blocking=True)
-        for destination, source in zip(self.conv, conv):
-            destination[:, slot].copy_(source[:, source_slot], non_blocking=True)
-        self._cache_refs[slot] = 1
+        self._cache_refs[slot] = 0
         self._reader_refs[slot] = 0
         return ReplaySSMStateReplicaRef(slot, self._generation[slot])
+
+    def publish_reserved(
+        self, ref: ReplaySSMStateReplicaRef
+    ) -> ReplaySSMStateReplicaRef:
+        self._validate(ref, allow_orphan=True)
+        if self._cache_refs[ref.slot_id] or self._reader_refs[ref.slot_id]:
+            raise ValueError("reserved State slot already has owners")
+        self._cache_refs[ref.slot_id] = 1
+        return ref
+
+    def discard_reserved(self, ref: ReplaySSMStateReplicaRef) -> None:
+        self._validate(ref, allow_orphan=True)
+        if self._cache_refs[ref.slot_id] or self._reader_refs[ref.slot_id]:
+            raise ValueError("owned State slot cannot be discarded as reserved")
+        self._free_slots.append(ref.slot_id)
 
     def restore(self, ref: ReplaySSMStateReplicaRef, *, active_slot: int) -> None:
         self._validate(ref, allow_orphan=True)
@@ -564,6 +594,15 @@ class ReplaySSMPrefixRuntime:
     @property
     def dram_factor_capacity(self) -> int:
         return 0 if self._dram_factor_pool is None else self._dram_factor_pool.capacity
+
+    def attach_hicache(self, controller) -> bool:
+        """Route prefix tier migration through an attached HiCache controller."""
+        adapter = self._realization.adapter
+        attach = getattr(adapter, "attach_hicache", None)
+        if attach is None:
+            return False
+        attach(controller)
+        return True
 
     def capture_state(
         self,

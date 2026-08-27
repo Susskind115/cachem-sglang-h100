@@ -179,6 +179,7 @@ class HybridCacheController(BaseHiCacheController):
     ):
         startup_storage_backend = storage_backend
         self.extra_host_mem_release_queues: dict[PoolName, Queue[torch.Tensor]] = {}
+        self.direct_pool_entries: dict[PoolName, PoolEntry] = {}
         super().__init__(
             token_to_kv_pool_allocator=token_to_kv_pool_allocator,
             mem_pool_host=mem_pool_host,
@@ -241,6 +242,64 @@ class HybridCacheController(BaseHiCacheController):
             self.extra_host_mem_release_queues.setdefault(entry.name, Queue())
         if self.enable_storage and self.storage_backend is not None:
             self.storage_backend.register_mem_host_pool_v2(entry.host_pool, entry.name)
+
+    def register_direct_pool_entry(self, entry: PoolEntry) -> None:
+        """Register a pool whose indices are independent of the anchor KV pool."""
+        previous = self.direct_pool_entries.get(entry.name)
+        if previous is entry:
+            return
+        if previous is not None:
+            raise ValueError(f"Direct HiCache pool {entry.name} is already registered.")
+        if entry.direct_backup_fn is None or entry.direct_load_fn is None:
+            raise ValueError("Direct HiCache pools require backup and load callbacks.")
+        self.direct_pool_entries[entry.name] = entry
+
+    def transfer_registered_pool(
+        self,
+        entry: PoolEntry,
+        transfer: PoolTransfer,
+        *,
+        to_host: bool,
+        synchronize: bool = True,
+    ) -> HiCacheAck:
+        """Run one pool-owned copy on HiCache's D2H or H2D transfer stream."""
+        if self.direct_pool_entries.get(entry.name) is not entry:
+            raise ValueError(f"Direct HiCache pool {entry.name} is not registered.")
+        if transfer.name != entry.name:
+            raise ValueError("PoolTransfer name does not match its registered PoolEntry.")
+
+        callback = entry.direct_backup_fn if to_host else entry.direct_load_fn
+        stream = self.write_stream if to_host else self.load_stream
+        start_event = device_module.Event()
+        ack_start_event, ack_finish_event, timing_enabled = make_timing_event_pair()
+        start_event.record()
+        with device_module.stream(stream):
+            start_event.wait(stream)
+            ack_start_event.record()
+            callback(transfer)
+            ack_finish_event.record()
+            self._record_transfer_indices_on_stream(
+                stream,
+                transfer.host_indices
+                if transfer.host_indices is not None
+                else torch.empty(0),
+                transfer.device_indices
+                if transfer.device_indices is not None
+                else torch.empty(0),
+            )
+        if synchronize:
+            ack_finish_event.synchronize()
+        host_count = (
+            0 if transfer.host_indices is None else int(transfer.host_indices.numel())
+        )
+        return HiCacheAck(
+            start_event=ack_start_event,
+            finish_event=ack_finish_event,
+            node_ids=[],
+            num_tokens=host_count,
+            timing_enabled=timing_enabled,
+            num_tokens_by_pool={entry.name.value: host_count},
+        )
 
     @staticmethod
     def parse_storage_backend_extra_config(

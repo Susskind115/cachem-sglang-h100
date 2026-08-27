@@ -1535,6 +1535,10 @@ class PoolEntry:
     # When None, fall back to entry.device_pool.alloc/free.
     device_alloc_fn: Optional[Callable] = None
     device_free_fn: Optional[Callable] = None
+    # Direct-pool callbacks bypass the anchor KV allocation path while still
+    # using HybridCacheController's transfer streams and events.
+    direct_backup_fn: Optional[Callable[[Any], None]] = None
+    direct_load_fn: Optional[Callable[[Any], None]] = None
 
 
 class HostPoolGroup:

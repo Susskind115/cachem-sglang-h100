@@ -355,6 +355,11 @@ class UnifiedRadixCache(BasePrefixCache):
             storage_extra_config=storage_extra_config,
             storage_prefetch_threshold=storage_prefetch_threshold,
         )
+        prefix_runtime = getattr(
+            params.req_to_token_pool, "replayssm_prefix_runtime", None
+        )
+        if prefix_runtime is not None:
+            prefix_runtime.attach_hicache(self.cache_controller)
         # Tag HiCache enablement on the TreeCore.
         if self.cache_controller is not None:
             self.tree_core.set_hicache_enabled()

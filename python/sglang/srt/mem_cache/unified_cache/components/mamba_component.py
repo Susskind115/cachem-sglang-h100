@@ -988,7 +988,13 @@ class MambaComponent(TreeComponent):
 
         if phase == CacheTransferPhase.BACKUP_HOST:
             cd = node.component_data[ct]
-            if cd.value is None:
+            if cd.value is None or any(
+                cd.metadata.get(key) is not None
+                for key in (
+                    _REPLAYSSM_RECOVERY_BUNDLE_KEY,
+                    _REPLAYSSM_VIRTUAL_STATE_KEY,
+                )
+            ):
                 return None
             return [
                 PoolTransfer(

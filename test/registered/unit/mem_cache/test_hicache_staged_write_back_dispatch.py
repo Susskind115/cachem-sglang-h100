@@ -888,6 +888,83 @@ class TestHiCacheStagedWriteBackDispatch(unittest.TestCase):
         controller.move_indices.assert_called_once()
         self.assertEqual(captured["host_indices"].device.type, "cpu")
 
+    def test_direct_pool_transfer_uses_registered_entry_stream_and_events(self):
+        calls = []
+
+        class Event:
+            def __init__(self, name):
+                self.name = name
+
+            def record(self):
+                calls.append(("record", self.name))
+
+            def wait(self, stream):
+                calls.append(("wait", self.name, stream))
+
+            def synchronize(self):
+                calls.append(("synchronize", self.name))
+
+        class DeviceModule:
+            @staticmethod
+            def Event():
+                return Event("dependency")
+
+            @staticmethod
+            @contextmanager
+            def stream(stream):
+                calls.append(("enter", stream))
+                yield
+                calls.append(("exit", stream))
+
+        entry = PoolEntry(
+            name=PoolName.REPLAYSSM_PREFIX_FACTOR,
+            host_pool=object(),
+            device_pool=object(),
+            layer_mapper=lambda _: None,
+            direct_backup_fn=lambda transfer: calls.append(
+                ("backup", transfer.context)
+            ),
+            direct_load_fn=lambda transfer: calls.append(("load", transfer.context)),
+        )
+        controller = HybridCacheController.__new__(HybridCacheController)
+        controller.direct_pool_entries = {}
+        controller.write_stream = "write-stream"
+        controller.load_stream = "load-stream"
+        controller._record_transfer_indices_on_stream = mock.Mock()
+        controller.register_direct_pool_entry(entry)
+        controller.register_direct_pool_entry(entry)
+        transfer = PoolTransfer(
+            name=entry.name,
+            host_indices=_indices(1, 2),
+            device_indices=_indices(3, 5),
+            context="factor-block",
+        )
+
+        with (
+            mock.patch.object(hybrid_cache_controller, "device_module", DeviceModule),
+            mock.patch.object(
+                hybrid_cache_controller,
+                "make_timing_event_pair",
+                return_value=(Event("timing-start"), Event("timing-finish"), True),
+            ),
+        ):
+            ack = controller.transfer_registered_pool(
+                entry, transfer, to_host=True, synchronize=True
+            )
+            controller.transfer_registered_pool(
+                entry, transfer, to_host=False, synchronize=True
+            )
+
+        self.assertIn(("wait", "dependency", "write-stream"), calls)
+        self.assertIn(("wait", "dependency", "load-stream"), calls)
+        self.assertIn(("backup", "factor-block"), calls)
+        self.assertIn(("load", "factor-block"), calls)
+        self.assertIn(("synchronize", "timing-finish"), calls)
+        self.assertEqual(
+            ack.num_tokens_by_pool, {PoolName.REPLAYSSM_PREFIX_FACTOR.value: 1}
+        )
+        self.assertEqual(controller._record_transfer_indices_on_stream.call_count, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

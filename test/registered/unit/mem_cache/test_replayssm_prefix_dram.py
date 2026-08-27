@@ -1,5 +1,8 @@
+import pytest
 import torch
+
 from sglang.srt.mem_cache.allocator.mamba import ReplaySSMFactorPageAllocator
+from sglang.srt.mem_cache.hicache_storage import PoolName
 from sglang.srt.mem_cache.replayssm_prefix_dram import (
     ReplaySSMDRAMFactorPool,
     ReplaySSMDRAMStatePool,
@@ -53,6 +56,27 @@ def _freeze(allocator, owner, length):
     allocation = allocator.alloc(1, owner=owner)
     assert allocation is not None
     return allocator.freeze(allocation[0], owner=owner, length=length)
+
+
+class _DirectTransferController:
+    def __init__(self):
+        self.entries = {}
+        self.transfers = []
+        self.fail = False
+
+    def register_direct_pool_entry(self, entry):
+        previous = self.entries.get(entry.name)
+        assert previous is None or previous is entry
+        self.entries[entry.name] = entry
+
+    def transfer_registered_pool(self, entry, transfer, *, to_host, synchronize):
+        assert self.entries[entry.name] is entry
+        assert synchronize
+        self.transfers.append((transfer, to_host))
+        if self.fail:
+            raise RuntimeError("injected direct transfer failure")
+        callback = entry.direct_backup_fn if to_host else entry.direct_load_fn
+        callback(transfer)
 
 
 def test_complete_state_roundtrips_through_dram_and_restores_active_slot():
@@ -131,6 +155,92 @@ def test_factor_block_roundtrips_through_dram_and_staging_pages():
     dram.release_cache(host)
     assert allocator.available_size() == 4
     assert dram.available_size() == 2
+
+
+def test_factor_block_uses_registered_hicache_transfer_without_flattening_pages():
+    allocator, store, dram, *_ = _factor_pools()
+    controller = _DirectTransferController()
+    dram.attach_hicache(controller)
+    dram.attach_hicache(controller)
+    assert set(controller.entries) == {PoolName.REPLAYSSM_PREFIX_FACTOR}
+
+    spans = (_freeze(allocator, "first", 4), _freeze(allocator, "second", 4))
+    source = store.publish(spans, adopt_cache_refs=True)
+    host = dram.copy_from_hbm(source)
+    assert host is not None
+    backup, to_host = controller.transfers[-1]
+    assert to_host
+    assert backup.host_indices.tolist() == [host.slot_id]
+    assert backup.device_indices.tolist() == [span.page_id for span in spans]
+
+    store.release_cache(source)
+    dram.acquire(host)
+    dram.release_cache(host)
+    staged = dram.stage_to_hbm(host)
+    assert staged is not None
+    load, to_host = controller.transfers[-1]
+    assert not to_host
+    assert load.host_indices.tolist() == [host.slot_id]
+    assert len(load.device_indices) == 2
+    store.release_cache(staged)
+    dram.release_reader(host)
+    assert dram.available_size() == 2
+
+
+def test_failed_hicache_transfer_does_not_publish_or_leak_reserved_replica():
+    allocator, _, _, factor_d, factor_k, factor_g, conv_inputs = _factor_pools()
+    temporal = torch.randn(1, 3, 2, 3, 4)
+    conv = [torch.randn(1, 3, 5, 3)]
+    runtime = ReplaySSMPrefixRuntime(
+        prefix_block_size=8,
+        state_capacity=1,
+        factor_allocator=allocator,
+        active_temporal=temporal,
+        active_conv=conv,
+        factor_d=factor_d,
+        factor_k=factor_k,
+        factor_g=factor_g,
+        conv_inputs=conv_inputs,
+        dram_state_capacity=1,
+        dram_factor_capacity=1,
+    )
+    controller = _DirectTransferController()
+    assert runtime.attach_hicache(controller)
+    assert set(controller.entries) == {
+        PoolName.REPLAYSSM_PREFIX_STATE,
+        PoolName.REPLAYSSM_PREFIX_FACTOR,
+    }
+    compatibility = ReplaySSMCompatibilityKey(
+        model_id="qwen3.5-9b",
+        model_revision="r1",
+        tp_rank=0,
+        tp_size=1,
+        dtype="fp32",
+        layer_group="all-gdn",
+    )
+    node = ReplaySSMLogicalNodeId("failure", "node-8", 8)
+    assert (
+        runtime.capture_state(node=node, compatibility=compatibility, active_slot=1)
+        is not None
+    )
+    desired = ReplaySSMDesiredLayout(
+        epoch=1,
+        namespace="failure",
+        compatibility=compatibility,
+        block=ReplaySSMPrefixBlockConfig(8),
+        state_replicas={node: frozenset({ReplaySSMReplicaTier.DRAM})},
+        factor_replicas={},
+    )
+
+    controller.fail = True
+    with pytest.raises(RuntimeError, match="injected direct transfer failure"):
+        runtime.reconcile(desired)
+    assert runtime.snapshot().records == ()
+    assert runtime._dram_state_pool.available_size() == 1
+
+    controller.fail = False
+    assert runtime.reconcile(desired).complete
+    assert len(runtime.snapshot().records) == 1
 
 
 def test_runtime_atomically_realizes_and_migrates_dual_tier_replicas():
