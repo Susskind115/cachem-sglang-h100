@@ -385,6 +385,19 @@ def test_static_all_state_uses_state_stride_on_finer_factor_edges():
     }
 
 
+def test_static_recompute_policy_requests_no_persistent_replicas():
+    edges = tuple(_edge(start, start + 16) for start in range(0, 64, 16))
+    layout = ReplaySSMStaticLayoutAdapter.build(
+        policy=ReplaySSMStaticPolicy.RECOMPUTE,
+        epoch=6,
+        block=ReplaySSMPrefixBlockConfig(16, state_stride=64),
+        edges=edges,
+        compatibility=_compat(),
+    )
+    assert layout.state_replicas == {}
+    assert layout.factor_replicas == {}
+
+
 class _RealizationAdapter:
     def __init__(self, *, pending_payloads=()):
         self.pending_payloads = set(pending_payloads)

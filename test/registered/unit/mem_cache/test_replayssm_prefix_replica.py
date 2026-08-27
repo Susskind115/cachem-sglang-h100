@@ -480,6 +480,13 @@ def test_prefix_runtime_server_args_reject_misaligned_or_unscoped_block_size():
     with pytest.raises(ValueError, match="requires.*prefix-runtime"):
         args._handle_linear_attn_backend()
 
+    args = _prefix_runtime_server_args(
+        enable_linear_replayssm_prefix_runtime=False,
+        linear_replayssm_prefix_static_policy="recompute",
+    )
+    with pytest.raises(ValueError, match="requires.*prefix-runtime"):
+        args._handle_linear_attn_backend()
+
 
 def test_mamba_cache_chunk_size_uses_fla_default_when_model_value_is_none(
     monkeypatch,

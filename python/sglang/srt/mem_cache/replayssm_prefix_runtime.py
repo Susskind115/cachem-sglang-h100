@@ -467,6 +467,7 @@ class ReplaySSMStaticPolicy(str, Enum):
     ALL_STATE = "all_state"
     ALL_FACTOR = "all_factor"
     PERIODIC = "periodic"
+    RECOMPUTE = "recompute"
 
 
 class ReplaySSMStaticLayoutAdapter:
@@ -517,7 +518,7 @@ class ReplaySSMStaticLayoutAdapter:
                 states[edge.child] = frozenset({tier})
                 if partial:
                     endpoint_states.add(edge.child)
-            else:
+            elif policy != ReplaySSMStaticPolicy.RECOMPUTE:
                 factors[edge] = frozenset({tier})
                 if partial:
                     endpoint_factors.add(edge)

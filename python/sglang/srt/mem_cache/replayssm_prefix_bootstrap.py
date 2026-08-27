@@ -71,8 +71,15 @@ def build_replayssm_prefix_restore_requests(batch, model_runner):
         edges = tuple(
             ReplaySSMLogicalEdgeId(parent, child) for parent, child in pairwise(nodes)
         )
+        policy = ReplaySSMStaticPolicy(
+            getattr(
+                model_runner.server_args,
+                "linear_replayssm_prefix_static_policy",
+                ReplaySSMStaticPolicy.ALL_FACTOR.value,
+            )
+        )
         layout = ReplaySSMStaticLayoutAdapter.build(
-            policy=ReplaySSMStaticPolicy.ALL_FACTOR,
+            policy=policy,
             epoch=runtime.allocate_plan_epoch(),
             block=runtime.block,
             edges=edges,

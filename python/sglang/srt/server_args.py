@@ -2643,6 +2643,12 @@ class ServerArgs:
         "FactorBlock size and the kernel checkpoint granularity.",
         NS("exec.mamba"),
     ] = None
+    linear_replayssm_prefix_static_policy: A[
+        Literal["all_factor", "recompute"],
+        "Temporary control placement used before Planner V2 is connected. "
+        "The recompute policy requests no persistent recurrent replicas.",
+        NS("exec.mamba"),
+    ] = "all_factor"
     enable_linear_replayssm_prefix_dram: A[
         bool,
         "Enable pinned-DRAM State and FactorBlock replicas for the ReplaySSM prefix runtime.",
@@ -6380,9 +6386,10 @@ class ServerArgs:
         elif (
             self.linear_replayssm_prefix_block_size is not None
             or self.linear_replayssm_prefix_state_stride is not None
+            or self.linear_replayssm_prefix_static_policy != "all_factor"
         ):
             raise ValueError(
-                "A ReplaySSM prefix granularity option requires "
+                "A ReplaySSM prefix runtime option requires "
                 "--enable-linear-replayssm-prefix-runtime."
             )
         if self.enable_linear_replayssm_prefix_dram:
