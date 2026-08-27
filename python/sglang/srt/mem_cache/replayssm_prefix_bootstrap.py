@@ -62,7 +62,11 @@ def build_replayssm_prefix_restore_requests(batch, model_runner):
         if target_length == 0:
             continue
         token_ids = list(req.get_fill_ids()[:target_length])
-        namespace_seed = f"{compatibility.model_id}:{req.extra_key!r}"
+        chain_root_length = min(runtime.block.factor_block_size, target_length)
+        namespace_seed = (
+            f"{compatibility.model_id}:{req.extra_key!r}:"
+            f"{_prefix_hash(token_ids, chain_root_length)}"
+        )
         namespace = hashlib.sha256(namespace_seed.encode("utf-8")).hexdigest()
         boundaries = list(range(0, target_length, runtime.block.block_size))
         if not boundaries or boundaries[-1] != target_length:

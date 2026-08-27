@@ -135,10 +135,10 @@ def test_short_request_does_not_shrink_deeper_static_desired_layout():
         req_to_token_pool=req_pool,
     )
 
-    def build_request(length):
+    def build_request(length, ids=token_ids):
         req = SimpleNamespace(
             prefix_indices=1000 + torch.arange(length),
-            get_fill_ids=lambda: token_ids,
+            get_fill_ids=lambda: ids,
             extra_key=None,
             mamba_pool_idx=torch.tensor(1),
             req_pool_idx=0,
@@ -155,3 +155,10 @@ def test_short_request_does_not_shrink_deeper_static_desired_layout():
         edge.child.token_length for edge in short.desired_layout.factor_replicas
     ) == 64
     short.execution.release()
+
+    unrelated = build_request(32, list(range(100, 164)))
+    assert unrelated.desired_layout.namespace != deep_layout.namespace
+    assert max(
+        edge.child.token_length for edge in unrelated.desired_layout.factor_replicas
+    ) == 32
+    unrelated.execution.release()
