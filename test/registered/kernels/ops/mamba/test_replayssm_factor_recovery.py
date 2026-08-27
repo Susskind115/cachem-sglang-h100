@@ -5,18 +5,23 @@ from sglang.kernels.ops.attention.fla.replayssm_factor_recovery import (
 )
 
 
-def _reference(checkpoint, d_cache, k_cache, g_cache, states, pages, lengths, kda):
+def _reference(
+    checkpoint, d_cache, k_cache, g_cache, states, pages, offsets, lengths, kda
+):
     out = checkpoint.clone()
     layers, _, hv, _, _ = checkpoint.shape
     heads = k_cache.shape[2]
-    for row, (state, page, length) in enumerate(zip(states, pages, lengths)):
+    for row, (state, page, offset, length) in enumerate(
+        zip(states, pages, offsets, lengths)
+    ):
         del row
         for layer in range(layers):
             for head_v in range(hv):
                 head_k = head_v // (hv // heads)
-                d = d_cache[layer, page, head_v, :length].float()
-                k = k_cache[layer, page, head_k, :length].float()
-                g = g_cache[layer, page, head_v, :length].float()
+                factor_range = slice(offset, offset + length)
+                d = d_cache[layer, page, head_v, factor_range].float()
+                k = k_cache[layer, page, head_k, factor_range].float()
+                g = g_cache[layer, page, head_v, factor_range].float()
                 if kda:
                     weights = torch.exp(g.sum(dim=0, keepdim=True) - g.cumsum(dim=0))
                     total_decay = torch.exp(g.sum(dim=0))
@@ -35,7 +40,8 @@ def _reference(checkpoint, d_cache, k_cache, g_cache, states, pages, lengths, kd
 
 
 @pytest.mark.parametrize("kda", [False, True])
-def test_replayssm_factor_recovery(kda):
+@pytest.mark.parametrize("use_offsets", [False, True])
+def test_replayssm_factor_recovery(kda, use_offsets):
     if not torch.cuda.is_available():
         pytest.skip("CUDA is required")
     torch.manual_seed(7)
@@ -63,6 +69,8 @@ def test_replayssm_factor_recovery(kda):
     state_indices = torch.tensor([1, 4], device="cuda", dtype=torch.int64)
     factor_pages = torch.tensor([5, 2], device="cuda", dtype=torch.int32)
     lengths = torch.tensor([3, 7], device="cuda", dtype=torch.int32)
+    offsets = torch.tensor([2, 1], device="cuda", dtype=torch.int32)
+    reference_offsets = offsets if use_offsets else torch.zeros_like(offsets)
 
     expected = _reference(
         checkpoint,
@@ -71,6 +79,7 @@ def test_replayssm_factor_recovery(kda):
         g_cache,
         state_indices.tolist(),
         factor_pages.tolist(),
+        reference_offsets.tolist(),
         lengths.tolist(),
         kda,
     )
@@ -81,6 +90,7 @@ def test_replayssm_factor_recovery(kda):
         g_cache=g_cache,
         state_indices=state_indices,
         factor_page_indices=factor_pages,
+        factor_offsets=(offsets if use_offsets else None),
         factor_lengths=lengths,
         is_kda=kda,
     )

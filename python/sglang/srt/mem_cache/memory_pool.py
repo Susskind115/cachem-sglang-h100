@@ -1462,6 +1462,10 @@ class HybridReqToTokenPool(ReqToTokenPool):
                 factor_allocator=self.replayssm_factor_page_allocator,
                 active_temporal=self.mamba_pool.mamba_cache.temporal,
                 active_conv=self.mamba_pool.mamba_cache.conv,
+                factor_d=self.mamba_pool.mamba_cache.replayssm_d,
+                factor_k=self.mamba_pool.mamba_cache.replayssm_k,
+                factor_g=self.mamba_pool.mamba_cache.replayssm_g,
+                conv_inputs=self.mamba_pool.mamba_cache.replayssm_conv_inputs,
             )
 
         # Optional int8 checkpoint pool: the radix caches states here (int8) instead

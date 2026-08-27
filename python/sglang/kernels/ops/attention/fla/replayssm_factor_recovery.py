@@ -15,6 +15,7 @@ def replayssm_factor_recovery_kernel(
     g_cache,
     state_indices,
     factor_page_indices,
+    factor_offsets,
     factor_lengths,
     stride_state_layer: tl.constexpr,
     stride_state_slot: tl.constexpr,
@@ -46,6 +47,7 @@ def replayssm_factor_recovery_kernel(
 
     state_idx = tl.load(state_indices + i_n).to(tl.int64)
     factor_idx = tl.load(factor_page_indices + i_n).to(tl.int64)
+    factor_offset = tl.load(factor_offsets + i_n).to(tl.int32)
     factor_len = tl.load(factor_lengths + i_n).to(tl.int32)
     if (state_idx <= 0) or (factor_idx <= 0) or (factor_len <= 0):
         return
@@ -58,12 +60,13 @@ def replayssm_factor_recovery_kernel(
     o_v = i_v * BV + tl.arange(0, BV)
     o_c = tl.arange(0, BC)
     mask_v = o_v < V
-    cache_valid = (o_c < factor_len) & (o_c < MAX_CACHE_LEN)
+    factor_pos = factor_offset + o_c
+    cache_valid = (o_c < factor_len) & (factor_pos < MAX_CACHE_LEN)
 
     p_d = (
         d_cache
         + factor_idx * stride_d_page
-        + (i_hv * MAX_CACHE_LEN + o_c[None, :]) * V
+        + (i_hv * MAX_CACHE_LEN + factor_pos[None, :]) * V
         + o_v[:, None]
     )
     d_all = tl.load(p_d, mask=mask_v[:, None] & cache_valid[None, :], other=0.0).to(
@@ -71,7 +74,7 @@ def replayssm_factor_recovery_kernel(
     )
 
     if not IS_KDA:
-        p_g = g_cache + factor_idx * stride_g_page + i_hv * MAX_CACHE_LEN + o_c
+        p_g = g_cache + factor_idx * stride_g_page + i_hv * MAX_CACHE_LEN + factor_pos
         g_all = tl.load(p_g, mask=cache_valid, other=0.0).to(tl.float32)
         g_prefix = tl.cumsum(g_all, axis=0)
         g_total = tl.sum(g_all, axis=0)
@@ -103,7 +106,7 @@ def replayssm_factor_recovery_kernel(
         p_k = (
             k_cache
             + factor_idx * stride_k_page
-            + (i_h * MAX_CACHE_LEN + o_c[:, None]) * K
+            + (i_h * MAX_CACHE_LEN + factor_pos[:, None]) * K
             + o_k[None, :]
         )
         if not IS_KDA:
@@ -121,7 +124,7 @@ def replayssm_factor_recovery_kernel(
             p_g = (
                 g_cache
                 + factor_idx * stride_g_page
-                + (i_hv * MAX_CACHE_LEN + o_c[:, None]) * K
+                + (i_hv * MAX_CACHE_LEN + factor_pos[:, None]) * K
                 + o_k[None, :]
             )
             gates = tl.load(
@@ -163,6 +166,7 @@ def recover_replayssm_factor_suffix_all_layers(
     state_indices: torch.Tensor,
     factor_page_indices: torch.Tensor,
     factor_lengths: torch.Tensor,
+    factor_offsets: torch.Tensor | None = None,
     is_kda: bool = False,
     dot_dtype: torch.dtype | None = None,
     block_v: int | None = None,
@@ -177,8 +181,16 @@ def recover_replayssm_factor_suffix_all_layers(
         raise ValueError("state and factor indices must be one-dimensional")
     if factor_lengths.ndim != 1 or factor_lengths.dtype != torch.int32:
         raise ValueError("factor_lengths must be a one-dimensional int32 tensor")
+    if factor_offsets is None:
+        factor_offsets = torch.zeros_like(factor_lengths)
+    if factor_offsets.ndim != 1 or factor_offsets.dtype != torch.int32:
+        raise ValueError("factor_offsets must be a one-dimensional int32 tensor")
     batch = state_indices.shape[0]
-    if factor_page_indices.shape[0] != batch or factor_lengths.shape[0] != batch:
+    if (
+        factor_page_indices.shape[0] != batch
+        or factor_offsets.shape[0] != batch
+        or factor_lengths.shape[0] != batch
+    ):
         raise ValueError("factor recovery metadata must have the same batch length")
 
     num_layers, _num_slots, hv, v_dim, k_dim = checkpoint_state.shape
@@ -208,6 +220,7 @@ def recover_replayssm_factor_suffix_all_layers(
         g_cache,
         state_indices,
         factor_page_indices,
+        factor_offsets,
         factor_lengths,
         checkpoint_state.stride(0),
         checkpoint_state.stride(1),

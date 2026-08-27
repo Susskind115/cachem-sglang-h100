@@ -1,0 +1,196 @@
+"""Execute mixed State/Factor/Recompute ReplaySSM restore programs."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Protocol
+
+import torch
+from sglang.srt.mem_cache.replayssm_prefix_replica import (
+    ReplaySSMFactorBlockRef,
+    ReplaySSMPrefixRestoreExecution,
+    ReplaySSMStateReplicaPool,
+    ReplaySSMStateReplicaRef,
+)
+from sglang.srt.mem_cache.replayssm_prefix_runtime import (
+    ReplaySSMLogicalNodeId,
+    ReplaySSMReplicaKind,
+    ReplaySSMReplicaRecord,
+    ReplaySSMReplicaTier,
+    ReplaySSMRestoreMode,
+)
+from sglang.srt.mem_cache.replayssm_virtual_state import (
+    reconstruct_replayssm_conv_window,
+)
+
+
+class ReplaySSMRecomputeAdapter(Protocol):
+    """Recompute one canonical token-block run into the active State slot."""
+
+    def recompute(
+        self,
+        *,
+        start: ReplaySSMLogicalNodeId,
+        end: ReplaySSMLogicalNodeId,
+        active_slot: int,
+    ) -> None: ...
+
+
+@dataclass(frozen=True)
+class ReplaySSMMixedRestoreResult:
+    target: ReplaySSMLogicalNodeId
+    state_loads: int
+    factor_blocks: int
+    factor_tokens: int
+    recompute_blocks: int
+    recompute_tokens: int
+
+
+class ReplaySSMMixedRestoreExecutor:
+    """Execute a pinned restore program while preserving canonical step order."""
+
+    def __init__(
+        self,
+        *,
+        state_pool: ReplaySSMStateReplicaPool,
+        active_conv: list[torch.Tensor],
+        factor_d: torch.Tensor,
+        factor_k: torch.Tensor,
+        factor_g: torch.Tensor,
+        conv_inputs: torch.Tensor,
+        factor_fold: Callable | None = None,
+    ) -> None:
+        self.state_pool = state_pool
+        self.active_conv = active_conv
+        self.factor_d = factor_d
+        self.factor_k = factor_k
+        self.factor_g = factor_g
+        self.conv_inputs = conv_inputs
+        self._factor_fold = factor_fold
+
+    def execute(
+        self,
+        execution: ReplaySSMPrefixRestoreExecution,
+        *,
+        active_slot: int,
+        recompute: ReplaySSMRecomputeAdapter,
+        dot_dtype: torch.dtype | None = None,
+    ) -> ReplaySSMMixedRestoreResult:
+        records = {record.handle: record for record in execution.records}
+        state_loads = 0
+        factor_blocks = 0
+        factor_tokens = 0
+        recompute_blocks = 0
+        recompute_tokens = 0
+
+        for step in execution.program.steps:
+            if step.mode == ReplaySSMRestoreMode.ROOT_STATE:
+                continue
+            if step.mode == ReplaySSMRestoreMode.LOAD_STATE:
+                if len(step.replicas) != 1:
+                    raise ValueError("State load must reference exactly one replica")
+                record = self._record(records, step.replicas[0])
+                self._load_state(record, active_slot=active_slot)
+                state_loads += 1
+                continue
+            if step.mode == ReplaySSMRestoreMode.FOLD_FACTORS:
+                for handle in step.replicas:
+                    record = self._record(records, handle)
+                    factor_tokens += self._fold_factor(
+                        record, active_slot=active_slot, dot_dtype=dot_dtype
+                    )
+                    factor_blocks += 1
+                continue
+            if step.mode == ReplaySSMRestoreMode.RECOMPUTE:
+                recompute.recompute(
+                    start=step.start, end=step.end, active_slot=active_slot
+                )
+                recompute_blocks += 1
+                recompute_tokens += step.end.token_length - step.start.token_length
+                continue
+            raise ValueError(f"unsupported restore mode: {step.mode}")
+
+        return ReplaySSMMixedRestoreResult(
+            target=execution.program.target,
+            state_loads=state_loads,
+            factor_blocks=factor_blocks,
+            factor_tokens=factor_tokens,
+            recompute_blocks=recompute_blocks,
+            recompute_tokens=recompute_tokens,
+        )
+
+    @staticmethod
+    def _record(records, handle) -> ReplaySSMReplicaRecord:
+        try:
+            return records[handle]
+        except KeyError as error:
+            raise ValueError(
+                "restore program references an unpinned replica"
+            ) from error
+
+    def _load_state(self, record: ReplaySSMReplicaRecord, *, active_slot: int) -> None:
+        if (
+            record.handle.kind != ReplaySSMReplicaKind.STATE
+            or record.handle.tier != ReplaySSMReplicaTier.HBM
+            or not isinstance(record.payload, ReplaySSMStateReplicaRef)
+        ):
+            raise ValueError("State load requires a complete HBM State replica")
+        self.state_pool.restore(record.payload, active_slot=active_slot)
+
+    def _fold_factor(
+        self,
+        record: ReplaySSMReplicaRecord,
+        *,
+        active_slot: int,
+        dot_dtype: torch.dtype | None,
+    ) -> int:
+        if (
+            record.handle.kind != ReplaySSMReplicaKind.FACTOR
+            or record.handle.tier != ReplaySSMReplicaTier.HBM
+            or not isinstance(record.payload, ReplaySSMFactorBlockRef)
+        ):
+            raise ValueError("Factor fold requires an HBM FactorBlock replica")
+        fold = self._factor_fold
+        if fold is None:
+            from sglang.kernels.ops.attention.fla.replayssm_factor_recovery import (
+                recover_replayssm_factor_suffix_all_layers,
+            )
+
+            fold = recover_replayssm_factor_suffix_all_layers
+        device = self.factor_d.device
+        for span in record.payload.spans:
+            state_indices = torch.tensor([active_slot], dtype=torch.long, device=device)
+            pages = torch.tensor([span.page_id], dtype=torch.int32, device=device)
+            offsets = torch.tensor([span.offset], dtype=torch.int32, device=device)
+            lengths = torch.tensor([span.length], dtype=torch.int32, device=device)
+            fold(
+                checkpoint_state=self.state_pool.active_temporal,
+                d_cache=self.factor_d,
+                k_cache=self.factor_k,
+                g_cache=self.factor_g,
+                state_indices=state_indices,
+                factor_page_indices=pages,
+                factor_offsets=offsets,
+                factor_lengths=lengths,
+                is_kda=False,
+                dot_dtype=dot_dtype,
+            )
+            self._advance_conv(span, active_slot=active_slot)
+        return record.payload.token_length
+
+    def _advance_conv(self, span, *, active_slot: int) -> None:
+        if len(self.active_conv) != 1:
+            raise ValueError(
+                "GDN mixed restore currently expects one conv State tensor"
+            )
+        raw_inputs = self.conv_inputs[
+            :, span.page_id, :, span.offset : span.offset + span.length
+        ]
+        base = self.active_conv[0][:, active_slot]
+        recovered = reconstruct_replayssm_conv_window(
+            base_conv=base,
+            raw_inputs=raw_inputs,
+            split_offset=raw_inputs.shape[-1],
+        )
+        base.copy_(recovered, non_blocking=True)

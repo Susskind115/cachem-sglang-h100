@@ -394,6 +394,10 @@ class ReplaySSMPrefixRuntime:
         factor_allocator,
         active_temporal: torch.Tensor,
         active_conv: list[torch.Tensor],
+        factor_d: torch.Tensor | None = None,
+        factor_k: torch.Tensor | None = None,
+        factor_g: torch.Tensor | None = None,
+        conv_inputs: torch.Tensor | None = None,
     ) -> None:
         self.block = ReplaySSMPrefixBlockConfig(prefix_block_size)
         self._state_pool = ReplaySSMStateReplicaPool(
@@ -415,6 +419,22 @@ class ReplaySSMPrefixRuntime:
             catalog=self._catalog,
             adapter=self._hbm_adapter,
         )
+        self._executor = None
+        if all(
+            tensor is not None for tensor in (factor_d, factor_k, factor_g, conv_inputs)
+        ):
+            from sglang.srt.mem_cache.replayssm_prefix_executor import (
+                ReplaySSMMixedRestoreExecutor,
+            )
+
+            self._executor = ReplaySSMMixedRestoreExecutor(
+                state_pool=self._state_pool,
+                active_conv=active_conv,
+                factor_d=factor_d,
+                factor_k=factor_k,
+                factor_g=factor_g,
+                conv_inputs=conv_inputs,
+            )
 
     @property
     def state_capacity(self) -> int:
@@ -508,3 +528,15 @@ class ReplaySSMPrefixRuntime:
 
     def discard_unrealized_offers(self) -> None:
         self._hbm_adapter.discard_offers()
+
+    def execute_restore(
+        self, execution, *, active_slot: int, recompute, dot_dtype=None
+    ):
+        if self._executor is None:
+            raise RuntimeError("ReplaySSM mixed restore executor is not configured")
+        return self._executor.execute(
+            execution,
+            active_slot=active_slot,
+            recompute=recompute,
+            dot_dtype=dot_dtype,
+        )
