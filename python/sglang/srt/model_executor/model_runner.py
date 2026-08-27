@@ -1949,6 +1949,8 @@ class ModelRunner:
                     replay_batch,
                 ),
                 model_is_mrope=self.model_config.model_is_mrope,
+                req_to_token_pool=self.req_to_token_pool,
+                prefix_runtime=runtime,
             )
             try:
                 runtime.execute_restore(
@@ -1957,6 +1959,8 @@ class ModelRunner:
                     recompute=adapter,
                     dot_dtype=torch.float32,
                 )
+                if request.desired_layout is not None:
+                    runtime.reconcile(request.desired_layout)
             finally:
                 request.execution.release()
         forward_batch.replayssm_prefix_restore_requests = None

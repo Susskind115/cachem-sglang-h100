@@ -2,13 +2,19 @@ from types import SimpleNamespace
 
 import pytest
 import torch
+from sglang.srt.mem_cache.allocator.mamba import ReplaySSMFactorPageAllocator
 from sglang.srt.mem_cache.replayssm_prefix_model_adapter import (
     ReplaySSMModelRecomputeAdapter,
     ReplaySSMModelRestoreRequest,
 )
+from sglang.srt.mem_cache.replayssm_prefix_replica import ReplaySSMPrefixRuntime
 from sglang.srt.mem_cache.replayssm_prefix_runtime import (
     ReplaySSMCompatibilityKey,
+    ReplaySSMDesiredLayout,
+    ReplaySSMLogicalEdgeId,
     ReplaySSMLogicalNodeId,
+    ReplaySSMPrefixBlockConfig,
+    ReplaySSMReplicaTier,
     ReplaySSMRestoreProgram,
     ReplaySSMRestoreStep,
 )
@@ -171,3 +177,91 @@ def test_model_runner_consumes_restore_request_before_main_extend():
         "release",
     ]
     assert batch.replayssm_prefix_restore_requests is None
+
+
+def test_model_recompute_lazily_captures_factor_pages_and_restores_mapping(
+    monkeypatch,
+):
+    allocator = ReplaySSMFactorPageAllocator(size=3)
+    temporal = torch.zeros(1, 2, 1, 1, 1)
+    conv = [torch.zeros(1, 2, 1, 3)]
+    factor_d = torch.zeros(1, 4, 1, 4, 1)
+    factor_k = torch.ones(1, 4, 1, 4, 1)
+    factor_g = torch.zeros(1, 4, 1, 4)
+    conv_inputs = torch.zeros(1, 4, 1, 4)
+    runtime = ReplaySSMPrefixRuntime(
+        prefix_block_size=8,
+        state_capacity=1,
+        factor_allocator=allocator,
+        active_temporal=temporal,
+        active_conv=conv,
+        factor_d=factor_d,
+        factor_k=factor_k,
+        factor_g=factor_g,
+        conv_inputs=conv_inputs,
+    )
+    edge = ReplaySSMLogicalEdgeId(_node(0), _node(8))
+    layout = ReplaySSMDesiredLayout(
+        epoch=1,
+        namespace="model-replay",
+        compatibility=_execution().program.compatibility,
+        block=ReplaySSMPrefixBlockConfig(8),
+        state_replicas={},
+        factor_replicas={edge: frozenset({ReplaySSMReplicaTier.HBM})},
+    )
+    request = ReplaySSMModelRestoreRequest(
+        execution=_execution(target_length=8),
+        active_slot=1,
+        req_pool_index=0,
+        token_ids=torch.arange(8),
+        kv_indices=100 + torch.arange(8),
+        desired_layout=layout,
+    )
+    old_allocation = allocator.alloc(1, owner=("request", "active"))
+    assert old_allocation is not None
+    old_page = old_allocation[0]
+    mapping = torch.tensor([old_page], dtype=torch.int32)
+    cache = SimpleNamespace(
+        temporal=temporal,
+        replayssm_d=factor_d,
+        replayssm_k=factor_k,
+        replayssm_g=factor_g,
+    )
+    req_pool = SimpleNamespace(
+        replayssm_factor_page_allocator=allocator,
+        req_index_to_replayssm_factor_page_mapping=mapping,
+        mamba_pool=SimpleNamespace(mamba_cache=cache),
+    )
+    capture_lengths = []
+
+    def run_model(batch):
+        capture_lengths.append(batch.mamba_factor_capture_tokens)
+        page = int(mapping[0])
+        factor_d[:, page].fill_(1)
+
+    def recover(**kwargs):
+        page = int(kwargs["factor_page_indices"][0])
+        length = int(kwargs["factor_lengths"][0])
+        temporal[:, 1].add_(factor_d[:, page, :, :length].sum())
+
+    monkeypatch.setattr(
+        "sglang.kernels.ops.attention.fla.replayssm_factor_recovery."
+        "recover_replayssm_factor_suffix_all_layers",
+        recover,
+    )
+    adapter = ReplaySSMModelRecomputeAdapter(
+        request=request,
+        device="cpu",
+        init_forward_metadata=lambda batch: None,
+        run_model=run_model,
+        model_is_mrope=False,
+        req_to_token_pool=req_pool,
+        prefix_runtime=runtime,
+    )
+    adapter.recompute(start=_node(0), end=_node(8), active_slot=1)
+    assert capture_lengths == [4, 4]
+    assert temporal[:, 1].item() == 8
+    assert mapping.tolist() == [old_page]
+    assert runtime.reconcile(layout).complete
+    record = runtime.snapshot().records[0]
+    assert record.payload.token_length == 8

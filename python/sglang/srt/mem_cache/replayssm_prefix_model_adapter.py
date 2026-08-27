@@ -10,7 +10,11 @@ from sglang.srt.mem_cache.replayssm_prefix_executor import ReplaySSMRecomputeAda
 from sglang.srt.mem_cache.replayssm_prefix_replica import (
     ReplaySSMPrefixRestoreExecution,
 )
-from sglang.srt.mem_cache.replayssm_prefix_runtime import ReplaySSMLogicalNodeId
+from sglang.srt.mem_cache.replayssm_prefix_runtime import (
+    ReplaySSMDesiredLayout,
+    ReplaySSMLogicalEdgeId,
+    ReplaySSMLogicalNodeId,
+)
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch, ForwardMode
 
 
@@ -23,6 +27,7 @@ class ReplaySSMModelRestoreRequest:
     req_pool_index: int
     token_ids: torch.Tensor
     kv_indices: torch.Tensor
+    desired_layout: ReplaySSMDesiredLayout | None = None
 
     def __post_init__(self) -> None:
         if self.active_slot < 1 or self.req_pool_index < 0:
@@ -46,12 +51,16 @@ class ReplaySSMModelRecomputeAdapter(ReplaySSMRecomputeAdapter):
         init_forward_metadata: Callable[[ForwardBatch], None],
         run_model: Callable[[ForwardBatch], object],
         model_is_mrope: bool,
+        req_to_token_pool=None,
+        prefix_runtime=None,
     ) -> None:
         self.request = request
         self.device = torch.device(device)
         self.init_forward_metadata = init_forward_metadata
         self.run_model = run_model
         self.model_is_mrope = model_is_mrope
+        self.req_to_token_pool = req_to_token_pool
+        self.prefix_runtime = prefix_runtime
 
     def recompute(
         self,
@@ -62,9 +71,130 @@ class ReplaySSMModelRecomputeAdapter(ReplaySSMRecomputeAdapter):
     ) -> None:
         if active_slot != self.request.active_slot:
             raise ValueError("recompute active State slot changed after compilation")
+        if self._should_capture(start, end):
+            self._recompute_with_capture(start, end)
+        else:
+            self._run_forward(start, end)
+
+    def _run_forward(
+        self,
+        start: ReplaySSMLogicalNodeId,
+        end: ReplaySSMLogicalNodeId,
+        *,
+        capture_tokens: int | None = None,
+    ) -> None:
         forward_batch = self.build_forward_batch(start=start, end=end)
+        forward_batch.mamba_factor_capture_tokens = capture_tokens
         self.init_forward_metadata(forward_batch)
         self.run_model(forward_batch)
+
+    def _should_capture(self, start, end) -> bool:
+        layout = self.request.desired_layout
+        if (
+            layout is None
+            or self.req_to_token_pool is None
+            or self.prefix_runtime is None
+        ):
+            return False
+        edge = ReplaySSMLogicalEdgeId(start, end)
+        return (
+            edge in layout.factor_replicas
+            and bool(layout.factor_replicas[edge])
+            and edge.token_length == layout.block.block_size
+        )
+
+    def _recompute_with_capture(self, start, end) -> None:
+        pool = self.req_to_token_pool
+        allocator = pool.replayssm_factor_page_allocator
+        cache = pool.mamba_pool.mamba_cache
+        page_size = cache.replayssm_d.shape[-2]
+        spans = []
+        old_page = int(
+            pool.req_index_to_replayssm_factor_page_mapping[
+                self.request.req_pool_index
+            ].item()
+        )
+        try:
+            position = start.token_length
+            mutable_page = None
+            while position < end.token_length:
+                chunk_end = min(position + page_size, end.token_length)
+                owner = (
+                    "prefix-recompute",
+                    self.request.req_pool_index,
+                    position,
+                    chunk_end,
+                )
+                pages = allocator.alloc(1, owner=owner)
+                if pages is None:
+                    for span in spans:
+                        allocator.release_cache(span)
+                    spans = []
+                    fallback_start = ReplaySSMLogicalNodeId(
+                        start.namespace, f"{start.prefix_hash}:{position}", position
+                    )
+                    self._run_forward(fallback_start, end)
+                    return
+                page = pages[0]
+                mutable_page = page
+                pool.req_index_to_replayssm_factor_page_mapping[
+                    self.request.req_pool_index
+                ] = page
+                chunk_start_node = ReplaySSMLogicalNodeId(
+                    start.namespace, f"{start.prefix_hash}:{position}", position
+                )
+                chunk_end_node = ReplaySSMLogicalNodeId(
+                    start.namespace, f"{end.prefix_hash}:{chunk_end}", chunk_end
+                )
+                self._run_forward(
+                    chunk_start_node,
+                    chunk_end_node,
+                    capture_tokens=chunk_end - position,
+                )
+                from sglang.kernels.ops.attention.fla.replayssm_factor_recovery import (
+                    recover_replayssm_factor_suffix_all_layers,
+                )
+
+                device = cache.replayssm_d.device
+                recover_replayssm_factor_suffix_all_layers(
+                    checkpoint_state=cache.temporal,
+                    d_cache=cache.replayssm_d,
+                    k_cache=cache.replayssm_k,
+                    g_cache=cache.replayssm_g,
+                    state_indices=torch.tensor(
+                        [self.request.active_slot], dtype=torch.long, device=device
+                    ),
+                    factor_page_indices=torch.tensor(
+                        [page], dtype=torch.int32, device=device
+                    ),
+                    factor_lengths=torch.tensor(
+                        [chunk_end - position], dtype=torch.int32, device=device
+                    ),
+                    is_kda=False,
+                    dot_dtype=torch.float32,
+                )
+                spans.append(
+                    allocator.freeze(page, owner=owner, length=chunk_end - position)
+                )
+                mutable_page = None
+                position = chunk_end
+            self.prefix_runtime.offer_factor_block(
+                edge=ReplaySSMLogicalEdgeId(start, end),
+                compatibility=self.request.desired_layout.compatibility,
+                spans=tuple(spans),
+                adopt_cache_refs=True,
+            )
+            spans = []
+        except Exception:
+            if mutable_page is not None:
+                allocator.free([mutable_page])
+            for span in spans:
+                allocator.release_cache(span)
+            raise
+        finally:
+            pool.req_index_to_replayssm_factor_page_mapping[
+                self.request.req_pool_index
+            ] = old_page
 
     def build_forward_batch(
         self,
