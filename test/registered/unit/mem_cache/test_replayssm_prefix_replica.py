@@ -41,6 +41,10 @@ def _node(length):
     return ReplaySSMLogicalNodeId("epoch-1", f"prefix-{length}", length)
 
 
+def _edge(start, end):
+    return ReplaySSMLogicalEdgeId(_node(start), _node(end))
+
+
 def _state_pool(capacity=2):
     temporal = torch.randn(2, 4, 3, 5, 5)
     conv = [torch.randn(2, 4, 9, 3)]
@@ -318,6 +322,47 @@ def test_prefix_runtime_factor_block_survives_plan_retire_until_restore_releases
     assert telemetry.factor_tokens_offered == 64
     assert telemetry.restore_compiles == 1
     assert telemetry.replicas_hbm == 0
+
+
+def test_prefix_runtime_factor_pressure_evicts_cold_replica_first():
+    active = _state_pool(capacity=1)
+    allocator = ReplaySSMFactorPageAllocator(size=2)
+    runtime = ReplaySSMPrefixRuntime(
+        prefix_block_size=4,
+        state_capacity=1,
+        factor_allocator=allocator,
+        active_temporal=active.active_temporal,
+        active_conv=active.active_conv,
+    )
+    edges = (_edge(0, 4), _edge(4, 8))
+    for index, edge in enumerate(edges):
+        span = _frozen(allocator, f"pressure-{index}", 4)
+        runtime.offer_factor_block(
+            edge=edge,
+            compatibility=_compat(),
+            spans=(span,),
+            adopt_cache_refs=True,
+        )
+    layout = ReplaySSMDesiredLayout(
+        epoch=1,
+        namespace="epoch-1",
+        compatibility=_compat(),
+        block=ReplaySSMPrefixBlockConfig(4),
+        state_replicas={},
+        factor_replicas={edge: frozenset({ReplaySSMReplicaTier.HBM}) for edge in edges},
+    )
+    assert runtime.reconcile(layout).complete
+    hot = runtime.compile_restore(
+        root=_node(0),
+        edges=(edges[0],),
+        compatibility=_compat(),
+        costs=ReplaySSMRestoreCosts(0.1, 1.0, 0.2, 0.5, 2.0),
+    )
+    hot.release()
+    assert runtime.evict_hbm_factor_replicas(min_pages=1) == 1
+    records = runtime.snapshot().records
+    assert len(records) == 1
+    assert records[0].logical_id == edges[0]
 
 
 def _prefix_runtime_server_args(**overrides):

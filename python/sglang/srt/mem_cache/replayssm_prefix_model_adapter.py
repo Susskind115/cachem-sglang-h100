@@ -130,6 +130,9 @@ class ReplaySSMModelRecomputeAdapter(ReplaySSMRecomputeAdapter):
                 )
                 pages = allocator.alloc(1, owner=owner)
                 if pages is None:
+                    self.prefix_runtime.evict_hbm_factor_replicas(min_pages=1)
+                    pages = allocator.alloc(1, owner=owner)
+                if pages is None:
                     for span in spans:
                         allocator.release_cache(span)
                     spans = []

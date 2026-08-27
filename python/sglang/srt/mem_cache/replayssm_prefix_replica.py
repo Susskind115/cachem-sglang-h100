@@ -23,6 +23,7 @@ from sglang.srt.mem_cache.replayssm_prefix_runtime import (
     ReplaySSMReplicaSnapshot,
     ReplaySSMReplicaSpec,
     ReplaySSMReplicaTier,
+    ReplaySSMReplicaUpdate,
     ReplaySSMRestoreCosts,
     ReplaySSMRestoreProgram,
     ReplaySSMRestoreProgramCompiler,
@@ -507,6 +508,8 @@ class ReplaySSMPrefixRuntime:
         )
         self._executor = None
         self._next_plan_epoch = 1
+        self._access_clock = 0
+        self._last_access: dict[object, int] = {}
         self._telemetry = {
             "state_captures": 0,
             "endpoint_state_captures": 0,
@@ -653,10 +656,37 @@ class ReplaySSMPrefixRuntime:
         )
         self._telemetry["restore_compiles"] += 1
         lease = self._catalog.acquire_many(program.replica_handles)
+        for handle in program.replica_handles:
+            self._access_clock += 1
+            self._last_access[handle] = self._access_clock
         return ReplaySSMPrefixRestoreExecution(program=program, lease=lease)
 
     def discard_unrealized_offers(self) -> None:
         self._realization.adapter.discard_offers()
+
+    def evict_hbm_factor_replicas(self, *, min_pages: int = 1) -> int:
+        if min_pages < 1:
+            raise ValueError("factor eviction requires a positive page target")
+        allocator = self._factor_store.factor_allocator
+        before = allocator.available_size()
+        candidates = sorted(
+            (
+                record
+                for record in self._catalog.snapshot().records
+                if record.handle.kind == ReplaySSMReplicaKind.FACTOR
+                and record.handle.tier == ReplaySSMReplicaTier.HBM
+            ),
+            key=lambda record: self._last_access.get(record.handle, 0),
+        )
+        for record in candidates:
+            self._catalog.apply(
+                ReplaySSMReplicaUpdate(retires=(record.handle,)),
+                expected_epoch=self._catalog.epoch,
+            )
+            self._last_access.pop(record.handle, None)
+            if allocator.available_size() - before >= min_pages:
+                break
+        return allocator.available_size() - before
 
     def execute_restore(
         self, execution, *, active_slot: int, recompute, dot_dtype=None
