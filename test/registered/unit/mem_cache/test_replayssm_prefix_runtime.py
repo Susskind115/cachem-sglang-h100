@@ -316,6 +316,103 @@ def test_restore_compiler_uses_compatible_deeper_state_and_coalesces_factor_run(
     assert program.expected_cost == pytest.approx(0.7)
 
 
+def test_restore_compiler_recomputes_when_realized_factor_is_more_expensive():
+    edge = _edge(0, 64)
+    catalog = ReplaySSMReplicaCatalog(capacity=2)
+    catalog.apply(
+        ReplaySSMReplicaUpdate(
+            publishes=(
+                _spec(
+                    ReplaySSMReplicaKind.FACTOR,
+                    edge,
+                    ReplaySSMReplicaTier.HBM,
+                    "expensive-factor",
+                ),
+            )
+        )
+    )
+    program = ReplaySSMRestoreProgramCompiler(
+        ReplaySSMRestoreCosts(0.1, 1.0, 5.0, 6.0, 0.5)
+    ).compile(
+        snapshot=catalog.snapshot(),
+        root=_node(0),
+        edges=(edge,),
+        compatibility=_compat(),
+    )
+    assert program.steps[1].mode == ReplaySSMRestoreMode.RECOMPUTE
+    assert program.replica_handles == ()
+    assert program.expected_cost == pytest.approx(0.5)
+
+
+def test_restore_index_rejects_another_catalog_generation():
+    edge = _edge(0, 64)
+    catalog = ReplaySSMReplicaCatalog(capacity=2)
+    compiler = ReplaySSMRestoreProgramCompiler(
+        ReplaySSMRestoreCosts(0.1, 1.0, 0.2, 0.5, 2.0)
+    )
+    snapshot = catalog.snapshot()
+    index = compiler.build_index(
+        snapshot=snapshot,
+        root=_node(0),
+        edges=(edge,),
+        compatibility=_compat(),
+    )
+    catalog.apply(ReplaySSMReplicaUpdate())
+    with pytest.raises(ValueError, match="Catalog generation"):
+        compiler.compile(
+            snapshot=catalog.snapshot(),
+            root=_node(0),
+            edges=(edge,),
+            compatibility=_compat(),
+            index=index,
+        )
+
+
+def test_restore_index_matches_brute_force_source_cost_for_every_target():
+    edges = (_edge(0, 64), _edge(64, 128), _edge(128, 192))
+    catalog = ReplaySSMReplicaCatalog(capacity=6)
+    catalog.apply(
+        ReplaySSMReplicaUpdate(
+            publishes=(
+                _spec(
+                    ReplaySSMReplicaKind.FACTOR,
+                    edges[0],
+                    ReplaySSMReplicaTier.HBM,
+                    "factor-0",
+                ),
+                _spec(
+                    ReplaySSMReplicaKind.FACTOR,
+                    edges[1],
+                    ReplaySSMReplicaTier.DRAM,
+                    "expensive-factor-1",
+                ),
+                _spec(
+                    ReplaySSMReplicaKind.STATE,
+                    _node(64),
+                    ReplaySSMReplicaTier.HBM,
+                    "state-1",
+                ),
+                _spec(
+                    ReplaySSMReplicaKind.STATE,
+                    _node(128),
+                    ReplaySSMReplicaTier.DRAM,
+                    "state-2",
+                ),
+            )
+        )
+    )
+    costs = ReplaySSMRestoreCosts(0.3, 0.4, 0.2, 5.0, 1.0)
+    index = ReplaySSMRestoreProgramCompiler(costs).build_index(
+        snapshot=catalog.snapshot(),
+        root=_node(0),
+        edges=edges,
+        compatibility=_compat(),
+    )
+    assert index.edge_prefix_cost == pytest.approx((0.0, 0.2, 1.2, 2.2))
+    assert index.best_cost == pytest.approx((0.0, 0.2, 0.4, 1.4))
+    assert index.best_source == (0, 0, 2, 2)
+
+
 def test_restore_compiler_rejects_noncanonical_edge_sequence():
     with pytest.raises(ValueError, match="canonical chain"):
         ReplaySSMRestoreProgramCompiler(ReplaySSMRestoreCosts(0, 0, 0, 0, 1)).compile(

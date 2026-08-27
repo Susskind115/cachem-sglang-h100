@@ -897,6 +897,28 @@ class ReplaySSMRestoreCosts:
         return self.factor_hbm if tier == ReplaySSMReplicaTier.HBM else self.factor_dram
 
 
+@dataclass(frozen=True)
+class ReplaySSMRestoreIndex:
+    catalog_epoch: int
+    compatibility: ReplaySSMCompatibilityKey
+    costs: ReplaySSMRestoreCosts
+    root: ReplaySSMLogicalNodeId
+    edges: tuple[ReplaySSMLogicalEdgeId, ...]
+    edge_choices: tuple[
+        tuple[
+            ReplaySSMRestoreMode,
+            ReplaySSMReplicaTier | None,
+            ReplaySSMReplicaHandle | None,
+        ],
+        ...,
+    ]
+    edge_prefix_cost: tuple[float, ...]
+    best_source: tuple[int, ...]
+    best_source_tier: tuple[ReplaySSMReplicaTier | None, ...]
+    best_source_handle: tuple[ReplaySSMReplicaHandle | None, ...]
+    best_cost: tuple[float, ...]
+
+
 class ReplaySSMRestoreProgramCompiler:
     """Compile the cheapest legal reconstruction from realized replicas."""
 
@@ -910,37 +932,25 @@ class ReplaySSMRestoreProgramCompiler:
         root: ReplaySSMLogicalNodeId,
         edges: Sequence[ReplaySSMLogicalEdgeId],
         compatibility: ReplaySSMCompatibilityKey,
+        index: ReplaySSMRestoreIndex | None = None,
     ) -> ReplaySSMRestoreProgram:
         edges = tuple(edges)
         self._validate_chain(root, edges)
         target = edges[-1].child if edges else root
         nodes = (root,) + tuple(edge.child for edge in edges)
-        candidates: list[
-            tuple[
-                float, int, ReplaySSMReplicaTier | None, ReplaySSMReplicaHandle | None
-            ]
-        ] = [(0.0, 0, None, None)]
-        for index, node in enumerate(nodes[1:], start=1):
-            for tier in ReplaySSMReplicaTier:
-                record = snapshot.find(
-                    ReplaySSMReplicaKind.STATE, node, tier, compatibility
-                )
-                if record is not None:
-                    candidates.append(
-                        (self.costs.state(tier), index, tier, record.handle)
-                    )
-
-        best = None
-        for base_cost, node_index, tier, handle in candidates:
-            traversal_cost, choices = self._traversal(
-                snapshot, edges[node_index:], compatibility
+        if index is None:
+            index = self.build_index(
+                snapshot=snapshot,
+                root=root,
+                edges=edges,
+                compatibility=compatibility,
             )
-            candidate = (base_cost + traversal_cost, -node_index, tier, handle, choices)
-            if best is None or candidate[:2] < best[:2]:
-                best = candidate
-        assert best is not None
-        total_cost, negative_index, state_tier, state_handle, choices = best
-        source_index = -negative_index
+        self._validate_index(index, snapshot, root, edges, compatibility)
+        source_index = index.best_source[-1]
+        state_tier = index.best_source_tier[-1]
+        state_handle = index.best_source_handle[-1]
+        choices = index.edge_choices[source_index:]
+        total_cost = index.best_cost[-1]
         source = nodes[source_index]
         steps = [
             ReplaySSMRestoreStep(
@@ -964,29 +974,116 @@ class ReplaySSMRestoreProgramCompiler:
             expected_cost=total_cost,
         )
 
+    def build_index(
+        self,
+        *,
+        snapshot: ReplaySSMReplicaSnapshot,
+        root: ReplaySSMLogicalNodeId,
+        edges: Sequence[ReplaySSMLogicalEdgeId],
+        compatibility: ReplaySSMCompatibilityKey,
+    ) -> ReplaySSMRestoreIndex:
+        edges = tuple(edges)
+        self._validate_chain(root, edges)
+        nodes = (root,) + tuple(edge.child for edge in edges)
+        prefix_cost = [0.0]
+        edge_choices = []
+        for edge in edges:
+            edge_cost, choice = self._select_edge(snapshot, edge, compatibility)
+            prefix_cost.append(prefix_cost[-1] + edge_cost)
+            edge_choices.append(choice)
+
+        best_phi_key = (0.0, 0, 0)
+        source_index = 0
+        source_tier = None
+        source_handle = None
+        best_source = [0]
+        best_source_tier = [None]
+        best_source_handle = [None]
+        best_cost = [0.0]
+        tier_priority = {
+            ReplaySSMReplicaTier.HBM: 0,
+            ReplaySSMReplicaTier.DRAM: 1,
+        }
+        for node_index, node in enumerate(nodes[1:], start=1):
+            for tier in ReplaySSMReplicaTier:
+                record = snapshot.find(
+                    ReplaySSMReplicaKind.STATE, node, tier, compatibility
+                )
+                if record is None:
+                    continue
+                phi = self.costs.state(tier) - prefix_cost[node_index]
+                candidate = (phi, -node_index, tier_priority[tier])
+                if candidate < best_phi_key:
+                    best_phi_key = candidate
+                    source_index = node_index
+                    source_tier = tier
+                    source_handle = record.handle
+            best_source.append(source_index)
+            best_source_tier.append(source_tier)
+            best_source_handle.append(source_handle)
+            best_cost.append(prefix_cost[node_index] + best_phi_key[0])
+        return ReplaySSMRestoreIndex(
+            catalog_epoch=snapshot.epoch,
+            compatibility=compatibility,
+            costs=self.costs,
+            root=root,
+            edges=edges,
+            edge_choices=tuple(edge_choices),
+            edge_prefix_cost=tuple(prefix_cost),
+            best_source=tuple(best_source),
+            best_source_tier=tuple(best_source_tier),
+            best_source_handle=tuple(best_source_handle),
+            best_cost=tuple(best_cost),
+        )
+
+    def _validate_index(self, index, snapshot, root, edges, compatibility) -> None:
+        if index.catalog_epoch != snapshot.epoch:
+            raise ValueError("RestoreIndex belongs to another Catalog generation")
+        if (
+            index.compatibility != compatibility
+            or index.costs != self.costs
+            or index.root != root
+            or index.edges != edges
+        ):
+            raise ValueError("RestoreIndex does not match the requested chain")
+
     def _traversal(self, snapshot, edges, compatibility):
         cost = 0.0
         choices = []
         for edge in edges:
-            selected = None
-            for tier in ReplaySSMReplicaTier:
-                record = snapshot.find(
-                    ReplaySSMReplicaKind.FACTOR, edge, tier, compatibility
-                )
-                if record is None:
-                    continue
-                candidate = (self.costs.factor(tier), tier.value, tier, record.handle)
-                if selected is None or candidate[:2] < selected[:2]:
-                    selected = candidate
-            if selected is None:
-                cost += self.costs.recompute
-                choices.append((ReplaySSMRestoreMode.RECOMPUTE, None, None))
-            else:
-                cost += selected[0]
-                choices.append(
-                    (ReplaySSMRestoreMode.FOLD_FACTORS, selected[2], selected[3])
-                )
+            edge_cost, choice = self._select_edge(snapshot, edge, compatibility)
+            cost += edge_cost
+            choices.append(choice)
         return cost, tuple(choices)
+
+    def _select_edge(self, snapshot, edge, compatibility):
+        selected = (
+            self.costs.recompute,
+            0,
+            ReplaySSMRestoreMode.RECOMPUTE,
+            None,
+            None,
+        )
+        tier_priority = {
+            ReplaySSMReplicaTier.DRAM: 1,
+            ReplaySSMReplicaTier.HBM: 2,
+        }
+        for tier in ReplaySSMReplicaTier:
+            record = snapshot.find(
+                ReplaySSMReplicaKind.FACTOR, edge, tier, compatibility
+            )
+            if record is None:
+                continue
+            candidate = (
+                self.costs.factor(tier),
+                tier_priority[tier],
+                ReplaySSMRestoreMode.FOLD_FACTORS,
+                tier,
+                record.handle,
+            )
+            if candidate[:2] < selected[:2]:
+                selected = candidate
+        return selected[0], (selected[2], selected[3], selected[4])
 
     @staticmethod
     def _validate_chain(root, edges) -> None:

@@ -26,6 +26,7 @@ from sglang.srt.mem_cache.replayssm_prefix_runtime import (
     ReplaySSMReplicaTier,
     ReplaySSMReplicaUpdate,
     ReplaySSMRestoreCosts,
+    ReplaySSMRestoreIndex,
     ReplaySSMRestoreProgram,
     ReplaySSMRestoreProgramCompiler,
 )
@@ -229,6 +230,8 @@ class ReplaySSMPrefixRuntimeTelemetry:
     reconciles: int
     incomplete_reconciles: int
     restore_compiles: int
+    restore_index_builds: int
+    restore_index_hits: int
     restore_executes: int
     state_loads: int
     factor_blocks_folded: int
@@ -544,6 +547,8 @@ class ReplaySSMPrefixRuntime:
         self._next_plan_epoch = 1
         self._access_clock = 0
         self._last_access: dict[object, int] = {}
+        self._restore_index_epoch = -1
+        self._restore_indexes: dict[tuple, ReplaySSMRestoreIndex] = {}
         self._telemetry = {
             "state_captures": 0,
             "endpoint_state_captures": 0,
@@ -552,6 +557,8 @@ class ReplaySSMPrefixRuntime:
             "reconciles": 0,
             "incomplete_reconciles": 0,
             "restore_compiles": 0,
+            "restore_index_builds": 0,
+            "restore_index_hits": 0,
             "restore_executes": 0,
             "state_loads": 0,
             "factor_blocks_folded": 0,
@@ -726,12 +733,31 @@ class ReplaySSMPrefixRuntime:
         compatibility: ReplaySSMCompatibilityKey,
         costs: ReplaySSMRestoreCosts,
     ) -> ReplaySSMPrefixRestoreExecution:
+        edges = tuple(edges)
         snapshot = self._catalog.snapshot()
-        program = ReplaySSMRestoreProgramCompiler(costs).compile(
+        if snapshot.epoch != self._restore_index_epoch:
+            self._restore_indexes.clear()
+            self._restore_index_epoch = snapshot.epoch
+        key = root, edges, compatibility, costs
+        compiler = ReplaySSMRestoreProgramCompiler(costs)
+        index = self._restore_indexes.get(key)
+        if index is None:
+            index = compiler.build_index(
+                snapshot=snapshot,
+                root=root,
+                edges=edges,
+                compatibility=compatibility,
+            )
+            self._restore_indexes[key] = index
+            self._telemetry["restore_index_builds"] += 1
+        else:
+            self._telemetry["restore_index_hits"] += 1
+        program = compiler.compile(
             snapshot=snapshot,
             root=root,
-            edges=tuple(edges),
+            edges=edges,
             compatibility=compatibility,
+            index=index,
         )
         self._telemetry["restore_compiles"] += 1
         lease = self._catalog.acquire_many(program.replica_handles)
@@ -812,5 +838,7 @@ class ReplaySSMPrefixRuntime:
         self._next_plan_epoch = 1
         self._access_clock = 0
         self._last_access.clear()
+        self._restore_index_epoch = -1
+        self._restore_indexes.clear()
         for key in self._telemetry:
             self._telemetry[key] = 0

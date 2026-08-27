@@ -20,6 +20,7 @@ from sglang.srt.mem_cache.replayssm_prefix_runtime import (
     ReplaySSMReplicaCatalog,
     ReplaySSMReplicaKind,
     ReplaySSMReplicaTier,
+    ReplaySSMReplicaUpdate,
     ReplaySSMRestoreCosts,
     ReplaySSMRestoreMode,
 )
@@ -470,6 +471,40 @@ def test_prefix_runtime_clear_releases_payloads_and_resets_epochs():
     assert allocator.available_size() == 1
     assert runtime.allocate_plan_epoch() == 1
     assert runtime.telemetry().reconciles == 0
+
+
+def test_prefix_runtime_caches_restore_index_only_within_catalog_epoch():
+    active = _state_pool(capacity=1)
+    runtime = ReplaySSMPrefixRuntime(
+        prefix_block_size=16,
+        state_stride=64,
+        state_capacity=1,
+        factor_allocator=ReplaySSMFactorPageAllocator(size=1),
+        active_temporal=active.active_temporal,
+        active_conv=active.active_conv,
+    )
+    edge = _edge(0, 16)
+    costs = ReplaySSMRestoreCosts(0.1, 1.0, 0.2, 0.5, 2.0)
+    first = runtime.compile_restore(
+        root=_node(0), edges=(edge,), compatibility=_compat(), costs=costs
+    )
+    first.release()
+    second = runtime.compile_restore(
+        root=_node(0), edges=(edge,), compatibility=_compat(), costs=costs
+    )
+    second.release()
+    telemetry = runtime.telemetry()
+    assert telemetry.restore_index_builds == 1
+    assert telemetry.restore_index_hits == 1
+
+    runtime._catalog.apply(ReplaySSMReplicaUpdate())
+    third = runtime.compile_restore(
+        root=_node(0), edges=(edge,), compatibility=_compat(), costs=costs
+    )
+    third.release()
+    telemetry = runtime.telemetry()
+    assert telemetry.restore_index_builds == 2
+    assert telemetry.restore_index_hits == 1
 
 
 def _prefix_runtime_server_args(**overrides):
