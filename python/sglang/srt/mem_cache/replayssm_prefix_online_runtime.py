@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+import time
 from array import array
 from dataclasses import asdict, dataclass, replace
 
@@ -74,6 +75,15 @@ class ReplaySSMOnlinePlannerRuntimeConfig:
     min_plan_lifetime_epochs: int
     horizon_hits: float
     max_restore_tokens: int | None = None
+    max_hot_chains: int = 1024
+    max_dirty_chains_per_epoch: int = 2
+    max_candidates_per_chain: int = 8
+    max_exact_candidates_per_chain: int = 32
+    exact_global_chain_limit: int = 6
+    global_repair_passes: int = 2
+    max_price_pairs: int = 28
+    replan_soft_deadline_ms: float = 10.0
+    replan_hard_deadline_ms: float = 50.0
 
     def __post_init__(self) -> None:
         if self.epoch_opportunities < 1:
@@ -93,6 +103,23 @@ class ReplaySSMOnlinePlannerRuntimeConfig:
             raise ValueError("online planner typed budgets must be non-negative")
         if self.max_restore_tokens is not None and self.max_restore_tokens < 0:
             raise ValueError("maximum restore tokens must be non-negative")
+        if min(
+            self.max_hot_chains,
+            self.max_dirty_chains_per_epoch,
+            self.max_candidates_per_chain,
+            self.max_exact_candidates_per_chain,
+            self.exact_global_chain_limit,
+            self.global_repair_passes,
+            self.max_price_pairs,
+        ) < 1:
+            raise ValueError("online planner chain limits must be positive")
+        if (
+            not math.isfinite(self.replan_soft_deadline_ms)
+            or not math.isfinite(self.replan_hard_deadline_ms)
+            or self.replan_soft_deadline_ms <= 0
+            or self.replan_hard_deadline_ms < self.replan_soft_deadline_ms
+        ):
+            raise ValueError("online planner deadlines must satisfy 0 < soft <= hard")
         if not math.isfinite(self.cost_decay) or not 0 <= self.cost_decay < 1:
             raise ValueError("online cost EWMA decay must be within [0, 1)")
 
@@ -110,6 +137,7 @@ class _ChainState:
     token_ids: tuple[int, ...]
     estimator: ReplaySSMChainWorkloadEstimator
     latest_profile: ReplaySSMWorkloadProfile | None = None
+    dirty: bool = False
 
 
 @dataclass
@@ -128,6 +156,13 @@ class ReplaySSMOnlinePlannerTelemetry:
     last_dram_bytes: int = 0
     last_selection_mode: str = "none"
     last_candidate_count: int = 0
+    tracked_chains: int = 0
+    eligible_chains: int = 0
+    planned_chains: int = 0
+    deferred_dirty_chains: int = 0
+    last_replan_ms: float = 0.0
+    replan_soft_overruns: int = 0
+    replan_hard_rejections: int = 0
     last_acceptance_reason: str = "none"
     calibration_samples: int = 0
     mixed_calibration_samples: int = 0
@@ -160,6 +195,11 @@ class ReplaySSMOnlinePlannerRuntime:
             config.lambda_hbm_values,
             config.lambda_dram_values,
             usage_validator=self._usage_fits_typed_pools,
+            max_candidates_per_chain=config.max_candidates_per_chain,
+            max_exact_candidates_per_chain=config.max_exact_candidates_per_chain,
+            exact_chain_limit=config.exact_global_chain_limit,
+            greedy_repair_passes=config.global_repair_passes,
+            max_price_pairs=config.max_price_pairs,
         )
         self._coordinator = ReplaySSMOnlineReplanCoordinator(
             price_controller=self._price_controller,
@@ -355,6 +395,7 @@ class ReplaySSMOnlinePlannerRuntime:
             self._chains[chain.namespace].estimator.observe_overlap(
                 regular_tokens // block_size
             )
+            self._chains[chain.namespace].dirty = True
             self.telemetry.entries += 1
         if self._epoch_opportunities >= self.config.epoch_opportunities:
             self._finish_epoch()
@@ -365,19 +406,52 @@ class ReplaySSMOnlinePlannerRuntime:
         self._calibrate_cost_snapshot()
         opportunities = self._epoch_opportunities
         self._epoch_opportunities = 0
-        active = []
+        resident = []
+        dirty_eligible = []
         for namespace in sorted(self._chains):
             state = self._chains[namespace]
             profile = state.estimator.advance_epoch(entry_opportunities=opportunities)
             state.latest_profile = profile
-            if (
-                state.estimator.sample_mass >= self.config.min_sample_mass
-                or namespace in self._current_plans
-            ):
-                active.append((namespace, state, profile))
+            plan = self._current_plans.get(namespace)
+            if plan is not None and self._has_persistent_objects(plan):
+                resident.append((namespace, state, profile))
+            if state.dirty and state.estimator.sample_mass >= self.config.min_sample_mass:
+                dirty_eligible.append((namespace, state, profile))
+            state.dirty = False
+        resident_names = {namespace for namespace, _state, _profile in resident}
+        new_dirty = [
+            item for item in dirty_eligible if item[0] not in resident_names
+        ]
+        new_dirty.sort(
+            key=lambda item: (
+                -(item[2].hit_intensity * item[2].confidence),
+                -item[1].estimator.sample_mass,
+                item[0],
+            )
+        )
+        available_hot = max(0, self.config.max_hot_chains - len(resident))
+        selected_dirty = new_dirty[
+            : min(self.config.max_dirty_chains_per_epoch, available_hot)
+        ]
+        deferred = new_dirty[len(selected_dirty) :]
+        for _namespace, state, _profile in deferred:
+            state.dirty = True
+        active_by_namespace = {
+            item[0]: item for item in (*resident, *selected_dirty)
+        }
+        active = tuple(
+            active_by_namespace[namespace]
+            for namespace in sorted(active_by_namespace)
+        )
+        self.telemetry.tracked_chains = len(self._chains)
+        self.telemetry.eligible_chains = len(
+            resident_names | {item[0] for item in new_dirty}
+        )
+        self.telemetry.planned_chains = len(active)
+        self.telemetry.deferred_dirty_chains = len(deferred)
         if not active:
             return
-        self._replan(tuple(active))
+        self._replan(active)
 
     def _calibrate_cost_snapshot(self) -> None:
         drain = getattr(self.runtime, "drain_restore_measurements", None)
@@ -446,6 +520,7 @@ class ReplaySSMOnlinePlannerRuntime:
         )
 
     def _replan(self, active) -> None:
+        replan_start = time.perf_counter()
         max_edges = max(state.estimator.num_edges for _, state, _ in active)
         planner_config = self._planner_config(max_edges)
         problems = tuple(
@@ -465,7 +540,11 @@ class ReplaySSMOnlinePlannerRuntime:
             last_switch_epoch=self._last_switch_epoch,
             bypass_minimum_lifetime=not self._has_accepted_plan,
         )
+        replan_ms = (time.perf_counter() - replan_start) * 1000
         self.telemetry.replans += 1
+        self.telemetry.last_replan_ms = replan_ms
+        if replan_ms > self.config.replan_soft_deadline_ms:
+            self.telemetry.replan_soft_overruns += 1
         self.telemetry.last_lambda_hbm = result.candidate.lambda_hbm
         self.telemetry.last_lambda_dram = result.candidate.lambda_dram
         self.telemetry.last_hbm_bytes = result.candidate.usage.hbm_bytes
@@ -473,6 +552,13 @@ class ReplaySSMOnlinePlannerRuntime:
         self.telemetry.last_selection_mode = result.candidate.selection_mode
         self.telemetry.last_candidate_count = result.candidate.candidate_count
         self.telemetry.last_acceptance_reason = result.acceptance.reason
+        if replan_ms > self.config.replan_hard_deadline_ms:
+            self.telemetry.replan_hard_rejections += 1
+            self.telemetry.rejected_plans += 1
+            self.telemetry.last_acceptance_reason = "replan_deadline"
+            for _namespace, state, _profile in active:
+                state.dirty = True
+            return
         if result.acceptance.reason == "unchanged":
             self.telemetry.unchanged_plans += 1
             return
@@ -525,6 +611,7 @@ class ReplaySSMOnlinePlannerRuntime:
             feasible=(
                 usage.hbm_bytes <= self.config.hbm_budget_bytes
                 and usage.dram_bytes <= self.config.dram_budget_bytes
+                and self._usage_fits_typed_pools(usage)
             ),
             iterations=0,
             history=(),

@@ -1,3 +1,4 @@
+import time
 from types import SimpleNamespace
 
 from sglang.srt.mem_cache.replayssm_prefix_online_runtime import (
@@ -130,6 +131,57 @@ def test_online_planner_can_target_dram_factor_tier():
     assert set(runtime.layouts[0].factor_replicas.values()) == {
         frozenset({ReplaySSMReplicaTier.DRAM})
     }
+
+
+def test_online_planner_bounds_new_dirty_chains_per_epoch():
+    runtime = _Runtime()
+    service = ReplaySSMOnlinePlannerRuntime(
+        runtime=runtime,
+        compatibility=_compat(),
+        config=_config(
+            epoch_opportunities=4,
+            estimator_decay=0.9,
+            max_hot_chains=2,
+            max_dirty_chains_per_epoch=2,
+        ),
+    )
+    for seed in (100, 1000, 2000, 3000):
+        service.observe_request(
+            token_ids=_tokens(seed), matched_tokens=16, extra_key=None
+        )
+    assert service.telemetry.tracked_chains == 4
+    assert service.telemetry.eligible_chains == 4
+    assert service.telemetry.planned_chains == 2
+    assert service.telemetry.deferred_dirty_chains == 2
+    assert sum(state.dirty for state in service._chains.values()) == 2
+
+
+def test_online_planner_discards_candidate_after_hard_deadline(monkeypatch):
+    runtime = _Runtime()
+    service = ReplaySSMOnlinePlannerRuntime(
+        runtime=runtime,
+        compatibility=_compat(),
+        config=_config(
+            epoch_opportunities=1,
+            replan_soft_deadline_ms=1.0,
+            replan_hard_deadline_ms=2.0,
+        ),
+    )
+    original = service._coordinator.replan
+
+    def delayed_replan(**kwargs):
+        time.sleep(0.01)
+        return original(**kwargs)
+
+    monkeypatch.setattr(service._coordinator, "replan", delayed_replan)
+    service.observe_request(token_ids=_tokens(100), matched_tokens=16, extra_key=None)
+    assert service.telemetry.replans == 1
+    assert service.telemetry.replan_soft_overruns == 1
+    assert service.telemetry.replan_hard_rejections == 1
+    assert service.telemetry.last_acceptance_reason == "replan_deadline"
+    assert service.telemetry.accepted_plans == 0
+    assert service._current_plans == {}
+    assert all(state.dirty for state in service._chains.values())
 
 
 def test_workload_drift_replaces_factor_with_recompute_generation():

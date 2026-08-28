@@ -1222,6 +1222,29 @@ class Scheduler(
                 ),
                 horizon_hits=args.linear_replayssm_planner_horizon_hits,
                 max_restore_tokens=args.linear_replayssm_planner_max_restore_tokens,
+                max_hot_chains=args.linear_replayssm_planner_max_hot_chains,
+                max_dirty_chains_per_epoch=(
+                    args.linear_replayssm_planner_max_dirty_chains_per_epoch
+                ),
+                max_candidates_per_chain=(
+                    args.linear_replayssm_planner_max_candidates_per_chain
+                ),
+                max_exact_candidates_per_chain=(
+                    args.linear_replayssm_planner_max_exact_candidates_per_chain
+                ),
+                exact_global_chain_limit=(
+                    args.linear_replayssm_planner_exact_global_chain_limit
+                ),
+                global_repair_passes=(
+                    args.linear_replayssm_planner_global_repair_passes
+                ),
+                max_price_pairs=args.linear_replayssm_planner_max_price_pairs,
+                replan_soft_deadline_ms=(
+                    args.linear_replayssm_planner_soft_deadline_ms
+                ),
+                replan_hard_deadline_ms=(
+                    args.linear_replayssm_planner_hard_deadline_ms
+                ),
             ),
         )
         runtime.attach_online_planner(planner)

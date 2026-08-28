@@ -438,28 +438,120 @@ class ReplaySSMGridPriceController:
         lambda_dram_values: tuple[float, ...],
         usage_validator=None,
         max_candidates_per_chain: int = 8,
+        max_exact_candidates_per_chain: int = 32,
         exact_chain_limit: int = 6,
         greedy_repair_passes: int = 2,
+        max_price_pairs: int = 28,
     ) -> None:
         self.lambda_hbm_values = self._validate_grid(lambda_hbm_values, "HBM")
         self.lambda_dram_values = self._validate_grid(lambda_dram_values, "DRAM")
         self.usage_validator = usage_validator
         if min(
-            max_candidates_per_chain, exact_chain_limit, greedy_repair_passes
+            max_candidates_per_chain,
+            max_exact_candidates_per_chain,
+            exact_chain_limit,
+            greedy_repair_passes,
         ) < 1:
             raise ValueError("global candidate controller limits must be positive")
+        if max_price_pairs < 3:
+            raise ValueError("price probe limit must be at least three")
         self.max_candidates_per_chain = max_candidates_per_chain
+        self.max_exact_candidates_per_chain = max_exact_candidates_per_chain
         self.exact_chain_limit = exact_chain_limit
         self.greedy_repair_passes = greedy_repair_passes
+        self.max_price_pairs = max_price_pairs
 
     @staticmethod
     def _validate_grid(values, name):
-        values = tuple(values)
+        values = tuple(sorted(set(values)))
         if not values:
             raise ValueError(f"{name} lambda grid cannot be empty")
         if any(not math.isfinite(value) or value < 0 for value in values):
             raise ValueError(f"{name} lambda grid must be finite and non-negative")
         return values
+
+    @staticmethod
+    def _sample_grid(values, count):
+        if len(values) <= count:
+            return values
+        if count == 1:
+            return (values[0],)
+        indices = {
+            round(index * (len(values) - 1) / (count - 1))
+            for index in range(count)
+        }
+        return tuple(values[index] for index in sorted(indices))
+
+    def _price_pairs(self):
+        full_count = len(self.lambda_hbm_values) * len(self.lambda_dram_values)
+        if full_count <= self.max_price_pairs:
+            return tuple(
+                itertools.product(self.lambda_hbm_values, self.lambda_dram_values)
+            )
+
+        low_hbm, high_hbm = self.lambda_hbm_values[0], self.lambda_hbm_values[-1]
+        low_dram, high_dram = self.lambda_dram_values[0], self.lambda_dram_values[-1]
+        mid_hbm = self.lambda_hbm_values[len(self.lambda_hbm_values) // 2]
+        mid_dram = self.lambda_dram_values[len(self.lambda_dram_values) // 2]
+        anchors = (
+            (low_hbm, low_dram),
+            (high_hbm, low_dram),
+            (low_hbm, high_dram),
+            (high_hbm, high_dram),
+            (mid_hbm, low_dram),
+            (low_hbm, mid_dram),
+            (mid_hbm, mid_dram),
+        )
+        pairs = []
+        seen = set()
+
+        def add(pair):
+            if pair not in seen and len(pairs) < self.max_price_pairs:
+                seen.add(pair)
+                pairs.append(pair)
+
+        for pair in anchors:
+            add(pair)
+
+        diagonal_count = max(
+            len(self.lambda_hbm_values), len(self.lambda_dram_values)
+        )
+        diagonal = []
+        anti_diagonal = []
+        for index in range(diagonal_count):
+            hbm_index = round(
+                index * (len(self.lambda_hbm_values) - 1) / max(1, diagonal_count - 1)
+            )
+            dram_index = round(
+                index
+                * (len(self.lambda_dram_values) - 1)
+                / max(1, diagonal_count - 1)
+            )
+            diagonal.append(
+                (self.lambda_hbm_values[hbm_index], self.lambda_dram_values[dram_index])
+            )
+            anti_diagonal.append(
+                (
+                    self.lambda_hbm_values[hbm_index],
+                    self.lambda_dram_values[-1 - dram_index],
+                )
+            )
+        for pair in (
+            *self._sample_grid(tuple(diagonal), self.max_price_pairs),
+            *self._sample_grid(tuple(anti_diagonal), self.max_price_pairs),
+            *self._sample_grid(
+                tuple(
+                    itertools.product(
+                        self.lambda_hbm_values, self.lambda_dram_values
+                    )
+                ),
+                self.max_price_pairs,
+            ),
+        ):
+            add(pair)
+            if len(pairs) >= self.max_price_pairs:
+                break
+        return tuple(pairs)
 
     def solve(
         self,
@@ -474,9 +566,7 @@ class ReplaySSMGridPriceController:
         history = []
         feasible = []
         per_chain_plans = [[] for _ in problems]
-        for lambda_hbm, lambda_dram in itertools.product(
-            self.lambda_hbm_values, self.lambda_dram_values
-        ):
+        for lambda_hbm, lambda_dram in self._price_pairs():
             aggregate = _solve_at_prices(
                 problems=problems,
                 planner_config=planner_config,
@@ -494,8 +584,13 @@ class ReplaySSMGridPriceController:
         if not feasible:
             raise ValueError("lambda grid contains no hard-budget feasible plan")
         selected = min(feasible, key=_feasible_key)
+        candidate_limit = (
+            self.max_exact_candidates_per_chain
+            if len(problems) <= self.exact_chain_limit
+            else self.max_candidates_per_chain
+        )
         candidate_sets = tuple(
-            _bounded_candidate_frontier(plans, self.max_candidates_per_chain)
+            _bounded_candidate_frontier(plans, candidate_limit)
             for plans in per_chain_plans
         )
         candidate_count = sum(len(candidates) for candidates in candidate_sets)

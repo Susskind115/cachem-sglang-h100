@@ -2727,6 +2727,51 @@ class ServerArgs:
         "SLA maximum recurrent restore distance, independent of DP search window.",
         NS("exec.mamba"),
     ] = None
+    linear_replayssm_planner_max_hot_chains: A[
+        int,
+        "Maximum hot ReplaySSM chains considered in one foreground replan.",
+        NS("exec.mamba"),
+    ] = 1024
+    linear_replayssm_planner_max_dirty_chains_per_epoch: A[
+        int,
+        "Maximum newly dirty ReplaySSM chains recomputed per planner epoch.",
+        NS("exec.mamba"),
+    ] = 2
+    linear_replayssm_planner_max_candidates_per_chain: A[
+        int,
+        "Maximum non-dominated placement candidates retained per ReplaySSM chain.",
+        NS("exec.mamba"),
+    ] = 8
+    linear_replayssm_planner_max_exact_candidates_per_chain: A[
+        int,
+        "Maximum per-chain frontier retained by the small exact global oracle.",
+        NS("exec.mamba"),
+    ] = 32
+    linear_replayssm_planner_exact_global_chain_limit: A[
+        int,
+        "Maximum chain count for exact global candidate assignment.",
+        NS("exec.mamba"),
+    ] = 6
+    linear_replayssm_planner_global_repair_passes: A[
+        int,
+        "Coordinate-repair passes after greedy global candidate assignment.",
+        NS("exec.mamba"),
+    ] = 2
+    linear_replayssm_planner_max_price_pairs: A[
+        int,
+        "Maximum sparse HBM/DRAM price pairs evaluated per replan.",
+        NS("exec.mamba"),
+    ] = 28
+    linear_replayssm_planner_soft_deadline_ms: A[
+        float,
+        "Soft foreground ReplaySSM replan latency target in milliseconds.",
+        NS("exec.mamba"),
+    ] = 10.0
+    linear_replayssm_planner_hard_deadline_ms: A[
+        float,
+        "Hard ReplaySSM replan deadline; late candidates are discarded.",
+        NS("exec.mamba"),
+    ] = 50.0
     enable_linear_replayssm_prefix_dram: A[
         bool,
         "Enable pinned-DRAM State and FactorBlock replicas for the ReplaySSM prefix runtime.",
@@ -6514,6 +6559,22 @@ class ServerArgs:
                     and self.linear_replayssm_planner_max_restore_tokens < 0
                 ):
                     raise ValueError("Planner V2 restore distance must be non-negative")
+                if min(
+                    self.linear_replayssm_planner_max_hot_chains,
+                    self.linear_replayssm_planner_max_dirty_chains_per_epoch,
+                    self.linear_replayssm_planner_max_candidates_per_chain,
+                    self.linear_replayssm_planner_max_exact_candidates_per_chain,
+                    self.linear_replayssm_planner_exact_global_chain_limit,
+                    self.linear_replayssm_planner_global_repair_passes,
+                    self.linear_replayssm_planner_max_price_pairs,
+                ) < 1:
+                    raise ValueError("Planner V2 chain limits must be positive")
+                if (
+                    self.linear_replayssm_planner_soft_deadline_ms <= 0
+                    or self.linear_replayssm_planner_hard_deadline_ms
+                    < self.linear_replayssm_planner_soft_deadline_ms
+                ):
+                    raise ValueError("Planner V2 deadlines must satisfy 0 < soft <= hard")
                 for budget in (
                     self.linear_replayssm_planner_hbm_budget_mb,
                     self.linear_replayssm_planner_dram_budget_mb,

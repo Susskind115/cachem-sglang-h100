@@ -1,3 +1,5 @@
+import random
+
 import pytest
 
 from sglang.srt.mem_cache.replayssm_prefix_planner import (
@@ -159,6 +161,65 @@ def test_global_greedy_assigns_mixed_tiers_beyond_exact_chain_limit():
     assert modes.count(ReplaySSMEdgeMode.FACTOR_HBM) == 3
     assert modes.count(ReplaySSMEdgeMode.FACTOR_DRAM) == 2
     assert modes.count(ReplaySSMEdgeMode.RECOMPUTE) == 2
+
+
+def test_large_price_grid_uses_bounded_axis_and_diagonal_probes():
+    grid = tuple(index / 10 for index in range(11))
+    result = ReplaySSMGridPriceController(
+        lambda_hbm_values=grid,
+        lambda_dram_values=grid,
+        max_price_pairs=32,
+    ).solve(
+        problems=(_tiered_problem(), _tiered_problem()),
+        planner_config=_planner_config(),
+        hbm_budget_bytes=10,
+        dram_budget_bytes=10,
+    )
+    assert result.iterations <= 32
+    assert result.selection_mode == "global_exact"
+    assert result.predicted_restore_cost == pytest.approx(4.0)
+
+
+def test_production_price_probes_match_full_grid_on_fixed_exact_workload():
+    generator = random.Random(1)
+    base = _tiered_problem()
+    problems = []
+    for _ in range(4):
+        raw = [generator.random() for _ in range(9)]
+        total = sum(raw)
+        problems.append(
+            ReplaySSMChainPlanningProblem(
+                profile=ReplaySSMWorkloadProfile(
+                    tuple(value / total for value in raw),
+                    hit_intensity=0.5 + generator.random(),
+                ),
+                costs=base.costs,
+            )
+        )
+    grid = (0.0, 0.25, 0.5, 1.0, 2.0, 4.0)
+    planner_config = ReplaySSMPlannerConfig(
+        search_window=9,
+        lambda_hbm=0.0,
+        lambda_dram=0.0,
+        state_candidate_stride=4,
+    )
+    production = ReplaySSMGridPriceController(
+        grid, grid, max_price_pairs=28
+    ).solve(
+        problems=tuple(problems),
+        planner_config=planner_config,
+        hbm_budget_bytes=20,
+        dram_budget_bytes=20,
+    )
+    full = ReplaySSMGridPriceController(grid, grid, max_price_pairs=36).solve(
+        problems=tuple(problems),
+        planner_config=planner_config,
+        hbm_budget_bytes=20,
+        dram_budget_bytes=20,
+    )
+    assert production.predicted_restore_cost == pytest.approx(
+        full.predicted_restore_cost
+    )
 
 
 def test_grid_controller_rejects_typed_pool_overflow_with_total_bytes_available():

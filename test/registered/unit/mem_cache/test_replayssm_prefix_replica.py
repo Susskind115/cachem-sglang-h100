@@ -663,6 +663,27 @@ def test_prefix_runtime_server_args_validate_planner_v2_controls():
     ):
         invalid_dram._handle_linear_attn_backend()
 
+    invalid_chain_limit = _prefix_runtime_server_args(
+        linear_replayssm_prefix_static_policy="planner_v2",
+        linear_replayssm_planner_max_dirty_chains_per_epoch=0,
+    )
+    with (
+        pytest.raises(ValueError, match="chain limits"),
+        envs.SGLANG_ENABLE_UNIFIED_RADIX_TREE.override(True),
+    ):
+        invalid_chain_limit._handle_linear_attn_backend()
+
+    invalid_deadline = _prefix_runtime_server_args(
+        linear_replayssm_prefix_static_policy="planner_v2",
+        linear_replayssm_planner_soft_deadline_ms=20,
+        linear_replayssm_planner_hard_deadline_ms=10,
+    )
+    with (
+        pytest.raises(ValueError, match="deadlines"),
+        envs.SGLANG_ENABLE_UNIFIED_RADIX_TREE.override(True),
+    ):
+        invalid_deadline._handle_linear_attn_backend()
+
 
 def test_prefix_runtime_server_args_validate_physical_hbm_budget():
     args = _prefix_runtime_server_args(
