@@ -1,9 +1,13 @@
 import pytest
 import torch
+
 from sglang.srt.configs.mamba_utils import Mamba2CacheParams, Mamba2StateShape
 from sglang.srt.environ import envs
 from sglang.srt.mem_cache.allocator.mamba import ReplaySSMFactorPageAllocator
 from sglang.srt.mem_cache.memory_pool import HybridReqToTokenPool
+from sglang.srt.mem_cache.replayssm_prefix_physical_budget import (
+    gdn_replayssm_prefix_object_bytes,
+)
 from sglang.srt.mem_cache.replayssm_prefix_replica import (
     ReplaySSMFactorBlockStore,
     ReplaySSMHBMRealizationAdapter,
@@ -58,6 +62,23 @@ def _frozen(allocator, owner, length, *, offset=0):
     page = allocator.alloc(1, owner=owner)
     assert page is not None
     return allocator.freeze(page[0], owner=owner, offset=offset, length=length)
+
+
+def test_state_replica_storage_has_no_unbudgeted_sentinel_tensor():
+    empty = _state_pool(capacity=0)
+    assert empty.temporal.shape[1] == 0
+    assert empty.conv[0].shape[1] == 0
+    assert empty.storage_bytes() == 0
+    assert empty.capture(1) is None
+
+    pool = _state_pool(capacity=2)
+    one_state_bytes = pool.active_temporal[:, 0].numel() * (
+        pool.active_temporal.element_size()
+    ) + sum(
+        tensor[:, 0].numel() * tensor.element_size()
+        for tensor in pool.active_conv
+    )
+    assert pool.storage_bytes() == 2 * one_state_bytes
 
 
 def test_complete_state_replica_restores_temporal_and_conv_after_cache_eviction():
@@ -238,6 +259,45 @@ def test_hybrid_request_pool_allocates_prefix_runtime_only_when_enabled():
     assert tiered.replayssm_prefix_runtime.dram_state_capacity == 3
     assert tiered.replayssm_prefix_runtime.dram_factor_capacity == 5
     assert tiered.replayssm_prefix_runtime.catalog_capacity == 14
+
+    object_bytes = gdn_replayssm_prefix_object_bytes(
+        cache_params=cache_params, factor_page_tokens=16
+    )
+    requested = object_bytes.state + 2 * object_bytes.factor_physical_page
+    partitioned = HybridReqToTokenPool(
+        **common,
+        enable_linear_replayssm_prefix_runtime=True,
+        linear_replayssm_prefix_block_size=16,
+        linear_replayssm_prefix_state_stride=64,
+        linear_replayssm_prefix_hbm_pool_budget_bytes=requested,
+        linear_replayssm_prefix_hbm_state_ratio=(object_bytes.state / requested),
+    )
+    budget = partitioned.replayssm_prefix_physical_budget
+    assert budget.state_capacity == 1
+    assert budget.persistent_factor_pages == 2
+    assert budget.prefix_reserved_bytes == requested
+    assert partitioned.replayssm_prefix_runtime.state_capacity == 1
+    assert (
+        partitioned.replayssm_prefix_runtime.persistent_factor_page_capacity == 2
+    )
+    assert partitioned.replayssm_factor_page_allocator.size == 6
+
+    partitioned_with_staging = HybridReqToTokenPool(
+        **common,
+        enable_linear_replayssm_prefix_runtime=True,
+        linear_replayssm_prefix_block_size=16,
+        linear_replayssm_prefix_state_stride=64,
+        linear_replayssm_prefix_hbm_pool_budget_bytes=requested,
+        linear_replayssm_prefix_hbm_state_ratio=(object_bytes.state / requested),
+        enable_linear_replayssm_prefix_dram=True,
+        linear_replayssm_prefix_dram_state_pool_size=1,
+        linear_replayssm_prefix_dram_factor_pool_size=1,
+    )
+    staged_budget = partitioned_with_staging.replayssm_prefix_physical_budget
+    assert staged_budget.active_factor_reserve_pages == 4
+    assert staged_budget.staging_factor_reserve_pages == 2
+    assert staged_budget.total_factor_pool_pages == 8
+    assert partitioned_with_staging.replayssm_factor_page_allocator.size == 8
 
 
 def test_prefix_runtime_captures_reconciles_compiles_and_pins_state():
@@ -576,6 +636,40 @@ def test_prefix_runtime_server_args_validate_planner_v2_controls():
         envs.SGLANG_ENABLE_UNIFIED_RADIX_TREE.override(True),
     ):
         invalid_dram._handle_linear_attn_backend()
+
+
+def test_prefix_runtime_server_args_validate_physical_hbm_budget():
+    args = _prefix_runtime_server_args(
+        linear_replayssm_prefix_hbm_pool_budget_mb=128,
+        linear_replayssm_prefix_hbm_state_ratio=0.5,
+    )
+    with envs.SGLANG_ENABLE_UNIFIED_RADIX_TREE.override(True):
+        args._handle_linear_attn_backend()
+
+    invalid_budget = _prefix_runtime_server_args(
+        linear_replayssm_prefix_hbm_pool_budget_mb=-1,
+    )
+    with (
+        pytest.raises(ValueError, match="physical HBM budget"),
+        envs.SGLANG_ENABLE_UNIFIED_RADIX_TREE.override(True),
+    ):
+        invalid_budget._handle_linear_attn_backend()
+
+    invalid_ratio = _prefix_runtime_server_args(
+        linear_replayssm_prefix_hbm_state_ratio=1.1,
+    )
+    with (
+        pytest.raises(ValueError, match="State ratio"),
+        envs.SGLANG_ENABLE_UNIFIED_RADIX_TREE.override(True),
+    ):
+        invalid_ratio._handle_linear_attn_backend()
+
+    unscoped = _prefix_runtime_server_args(
+        enable_linear_replayssm_prefix_runtime=False,
+        linear_replayssm_prefix_hbm_pool_budget_mb=128,
+    )
+    with pytest.raises(ValueError, match="requires.*prefix-runtime"):
+        unscoped._handle_linear_attn_backend()
 
 
 def test_tiered_prefix_runtime_allows_hicache_but_device_only_mode_does_not():

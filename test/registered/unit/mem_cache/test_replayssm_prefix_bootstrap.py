@@ -1,6 +1,7 @@
 from types import SimpleNamespace
 
 import torch
+
 from sglang.srt.mem_cache.allocator.mamba import ReplaySSMFactorPageAllocator
 from sglang.srt.mem_cache.replayssm_prefix_bootstrap import (
     build_replayssm_prefix_restore_requests,
@@ -102,6 +103,49 @@ def test_static_bootstrap_can_force_recompute_without_factor_capture():
     assert request.desired_layout.state_replicas == {}
     assert request.desired_layout.factor_replicas == {}
     assert request.execution.program.steps[1].mode == ReplaySSMRestoreMode.RECOMPUTE
+    request.execution.release()
+
+
+def test_static_all_factor_respects_physical_persistent_page_capacity():
+    temporal = torch.zeros(1, 2, 1, 1, 1)
+    conv = [torch.zeros(1, 2, 1, 3)]
+    runtime = ReplaySSMPrefixRuntime(
+        prefix_block_size=16,
+        state_stride=64,
+        state_capacity=1,
+        factor_allocator=ReplaySSMFactorPageAllocator(size=6),
+        active_temporal=temporal,
+        active_conv=conv,
+        physical_budget=SimpleNamespace(persistent_factor_pages=2),
+    )
+    token_ids = list(range(64))
+    req = SimpleNamespace(
+        prefix_indices=1000 + torch.arange(64),
+        get_fill_ids=lambda: token_ids,
+        extra_key=None,
+        mamba_pool_idx=torch.tensor(1),
+        req_pool_idx=0,
+    )
+    model_runner = SimpleNamespace(
+        server_args=SimpleNamespace(
+            enable_linear_replayssm_prefix_runtime=True,
+            linear_replayssm_prefix_static_policy="all_factor",
+            model_path="qwen3.5-9b",
+            mamba_ssm_dtype="float32",
+            tp_size=1,
+        ),
+        model_config=SimpleNamespace(hf_config=SimpleNamespace(_commit_hash="r1")),
+        ps=SimpleNamespace(tp_rank=0),
+        req_to_token_pool=SimpleNamespace(
+            replayssm_prefix_runtime=runtime,
+            translate_mamba_indices=lambda indices: indices,
+        ),
+    )
+    batch = SimpleNamespace(forward_mode=ForwardMode.EXTEND, reqs=[req])
+    request = build_replayssm_prefix_restore_requests(batch, model_runner)[0]
+    factor_edges = tuple(request.desired_layout.factor_replicas)
+    assert len(factor_edges) == 2
+    assert [edge.child.token_length for edge in factor_edges] == [16, 32]
     request.execution.release()
 
 

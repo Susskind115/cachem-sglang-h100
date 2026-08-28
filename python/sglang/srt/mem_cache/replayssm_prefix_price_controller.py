@@ -66,6 +66,7 @@ def _solve_at_prices(
     lambda_dram: float,
     hbm_budget_bytes: int,
     dram_budget_bytes: int,
+    usage_validator=None,
 ) -> _AggregatePlan:
     config = replace(planner_config, lambda_hbm=lambda_hbm, lambda_dram=lambda_dram)
     plans = tuple(
@@ -90,6 +91,7 @@ def _solve_at_prices(
         feasible=(
             usage.hbm_bytes <= hbm_budget_bytes
             and usage.dram_bytes <= dram_budget_bytes
+            and (usage_validator is None or usage_validator(usage))
         ),
     )
     return _AggregatePlan(plans=plans, sample=sample)
@@ -131,9 +133,11 @@ class ReplaySSMGridPriceController:
         self,
         lambda_hbm_values: tuple[float, ...],
         lambda_dram_values: tuple[float, ...],
+        usage_validator=None,
     ) -> None:
         self.lambda_hbm_values = self._validate_grid(lambda_hbm_values, "HBM")
         self.lambda_dram_values = self._validate_grid(lambda_dram_values, "DRAM")
+        self.usage_validator = usage_validator
 
     @staticmethod
     def _validate_grid(values, name):
@@ -166,6 +170,7 @@ class ReplaySSMGridPriceController:
                 lambda_dram=lambda_dram,
                 hbm_budget_bytes=hbm_budget_bytes,
                 dram_budget_bytes=dram_budget_bytes,
+                usage_validator=self.usage_validator,
             )
             history.append(aggregate.sample)
             if aggregate.sample.feasible:
@@ -201,8 +206,11 @@ class ReplaySSMDualPriceControllerConfig:
 class ReplaySSMDualPriceController:
     """Warm-started projected dual updates with best-feasible retention."""
 
-    def __init__(self, config: ReplaySSMDualPriceControllerConfig) -> None:
+    def __init__(
+        self, config: ReplaySSMDualPriceControllerConfig, usage_validator=None
+    ) -> None:
         self.config = config
+        self.usage_validator = usage_validator
 
     def solve(
         self,
@@ -227,6 +235,7 @@ class ReplaySSMDualPriceController:
                 lambda_dram=lambda_dram,
                 hbm_budget_bytes=hbm_budget_bytes,
                 dram_budget_bytes=dram_budget_bytes,
+                usage_validator=self.usage_validator,
             )
             history.append(aggregate.sample)
             if aggregate.sample.feasible and (

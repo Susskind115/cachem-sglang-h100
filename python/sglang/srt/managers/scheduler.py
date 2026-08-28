@@ -1152,6 +1152,18 @@ class Scheduler(
             if args.linear_replayssm_planner_dram_budget_mb is None
             else int(args.linear_replayssm_planner_dram_budget_mb * mib)
         )
+        hbm_state_budget = runtime.state_capacity * runtime.state_replica_bytes
+        hbm_factor_budget = (
+            runtime.persistent_factor_page_capacity * runtime.factor_block_bytes
+        )
+        hbm_budget = min(hbm_budget, hbm_state_budget + hbm_factor_budget)
+        dram_state_budget = (
+            runtime.dram_state_capacity * runtime.state_replica_bytes
+        )
+        dram_factor_budget = (
+            runtime.dram_factor_capacity * runtime.factor_block_bytes
+        )
+        dram_budget = min(dram_budget, dram_state_budget + dram_factor_budget)
 
         max_segment_cost = args.linear_replayssm_planner_recompute_ms * max(
             1,
@@ -1188,6 +1200,10 @@ class Scheduler(
                 dram_budget_bytes=dram_budget,
                 state_bytes=runtime.state_replica_bytes,
                 factor_bytes=runtime.factor_block_bytes,
+                hbm_state_budget_bytes=hbm_state_budget,
+                hbm_factor_budget_bytes=hbm_factor_budget,
+                dram_state_budget_bytes=dram_state_budget,
+                dram_factor_budget_bytes=dram_factor_budget,
                 state_hbm_ms=args.linear_replayssm_planner_state_hbm_ms,
                 state_dram_ms=args.linear_replayssm_planner_state_dram_ms,
                 factor_hbm_ms=args.linear_replayssm_planner_factor_hbm_ms,

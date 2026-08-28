@@ -830,6 +830,18 @@ class KVCacheConfigurator:
                 get_exec().mamba.linear_replayssm_prefix_state_stride
                 or self.server_args.mamba_cache_chunk_size
             ),
+            linear_replayssm_prefix_hbm_pool_budget_bytes=(
+                None
+                if get_exec().mamba.linear_replayssm_prefix_hbm_pool_budget_mb
+                is None
+                else int(
+                    get_exec().mamba.linear_replayssm_prefix_hbm_pool_budget_mb
+                    * 1024**2
+                )
+            ),
+            linear_replayssm_prefix_hbm_state_ratio=(
+                get_exec().mamba.linear_replayssm_prefix_hbm_state_ratio
+            ),
             enable_linear_replayssm_prefix_dram=(
                 get_exec().mamba.enable_linear_replayssm_prefix_dram
             ),

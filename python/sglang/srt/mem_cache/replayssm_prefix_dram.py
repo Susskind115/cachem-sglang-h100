@@ -6,6 +6,7 @@ import math
 from dataclasses import dataclass
 
 import torch
+
 from sglang.srt.mem_cache.hicache_storage import PoolName, PoolTransfer
 from sglang.srt.mem_cache.memory_pool_host import PoolEntry
 from sglang.srt.mem_cache.replayssm_prefix_replica import (
@@ -117,7 +118,7 @@ class ReplaySSMDRAMStatePool:
                     name=PoolName.REPLAYSSM_PREFIX_STATE,
                     host_indices=torch.tensor([slot], dtype=torch.int64),
                     device_indices=torch.tensor(
-                        [source.slot_id],
+                        [self.hbm_pool.storage_index(source)],
                         dtype=torch.int64,
                         device=self.hbm_pool.temporal.device,
                     ),
@@ -144,7 +145,7 @@ class ReplaySSMDRAMStatePool:
                     name=PoolName.REPLAYSSM_PREFIX_STATE,
                     host_indices=torch.tensor([source.slot_id], dtype=torch.int64),
                     device_indices=torch.tensor(
-                        [destination.slot_id],
+                        [self.hbm_pool.storage_index(destination)],
                         dtype=torch.int64,
                         device=self.hbm_pool.temporal.device,
                     ),
@@ -174,11 +175,15 @@ class ReplaySSMDRAMStatePool:
         self.hbm_pool._validate(context.hbm)
         self._validate(context.dram, allow_orphan=True)
         self.temporal[:, context.dram.slot_id].copy_(
-            self.hbm_pool.temporal[:, context.hbm.slot_id], non_blocking=True
+            self.hbm_pool.temporal[
+                :, self.hbm_pool.storage_index(context.hbm)
+            ],
+            non_blocking=True,
         )
         for destination, source_tensor in zip(self.conv, self.hbm_pool.conv):
             destination[:, context.dram.slot_id].copy_(
-                source_tensor[:, context.hbm.slot_id], non_blocking=True
+                source_tensor[:, self.hbm_pool.storage_index(context.hbm)],
+                non_blocking=True,
             )
 
     def _load_to_hbm(self, transfer: PoolTransfer) -> None:
@@ -187,11 +192,12 @@ class ReplaySSMDRAMStatePool:
             raise TypeError("ReplaySSM State transfer context has the wrong type")
         self._validate(context.dram, allow_orphan=True)
         self.hbm_pool._validate(context.hbm, allow_orphan=True)
-        self.hbm_pool.temporal[:, context.hbm.slot_id].copy_(
+        hbm_index = self.hbm_pool.storage_index(context.hbm)
+        self.hbm_pool.temporal[:, hbm_index].copy_(
             self.temporal[:, context.dram.slot_id], non_blocking=True
         )
         for destination, source_tensor in zip(self.hbm_pool.conv, self.conv):
-            destination[:, context.hbm.slot_id].copy_(
+            destination[:, hbm_index].copy_(
                 source_tensor[:, context.dram.slot_id], non_blocking=True
             )
 

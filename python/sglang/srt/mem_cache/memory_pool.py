@@ -1261,6 +1261,8 @@ class HybridReqToTokenPool(ReqToTokenPool):
         enable_linear_replayssm_prefix_runtime: bool = False,
         linear_replayssm_prefix_block_size: Optional[int] = None,
         linear_replayssm_prefix_state_stride: Optional[int] = None,
+        linear_replayssm_prefix_hbm_pool_budget_bytes: Optional[int] = None,
+        linear_replayssm_prefix_hbm_state_ratio: float = 0.5,
         enable_linear_replayssm_prefix_dram: bool = False,
         linear_replayssm_prefix_dram_state_pool_size: int = 2,
         linear_replayssm_prefix_dram_factor_pool_size: int = 64,
@@ -1307,6 +1309,12 @@ class HybridReqToTokenPool(ReqToTokenPool):
             ),
             linear_replayssm_prefix_block_size=linear_replayssm_prefix_block_size,
             linear_replayssm_prefix_state_stride=linear_replayssm_prefix_state_stride,
+            linear_replayssm_prefix_hbm_pool_budget_bytes=(
+                linear_replayssm_prefix_hbm_pool_budget_bytes
+            ),
+            linear_replayssm_prefix_hbm_state_ratio=(
+                linear_replayssm_prefix_hbm_state_ratio
+            ),
             enable_linear_replayssm_prefix_dram=enable_linear_replayssm_prefix_dram,
             linear_replayssm_prefix_dram_state_pool_size=(
                 linear_replayssm_prefix_dram_state_pool_size
@@ -1341,6 +1349,8 @@ class HybridReqToTokenPool(ReqToTokenPool):
         enable_linear_replayssm_prefix_runtime: bool = False,
         linear_replayssm_prefix_block_size: Optional[int] = None,
         linear_replayssm_prefix_state_stride: Optional[int] = None,
+        linear_replayssm_prefix_hbm_pool_budget_bytes: Optional[int] = None,
+        linear_replayssm_prefix_hbm_state_ratio: float = 0.5,
         enable_linear_replayssm_prefix_dram: bool = False,
         linear_replayssm_prefix_dram_state_pool_size: int = 2,
         linear_replayssm_prefix_dram_factor_pool_size: int = 64,
@@ -1348,6 +1358,50 @@ class HybridReqToTokenPool(ReqToTokenPool):
         enable_linear_replayssm_spec: bool = False,
         enable_linear_replayssm_conv_recovery: bool = False,
     ):
+        prefix_state_capacity = linear_replayssm_shared_checkpoint_pool_size
+        self.replayssm_prefix_physical_budget = None
+        if linear_replayssm_prefix_hbm_pool_budget_bytes is not None:
+            if not enable_linear_replayssm_prefix_runtime:
+                raise ValueError(
+                    "ReplaySSM physical HBM budget requires the prefix runtime"
+                )
+            if linear_replayssm_factor_pool_mode != "dynamic":
+                raise ValueError(
+                    "ReplaySSM physical HBM budget requires dynamic Factor pages"
+                )
+            if linear_replayssm_prefix_block_size is None:
+                raise ValueError("ReplaySSM physical budget requires a block size")
+            from sglang.srt.mem_cache.replayssm_prefix_physical_budget import (
+                gdn_replayssm_prefix_object_bytes,
+                partition_replayssm_prefix_budget,
+            )
+
+            object_bytes = gdn_replayssm_prefix_object_bytes(
+                cache_params=cache_params,
+                factor_page_tokens=linear_replayssm_cache_len,
+            )
+            block_pages = (
+                linear_replayssm_prefix_block_size
+                // linear_replayssm_cache_len
+            )
+            self.replayssm_prefix_physical_budget = (
+                partition_replayssm_prefix_budget(
+                    requested_bytes=linear_replayssm_prefix_hbm_pool_budget_bytes,
+                    state_ratio=linear_replayssm_prefix_hbm_state_ratio,
+                    object_bytes=object_bytes,
+                    active_factor_reserve_pages=mamba_size,
+                    staging_factor_reserve_pages=(
+                        2 * block_pages if enable_linear_replayssm_prefix_dram else 0
+                    ),
+                )
+            )
+            prefix_state_capacity = (
+                self.replayssm_prefix_physical_budget.state_capacity
+            )
+            linear_replayssm_factor_pool_size = (
+                self.replayssm_prefix_physical_budget.total_factor_pool_pages
+            )
+
         self.mamba_pool = self.mamba_pool_cls(
             size=mamba_size,
             spec_state_size=mamba_spec_state_size,
@@ -1484,7 +1538,7 @@ class HybridReqToTokenPool(ReqToTokenPool):
             self.replayssm_prefix_runtime = ReplaySSMPrefixRuntime(
                 prefix_block_size=linear_replayssm_prefix_block_size,
                 state_stride=state_stride,
-                state_capacity=linear_replayssm_shared_checkpoint_pool_size,
+                state_capacity=prefix_state_capacity,
                 factor_allocator=self.replayssm_factor_page_allocator,
                 active_temporal=self.mamba_pool.mamba_cache.temporal,
                 active_conv=self.mamba_pool.mamba_cache.conv,
@@ -1502,6 +1556,7 @@ class HybridReqToTokenPool(ReqToTokenPool):
                     if enable_linear_replayssm_prefix_dram
                     else 0
                 ),
+                physical_budget=self.replayssm_prefix_physical_budget,
             )
 
         # Optional int8 checkpoint pool: the radix caches states here (int8) instead

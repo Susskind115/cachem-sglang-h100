@@ -24,10 +24,25 @@ class ReplaySSMEdgeMode(str, Enum):
 class ReplaySSMPlannerResourceUsage:
     hbm_bytes: int = 0
     dram_bytes: int = 0
+    hbm_state_bytes: int = 0
+    hbm_factor_bytes: int = 0
+    dram_state_bytes: int = 0
+    dram_factor_bytes: int = 0
 
     def __post_init__(self) -> None:
-        if self.hbm_bytes < 0 or self.dram_bytes < 0:
+        if min(
+            self.hbm_bytes,
+            self.dram_bytes,
+            self.hbm_state_bytes,
+            self.hbm_factor_bytes,
+            self.dram_state_bytes,
+            self.dram_factor_bytes,
+        ) < 0:
             raise ValueError("planner resource bytes must be non-negative")
+        if self.hbm_state_bytes + self.hbm_factor_bytes > self.hbm_bytes:
+            raise ValueError("typed HBM usage cannot exceed total HBM usage")
+        if self.dram_state_bytes + self.dram_factor_bytes > self.dram_bytes:
+            raise ValueError("typed DRAM usage cannot exceed total DRAM usage")
 
     def __add__(
         self, other: ReplaySSMPlannerResourceUsage
@@ -35,6 +50,10 @@ class ReplaySSMPlannerResourceUsage:
         return ReplaySSMPlannerResourceUsage(
             self.hbm_bytes + other.hbm_bytes,
             self.dram_bytes + other.dram_bytes,
+            self.hbm_state_bytes + other.hbm_state_bytes,
+            self.hbm_factor_bytes + other.hbm_factor_bytes,
+            self.dram_state_bytes + other.dram_state_bytes,
+            self.dram_factor_bytes + other.dram_factor_bytes,
         )
 
 

@@ -2643,6 +2643,17 @@ class ServerArgs:
         "FactorBlock size and the kernel checkpoint granularity.",
         NS("exec.mamba"),
     ] = None
+    linear_replayssm_prefix_hbm_pool_budget_mb: A[
+        Optional[float],
+        "Physical HBM bytes reserved for persistent ReplaySSM State/Factor pools. "
+        "Active-request and staging Factor pages are accounted separately.",
+        NS("exec.mamba"),
+    ] = None
+    linear_replayssm_prefix_hbm_state_ratio: A[
+        float,
+        "Target State share when partitioning the physical HBM prefix budget.",
+        NS("exec.mamba"),
+    ] = 0.5
     linear_replayssm_prefix_static_policy: A[
         Literal["all_factor", "all_state", "recompute", "planner_v2"],
         "Temporary control placement used before Planner V2 is connected. "
@@ -6450,6 +6461,13 @@ class ServerArgs:
                     "--linear-replayssm-prefix-state-stride must be divisible by "
                     "the Factor block size."
                 )
+            if (
+                self.linear_replayssm_prefix_hbm_pool_budget_mb is not None
+                and self.linear_replayssm_prefix_hbm_pool_budget_mb < 0
+            ):
+                raise ValueError("ReplaySSM physical HBM budget must be non-negative")
+            if not 0 <= self.linear_replayssm_prefix_hbm_state_ratio <= 1:
+                raise ValueError("ReplaySSM HBM State ratio must be within [0, 1]")
             if self.linear_replayssm_prefix_static_policy == "planner_v2":
                 if self.linear_replayssm_planner_epoch_requests < 1:
                     raise ValueError("Planner V2 epoch requests must be positive")
@@ -6497,6 +6515,7 @@ class ServerArgs:
         elif (
             self.linear_replayssm_prefix_block_size is not None
             or self.linear_replayssm_prefix_state_stride is not None
+            or self.linear_replayssm_prefix_hbm_pool_budget_mb is not None
             or self.linear_replayssm_prefix_static_policy != "all_factor"
         ):
             raise ValueError(

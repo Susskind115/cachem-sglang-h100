@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from typing import Self
 
 import torch
+
 from sglang.srt.mem_cache.allocator.mamba import ReplaySSMFactorSpan
 from sglang.srt.mem_cache.replayssm_prefix_runtime import (
     ReplaySSMCompatibilityKey,
@@ -50,8 +51,8 @@ class ReplaySSMStateReplicaPool:
         active_temporal: torch.Tensor,
         active_conv: list[torch.Tensor],
     ) -> None:
-        if capacity < 1:
-            raise ValueError("State replica capacity must be positive")
+        if capacity < 0:
+            raise ValueError("State replica capacity must be non-negative")
         if active_temporal.ndim < 3:
             raise ValueError("active temporal State must include layer and slot axes")
         if not active_conv:
@@ -60,13 +61,13 @@ class ReplaySSMStateReplicaPool:
         self.active_temporal = active_temporal
         self.active_conv = active_conv
         self.temporal = torch.empty(
-            (active_temporal.shape[0], capacity + 1) + tuple(active_temporal.shape[2:]),
+            (active_temporal.shape[0], capacity) + tuple(active_temporal.shape[2:]),
             dtype=active_temporal.dtype,
             device=active_temporal.device,
         )
         self.conv = [
             torch.empty(
-                (tensor.shape[0], capacity + 1) + tuple(tensor.shape[2:]),
+                (tensor.shape[0], capacity) + tuple(tensor.shape[2:]),
                 dtype=tensor.dtype,
                 device=tensor.device,
             )
@@ -97,11 +98,12 @@ class ReplaySSMStateReplicaPool:
         if reserved is None:
             return None
         try:
-            self.temporal[:, reserved.slot_id].copy_(
+            storage_index = self.storage_index(reserved)
+            self.temporal[:, storage_index].copy_(
                 temporal[:, source_slot], non_blocking=True
             )
             for destination, source in zip(self.conv, conv):
-                destination[:, reserved.slot_id].copy_(
+                destination[:, storage_index].copy_(
                     source[:, source_slot], non_blocking=True
                 )
             return self.publish_reserved(reserved)
@@ -136,11 +138,14 @@ class ReplaySSMStateReplicaPool:
 
     def restore(self, ref: ReplaySSMStateReplicaRef, *, active_slot: int) -> None:
         self._validate(ref, allow_orphan=True)
+        storage_index = self.storage_index(ref)
         self.active_temporal[:, active_slot].copy_(
-            self.temporal[:, ref.slot_id], non_blocking=True
+            self.temporal[:, storage_index], non_blocking=True
         )
         for destination, source in zip(self.active_conv, self.conv):
-            destination[:, active_slot].copy_(source[:, ref.slot_id], non_blocking=True)
+            destination[:, active_slot].copy_(
+                source[:, storage_index], non_blocking=True
+            )
 
     def acquire(self, ref: ReplaySSMStateReplicaRef) -> None:
         self._validate(ref)
@@ -184,6 +189,11 @@ class ReplaySSMStateReplicaPool:
         return self.temporal.numel() * self.temporal.element_size() + sum(
             tensor.numel() * tensor.element_size() for tensor in self.conv
         )
+
+    def storage_index(self, ref: ReplaySSMStateReplicaRef) -> int:
+        if not 1 <= ref.slot_id <= self.capacity:
+            raise ValueError("State replica slot is out of range")
+        return ref.slot_id - 1
 
     def clear(self) -> None:
         for slot in range(1, self.capacity + 1):
@@ -511,10 +521,12 @@ class ReplaySSMPrefixRuntime:
         conv_inputs: torch.Tensor | None = None,
         dram_state_capacity: int = 0,
         dram_factor_capacity: int = 0,
+        physical_budget=None,
     ) -> None:
         self.block = ReplaySSMPrefixBlockConfig(
             prefix_block_size, state_stride=state_stride
         )
+        self.physical_budget = physical_budget
         self._state_pool = ReplaySSMStateReplicaPool(
             capacity=state_capacity,
             active_temporal=active_temporal,
@@ -652,6 +664,14 @@ class ReplaySSMPrefixRuntime:
     @property
     def factor_page_capacity(self) -> int:
         return self._factor_store.factor_allocator.size
+
+    @property
+    def persistent_factor_page_capacity(self) -> int:
+        return (
+            self.factor_page_capacity
+            if self.physical_budget is None
+            else self.physical_budget.persistent_factor_pages
+        )
 
     @property
     def factor_block_bytes(self) -> int:

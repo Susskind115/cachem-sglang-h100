@@ -56,6 +56,10 @@ class ReplaySSMOnlinePlannerRuntimeConfig:
     dram_budget_bytes: int
     state_bytes: int
     factor_bytes: int
+    hbm_state_budget_bytes: int
+    hbm_factor_budget_bytes: int
+    dram_state_budget_bytes: int
+    dram_factor_budget_bytes: int
     state_hbm_ms: float
     state_dram_ms: float
     factor_hbm_ms: float
@@ -80,6 +84,13 @@ class ReplaySSMOnlinePlannerRuntimeConfig:
             raise ValueError("online planner budgets must be non-negative")
         if self.state_bytes < 1 or self.factor_bytes < 1:
             raise ValueError("online planner object bytes must be positive")
+        if min(
+            self.hbm_state_budget_bytes,
+            self.hbm_factor_budget_bytes,
+            self.dram_state_budget_bytes,
+            self.dram_factor_budget_bytes,
+        ) < 0:
+            raise ValueError("online planner typed budgets must be non-negative")
         if self.max_restore_tokens is not None and self.max_restore_tokens < 0:
             raise ValueError("maximum restore tokens must be non-negative")
         if not math.isfinite(self.cost_decay) or not 0 <= self.cost_decay < 1:
@@ -144,7 +155,9 @@ class ReplaySSMOnlinePlannerRuntime:
         self._has_accepted_plan = False
         self._current_plans: dict[str, ReplaySSMDesiredPlan] = {}
         self._price_controller = ReplaySSMGridPriceController(
-            config.lambda_hbm_values, config.lambda_dram_values
+            config.lambda_hbm_values,
+            config.lambda_dram_values,
+            usage_validator=self._usage_fits_typed_pools,
         )
         self._coordinator = ReplaySSMOnlineReplanCoordinator(
             price_controller=self._price_controller,
@@ -165,20 +178,26 @@ class ReplaySSMOnlinePlannerRuntime:
             factor_hbm=config.factor_hbm_ms,
             factor_dram=config.factor_dram_ms,
             recompute=config.recompute_ms,
-            state_hbm_usage=ReplaySSMPlannerResourceUsage(hbm_bytes=config.state_bytes),
+            state_hbm_usage=ReplaySSMPlannerResourceUsage(
+                hbm_bytes=config.state_bytes,
+                hbm_state_bytes=config.state_bytes,
+            ),
             state_dram_usage=ReplaySSMPlannerResourceUsage(
-                dram_bytes=config.state_bytes
+                dram_bytes=config.state_bytes,
+                dram_state_bytes=config.state_bytes,
             ),
             factor_hbm_usage=ReplaySSMPlannerResourceUsage(
-                hbm_bytes=config.factor_bytes
+                hbm_bytes=config.factor_bytes,
+                hbm_factor_bytes=config.factor_bytes,
             ),
             factor_dram_usage=ReplaySSMPlannerResourceUsage(
-                dram_bytes=config.factor_bytes
+                dram_bytes=config.factor_bytes,
+                dram_factor_bytes=config.factor_bytes,
             ),
-            allow_state_hbm=config.hbm_budget_bytes >= config.state_bytes,
-            allow_state_dram=config.dram_budget_bytes >= config.state_bytes,
-            allow_factor_hbm=config.hbm_budget_bytes >= config.factor_bytes,
-            allow_factor_dram=config.dram_budget_bytes >= config.factor_bytes,
+            allow_state_hbm=config.hbm_state_budget_bytes >= config.state_bytes,
+            allow_state_dram=config.dram_state_budget_bytes >= config.state_bytes,
+            allow_factor_hbm=config.hbm_factor_budget_bytes >= config.factor_bytes,
+            allow_factor_dram=config.dram_factor_budget_bytes >= config.factor_bytes,
         )
         self._publish_calibrated_costs()
 
@@ -258,7 +277,14 @@ class ReplaySSMOnlinePlannerRuntime:
                     "obsolete_realized_objects": len(realized_keys - desired_keys),
                 }
             )
-        return {**asdict(self.telemetry), "chains": chains}
+        physical_budget = getattr(self.runtime, "physical_budget", None)
+        return {
+            **asdict(self.telemetry),
+            "physical_budget": (
+                None if physical_budget is None else asdict(physical_budget)
+            ),
+            "chains": chains,
+        }
 
     def resolve_chain(
         self, token_ids, matched_tokens: int, extra_key
@@ -381,6 +407,14 @@ class ReplaySSMOnlinePlannerRuntime:
         self.telemetry.calibrated_factor_hbm_ms = self._costs.factor_hbm
         self.telemetry.calibrated_factor_dram_ms = self._costs.factor_dram
         self.telemetry.calibrated_recompute_ms = self._costs.recompute
+
+    def _usage_fits_typed_pools(self, usage) -> bool:
+        return (
+            usage.hbm_state_bytes <= self.config.hbm_state_budget_bytes
+            and usage.hbm_factor_bytes <= self.config.hbm_factor_budget_bytes
+            and usage.dram_state_bytes <= self.config.dram_state_budget_bytes
+            and usage.dram_factor_bytes <= self.config.dram_factor_budget_bytes
+        )
 
     def _planner_config(self, num_edges: int) -> ReplaySSMPlannerConfig:
         block_size = self.runtime.block.factor_block_size

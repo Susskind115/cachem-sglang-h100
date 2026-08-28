@@ -1,4 +1,5 @@
 import pytest
+
 from sglang.srt.mem_cache.replayssm_prefix_planner import (
     ReplaySSMEdgeMode,
     ReplaySSMPlannerConfig,
@@ -88,6 +89,52 @@ def test_grid_controller_uses_aggregate_multi_chain_budget():
     assert all(
         plan.edge_mode[1] == ReplaySSMEdgeMode.RECOMPUTE for plan in result.plans
     )
+
+
+def test_grid_controller_rejects_typed_pool_overflow_with_total_bytes_available():
+    problem = ReplaySSMChainPlanningProblem(
+        profile=ReplaySSMWorkloadProfile((0.0, 1.0)),
+        costs=ReplaySSMPlannerCosts(
+            state_hbm_load=0.0,
+            state_dram_load=0.0,
+            factor_hbm=0.0,
+            factor_dram=5.0,
+            recompute=10.0,
+            state_hbm_usage=ReplaySSMPlannerResourceUsage(
+                hbm_bytes=100,
+                hbm_state_bytes=100,
+            ),
+            state_dram_usage=ReplaySSMPlannerResourceUsage(
+                dram_bytes=100,
+                dram_state_bytes=100,
+            ),
+            factor_hbm_usage=ReplaySSMPlannerResourceUsage(
+                hbm_bytes=10,
+                hbm_factor_bytes=10,
+            ),
+            factor_dram_usage=ReplaySSMPlannerResourceUsage(
+                dram_bytes=10,
+                dram_factor_bytes=10,
+            ),
+            allow_state_hbm=False,
+            allow_state_dram=False,
+            allow_factor_dram=False,
+        ),
+    )
+    controller = ReplaySSMGridPriceController(
+        lambda_hbm_values=(0.0, 2.0),
+        lambda_dram_values=(0.0,),
+        usage_validator=lambda usage: usage.hbm_factor_bytes <= 0,
+    )
+    result = controller.solve(
+        problems=(problem,),
+        planner_config=_planner_config(),
+        hbm_budget_bytes=10,
+        dram_budget_bytes=0,
+    )
+    assert result.feasible
+    assert result.usage.hbm_bytes == 0
+    assert result.plans[0].edge_mode[1] == ReplaySSMEdgeMode.RECOMPUTE
 
 
 def test_dual_controller_moves_from_over_budget_to_feasible_plan():

@@ -98,8 +98,9 @@ def test_complete_state_roundtrips_through_dram_and_restores_active_slot():
 
     promoted = dram.copy_to_hbm(dram_ref)
     assert promoted is not None
-    torch.testing.assert_close(hbm.temporal[:, promoted.slot_id], expected_temporal)
-    torch.testing.assert_close(hbm.conv[0][:, promoted.slot_id], expected_conv)
+    hbm_index = hbm.storage_index(promoted)
+    torch.testing.assert_close(hbm.temporal[:, hbm_index], expected_temporal)
+    torch.testing.assert_close(hbm.conv[0][:, hbm_index], expected_conv)
     hbm.release_cache(promoted)
     dram.release_cache(dram_ref)
     assert dram.available_size() == 2

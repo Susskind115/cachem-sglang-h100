@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import hashlib
 from array import array
+from dataclasses import replace
 from itertools import pairwise
 
 import torch
+
 from sglang.srt.mem_cache.replayssm_prefix_model_adapter import (
     ReplaySSMModelRestoreRequest,
 )
@@ -47,6 +49,29 @@ def _layout_horizon(layout: ReplaySSMDesiredLayout) -> int:
     lengths = [node.token_length for node in layout.state_replicas]
     lengths.extend(edge.child.token_length for edge in layout.factor_replicas)
     return max(lengths, default=0)
+
+
+def _cap_physical_hbm_layout(layout, runtime, tier):
+    if tier != ReplaySSMReplicaTier.HBM or runtime.physical_budget is None:
+        return layout
+    factor_page_bytes = runtime.factor_page_bytes
+    factor_block_pages = (
+        1
+        if factor_page_bytes == 0
+        else max(1, runtime.factor_block_bytes // factor_page_bytes)
+    )
+    factor_capacity = (
+        runtime.persistent_factor_page_capacity // factor_block_pages
+    )
+    states = dict(tuple(layout.state_replicas.items())[: runtime.state_capacity])
+    factors = dict(tuple(layout.factor_replicas.items())[:factor_capacity])
+    return replace(
+        layout,
+        state_replicas=states,
+        factor_replicas=factors,
+        endpoint_states=frozenset(layout.endpoint_states & states.keys()),
+        endpoint_factors=frozenset(layout.endpoint_factors & factors.keys()),
+    )
 
 
 def build_replayssm_prefix_restore_requests(batch, model_runner):
@@ -114,18 +139,20 @@ def build_replayssm_prefix_restore_requests(batch, model_runner):
         ):
             layout = previous
         else:
+            tier = (
+                ReplaySSMReplicaTier.DRAM
+                if runtime.dram_factor_capacity > 0
+                else ReplaySSMReplicaTier.HBM
+            )
             layout = ReplaySSMStaticLayoutAdapter.build(
                 policy=policy,
                 epoch=runtime.allocate_plan_epoch(),
                 block=runtime.block,
                 edges=edges,
                 compatibility=compatibility,
-                tier=(
-                    ReplaySSMReplicaTier.DRAM
-                    if runtime.dram_factor_capacity > 0
-                    else ReplaySSMReplicaTier.HBM
-                ),
+                tier=tier,
             )
+            layout = _cap_physical_hbm_layout(layout, runtime, tier)
         runtime.reconcile(layout)
         costs = (
             ReplaySSMRestoreCosts(
