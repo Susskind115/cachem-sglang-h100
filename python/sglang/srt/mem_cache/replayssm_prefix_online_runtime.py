@@ -126,6 +126,8 @@ class ReplaySSMOnlinePlannerTelemetry:
     last_lambda_dram: float = 0.0
     last_hbm_bytes: int = 0
     last_dram_bytes: int = 0
+    last_selection_mode: str = "none"
+    last_candidate_count: int = 0
     last_acceptance_reason: str = "none"
     calibration_samples: int = 0
     mixed_calibration_samples: int = 0
@@ -468,6 +470,8 @@ class ReplaySSMOnlinePlannerRuntime:
         self.telemetry.last_lambda_dram = result.candidate.lambda_dram
         self.telemetry.last_hbm_bytes = result.candidate.usage.hbm_bytes
         self.telemetry.last_dram_bytes = result.candidate.usage.dram_bytes
+        self.telemetry.last_selection_mode = result.candidate.selection_mode
+        self.telemetry.last_candidate_count = result.candidate.candidate_count
         self.telemetry.last_acceptance_reason = result.acceptance.reason
         if result.acceptance.reason == "unchanged":
             self.telemetry.unchanged_plans += 1

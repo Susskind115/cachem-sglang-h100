@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import heapq
 import itertools
 import math
 from dataclasses import dataclass, replace
@@ -43,12 +44,26 @@ class ReplaySSMPriceControllerResult:
     feasible: bool
     iterations: int
     history: tuple[ReplaySSMPriceSample, ...]
+    selection_mode: str = "price_grid"
+    candidate_count: int = 0
 
 
 @dataclass(frozen=True)
 class _AggregatePlan:
     plans: tuple[ReplaySSMDesiredPlan, ...]
     sample: ReplaySSMPriceSample
+    selection_mode: str = "price_grid"
+    candidate_count: int = 0
+
+
+_USAGE_FIELDS = (
+    "hbm_bytes",
+    "dram_bytes",
+    "hbm_state_bytes",
+    "hbm_factor_bytes",
+    "dram_state_bytes",
+    "dram_factor_bytes",
+)
 
 
 def _validate_inputs(problems, hbm_budget_bytes, dram_budget_bytes) -> None:
@@ -108,6 +123,292 @@ def _feasible_key(candidate: _AggregatePlan):
     )
 
 
+def _usage_key(usage: ReplaySSMPlannerResourceUsage) -> tuple[int, ...]:
+    return tuple(getattr(usage, field) for field in _USAGE_FIELDS)
+
+
+def _placement_key(plan: ReplaySSMDesiredPlan) -> tuple:
+    return (
+        tuple("" if tier is None else tier.value for tier in plan.node_state),
+        tuple("" if mode is None else mode.value for mode in plan.edge_mode),
+    )
+
+
+def _candidate_key(plan: ReplaySSMDesiredPlan) -> tuple:
+    usage = plan.usage
+    return (
+        plan.predicted_restore_cost,
+        usage.hbm_bytes + usage.dram_bytes,
+        *_usage_key(usage),
+        _placement_key(plan),
+    )
+
+
+def _dominates(first: ReplaySSMDesiredPlan, second: ReplaySSMDesiredPlan) -> bool:
+    first_resources = _usage_key(first.usage)
+    second_resources = _usage_key(second.usage)
+    no_worse = first.predicted_restore_cost <= second.predicted_restore_cost and all(
+        left <= right
+        for left, right in zip(first_resources, second_resources, strict=True)
+    )
+    strictly_better = (
+        first.predicted_restore_cost < second.predicted_restore_cost
+        or first_resources != second_resources
+    )
+    return no_worse and strictly_better
+
+
+def _bounded_candidate_frontier(plans, max_candidates: int):
+    by_placement = {}
+    for plan in plans:
+        key = _placement_key(plan)
+        previous = by_placement.get(key)
+        if previous is None or _candidate_key(plan) < _candidate_key(previous):
+            by_placement[key] = plan
+    frontier = []
+    for plan in sorted(by_placement.values(), key=_candidate_key):
+        if any(_dominates(other, plan) for other in frontier):
+            continue
+        frontier = [other for other in frontier if not _dominates(plan, other)]
+        frontier.append(plan)
+    frontier.sort(key=_candidate_key)
+    if len(frontier) <= max_candidates:
+        return tuple(frontier)
+
+    selected = []
+    metric_keys = (
+        lambda plan: plan.predicted_restore_cost,
+        *(lambda plan, field=field: getattr(plan.usage, field) for field in _USAGE_FIELDS),
+    )
+    for metric in metric_keys:
+        candidate = min(frontier, key=lambda plan: (metric(plan), _candidate_key(plan)))
+        if candidate not in selected:
+            selected.append(candidate)
+    for candidate in frontier:
+        if len(selected) >= max_candidates:
+            break
+        if candidate not in selected:
+            selected.append(candidate)
+    return tuple(sorted(selected[:max_candidates], key=_candidate_key))
+
+
+def _fits_usage(
+    usage,
+    *,
+    hbm_budget_bytes,
+    dram_budget_bytes,
+    usage_validator,
+) -> bool:
+    return (
+        usage.hbm_bytes <= hbm_budget_bytes
+        and usage.dram_bytes <= dram_budget_bytes
+        and (usage_validator is None or usage_validator(usage))
+    )
+
+
+def _aggregate_from_plans(plans, *, selection_mode, candidate_count):
+    usage = ReplaySSMPlannerResourceUsage()
+    predicted_restore_cost = 0.0
+    for plan in plans:
+        usage += plan.usage
+        predicted_restore_cost += plan.predicted_restore_cost
+    sample = ReplaySSMPriceSample(
+        lambda_hbm=0.0,
+        lambda_dram=0.0,
+        usage=usage,
+        predicted_restore_cost=predicted_restore_cost,
+        priced_objective=predicted_restore_cost,
+        feasible=True,
+    )
+    return _AggregatePlan(
+        plans=tuple(plans),
+        sample=sample,
+        selection_mode=selection_mode,
+        candidate_count=candidate_count,
+    )
+
+
+def _subtract_usage(first, second):
+    return ReplaySSMPlannerResourceUsage(
+        *(left - right for left, right in zip(_usage_key(first), _usage_key(second)))
+    )
+
+
+def _positive_usage_delta(first, second):
+    return ReplaySSMPlannerResourceUsage(
+        *(
+            max(0, left - right)
+            for left, right in zip(_usage_key(first), _usage_key(second))
+        )
+    )
+
+
+def _resource_pressure(usage, hbm_budget_bytes, dram_budget_bytes):
+    if usage.hbm_bytes and hbm_budget_bytes == 0:
+        return math.inf
+    if usage.dram_bytes and dram_budget_bytes == 0:
+        return math.inf
+    return (
+        usage.hbm_bytes / max(1, hbm_budget_bytes)
+        + usage.dram_bytes / max(1, dram_budget_bytes)
+    )
+
+
+def _select_candidates_greedy(
+    candidate_sets,
+    *,
+    hbm_budget_bytes,
+    dram_budget_bytes,
+    usage_validator,
+    repair_passes,
+):
+    selected = [
+        min(
+            candidates,
+            key=lambda plan: (
+                plan.usage.hbm_bytes + plan.usage.dram_bytes,
+                *_usage_key(plan.usage),
+                plan.predicted_restore_cost,
+                _placement_key(plan),
+            ),
+        )
+        for candidates in candidate_sets
+    ]
+    usage = ReplaySSMPlannerResourceUsage()
+    for plan in selected:
+        usage += plan.usage
+    if not _fits_usage(
+        usage,
+        hbm_budget_bytes=hbm_budget_bytes,
+        dram_budget_bytes=dram_budget_bytes,
+        usage_validator=usage_validator,
+    ):
+        return None
+
+    heap = []
+    for chain_index, (base, candidates) in enumerate(
+        zip(selected, candidate_sets, strict=True)
+    ):
+        for candidate in candidates:
+            benefit = base.predicted_restore_cost - candidate.predicted_restore_cost
+            if benefit <= 1e-12:
+                continue
+            delta = _positive_usage_delta(candidate.usage, base.usage)
+            pressure = _resource_pressure(
+                delta, hbm_budget_bytes, dram_budget_bytes
+            )
+            density = benefit / max(pressure, 1e-12)
+            heapq.heappush(
+                heap,
+                (
+                    -density,
+                    -benefit,
+                    _candidate_key(candidate),
+                    chain_index,
+                    candidate,
+                ),
+            )
+    upgraded = set()
+    while heap:
+        _density, _benefit, _key, chain_index, candidate = heapq.heappop(heap)
+        if chain_index in upgraded:
+            continue
+        current = selected[chain_index]
+        candidate_usage = _subtract_usage(usage, current.usage) + candidate.usage
+        if not _fits_usage(
+            candidate_usage,
+            hbm_budget_bytes=hbm_budget_bytes,
+            dram_budget_bytes=dram_budget_bytes,
+            usage_validator=usage_validator,
+        ):
+            continue
+        selected[chain_index] = candidate
+        usage = candidate_usage
+        upgraded.add(chain_index)
+
+    for _ in range(repair_passes):
+        changed = False
+        for chain_index, candidates in enumerate(candidate_sets):
+            current = selected[chain_index]
+            base_usage = _subtract_usage(usage, current.usage)
+            feasible = []
+            for candidate in candidates:
+                if candidate.predicted_restore_cost >= current.predicted_restore_cost - 1e-12:
+                    continue
+                candidate_usage = base_usage + candidate.usage
+                if _fits_usage(
+                    candidate_usage,
+                    hbm_budget_bytes=hbm_budget_bytes,
+                    dram_budget_bytes=dram_budget_bytes,
+                    usage_validator=usage_validator,
+                ):
+                    feasible.append((candidate, candidate_usage))
+            if not feasible:
+                continue
+            candidate, candidate_usage = min(
+                feasible, key=lambda item: _candidate_key(item[0])
+            )
+            selected[chain_index] = candidate
+            usage = candidate_usage
+            changed = True
+        if not changed:
+            break
+    return tuple(selected)
+
+
+def _select_candidates_exact(
+    candidate_sets,
+    *,
+    hbm_budget_bytes,
+    dram_budget_bytes,
+    usage_validator,
+):
+    count = len(candidate_sets)
+    suffix_lower_bound = [0.0] * (count + 1)
+    for index in range(count - 1, -1, -1):
+        suffix_lower_bound[index] = suffix_lower_bound[index + 1] + min(
+            plan.predicted_restore_cost for plan in candidate_sets[index]
+        )
+    selected = [None] * count
+    best = None
+    best_key = None
+
+    def search(index, usage, restore_cost):
+        nonlocal best, best_key
+        if best_key is not None and restore_cost + suffix_lower_bound[index] > best_key[0]:
+            return
+        if index == count:
+            plans = tuple(selected)
+            key = (
+                restore_cost,
+                usage.hbm_bytes + usage.dram_bytes,
+                *_usage_key(usage),
+                tuple(_placement_key(plan) for plan in plans),
+            )
+            if best_key is None or key < best_key:
+                best = plans
+                best_key = key
+            return
+        for plan in candidate_sets[index]:
+            next_usage = usage + plan.usage
+            if not _fits_usage(
+                next_usage,
+                hbm_budget_bytes=hbm_budget_bytes,
+                dram_budget_bytes=dram_budget_bytes,
+                usage_validator=usage_validator,
+            ):
+                continue
+            selected[index] = plan
+            search(
+                index + 1,
+                next_usage,
+                restore_cost + plan.predicted_restore_cost,
+            )
+
+    search(0, ReplaySSMPlannerResourceUsage(), 0.0)
+    return best
+
+
 def _result(
     selected: _AggregatePlan,
     history: list[ReplaySSMPriceSample],
@@ -123,6 +424,8 @@ def _result(
         feasible=sample.feasible,
         iterations=len(history),
         history=tuple(history),
+        selection_mode=selected.selection_mode,
+        candidate_count=selected.candidate_count,
     )
 
 
@@ -134,10 +437,20 @@ class ReplaySSMGridPriceController:
         lambda_hbm_values: tuple[float, ...],
         lambda_dram_values: tuple[float, ...],
         usage_validator=None,
+        max_candidates_per_chain: int = 8,
+        exact_chain_limit: int = 6,
+        greedy_repair_passes: int = 2,
     ) -> None:
         self.lambda_hbm_values = self._validate_grid(lambda_hbm_values, "HBM")
         self.lambda_dram_values = self._validate_grid(lambda_dram_values, "DRAM")
         self.usage_validator = usage_validator
+        if min(
+            max_candidates_per_chain, exact_chain_limit, greedy_repair_passes
+        ) < 1:
+            raise ValueError("global candidate controller limits must be positive")
+        self.max_candidates_per_chain = max_candidates_per_chain
+        self.exact_chain_limit = exact_chain_limit
+        self.greedy_repair_passes = greedy_repair_passes
 
     @staticmethod
     def _validate_grid(values, name):
@@ -160,6 +473,7 @@ class ReplaySSMGridPriceController:
         _validate_inputs(problems, hbm_budget_bytes, dram_budget_bytes)
         history = []
         feasible = []
+        per_chain_plans = [[] for _ in problems]
         for lambda_hbm, lambda_dram in itertools.product(
             self.lambda_hbm_values, self.lambda_dram_values
         ):
@@ -173,11 +487,47 @@ class ReplaySSMGridPriceController:
                 usage_validator=self.usage_validator,
             )
             history.append(aggregate.sample)
+            for index, plan in enumerate(aggregate.plans):
+                per_chain_plans[index].append(plan)
             if aggregate.sample.feasible:
                 feasible.append(aggregate)
         if not feasible:
             raise ValueError("lambda grid contains no hard-budget feasible plan")
-        return _result(min(feasible, key=_feasible_key), history)
+        selected = min(feasible, key=_feasible_key)
+        candidate_sets = tuple(
+            _bounded_candidate_frontier(plans, self.max_candidates_per_chain)
+            for plans in per_chain_plans
+        )
+        candidate_count = sum(len(candidates) for candidates in candidate_sets)
+        if len(problems) <= self.exact_chain_limit:
+            plans = _select_candidates_exact(
+                candidate_sets,
+                hbm_budget_bytes=hbm_budget_bytes,
+                dram_budget_bytes=dram_budget_bytes,
+                usage_validator=self.usage_validator,
+            )
+            selection_mode = "global_exact"
+        else:
+            plans = _select_candidates_greedy(
+                candidate_sets,
+                hbm_budget_bytes=hbm_budget_bytes,
+                dram_budget_bytes=dram_budget_bytes,
+                usage_validator=self.usage_validator,
+                repair_passes=self.greedy_repair_passes,
+            )
+            selection_mode = "global_greedy"
+        if plans is not None:
+            mixed = _aggregate_from_plans(
+                plans,
+                selection_mode=selection_mode,
+                candidate_count=candidate_count,
+            )
+            if (
+                mixed.sample.predicted_restore_cost
+                < selected.sample.predicted_restore_cost - 1e-12
+            ):
+                selected = mixed
+        return _result(selected, history)
 
 
 @dataclass(frozen=True)

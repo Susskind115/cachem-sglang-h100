@@ -44,6 +44,31 @@ def _planner_config(generation=0):
     )
 
 
+def _tiered_problem():
+    return ReplaySSMChainPlanningProblem(
+        profile=ReplaySSMWorkloadProfile((0.0, 1.0)),
+        costs=ReplaySSMPlannerCosts(
+            state_hbm_load=0.0,
+            state_dram_load=0.0,
+            factor_hbm=0.0,
+            factor_dram=4.0,
+            recompute=10.0,
+            state_hbm_usage=ReplaySSMPlannerResourceUsage(hbm_bytes=100),
+            state_dram_usage=ReplaySSMPlannerResourceUsage(dram_bytes=100),
+            factor_hbm_usage=ReplaySSMPlannerResourceUsage(
+                hbm_bytes=10,
+                hbm_factor_bytes=10,
+            ),
+            factor_dram_usage=ReplaySSMPlannerResourceUsage(
+                dram_bytes=10,
+                dram_factor_bytes=10,
+            ),
+            allow_state_hbm=False,
+            allow_state_dram=False,
+        ),
+    )
+
+
 def test_grid_controller_selects_lowest_unpriced_feasible_plan():
     result = ReplaySSMGridPriceController(
         lambda_hbm_values=(0.0, 2.0), lambda_dram_values=(0.0,)
@@ -84,11 +109,56 @@ def test_grid_controller_uses_aggregate_multi_chain_budget():
         hbm_budget_bytes=10,
         dram_budget_bytes=0,
     )
-    assert result.usage.hbm_bytes == 0
-    assert result.predicted_restore_cost == pytest.approx(20.0)
-    assert all(
-        plan.edge_mode[1] == ReplaySSMEdgeMode.RECOMPUTE for plan in result.plans
+    assert result.selection_mode == "global_exact"
+    assert result.usage.hbm_bytes == 10
+    assert result.predicted_restore_cost == pytest.approx(10.0)
+    assert [plan.edge_mode[1] for plan in result.plans].count(
+        ReplaySSMEdgeMode.FACTOR_HBM
+    ) == 1
+    assert [plan.edge_mode[1] for plan in result.plans].count(
+        ReplaySSMEdgeMode.RECOMPUTE
+    ) == 1
+
+
+def test_global_candidate_selection_breaks_symmetric_price_tie_across_tiers():
+    result = ReplaySSMGridPriceController(
+        lambda_hbm_values=(0.0, 1.0),
+        lambda_dram_values=(0.0, 1.0),
+    ).solve(
+        problems=(_tiered_problem(), _tiered_problem()),
+        planner_config=_planner_config(),
+        hbm_budget_bytes=10,
+        dram_budget_bytes=10,
     )
+    assert result.feasible
+    assert result.selection_mode == "global_exact"
+    assert result.predicted_restore_cost == pytest.approx(4.0)
+    assert result.usage.hbm_bytes == 10
+    assert result.usage.dram_bytes == 10
+    assert {plan.edge_mode[1] for plan in result.plans} == {
+        ReplaySSMEdgeMode.FACTOR_HBM,
+        ReplaySSMEdgeMode.FACTOR_DRAM,
+    }
+
+
+def test_global_greedy_assigns_mixed_tiers_beyond_exact_chain_limit():
+    result = ReplaySSMGridPriceController(
+        lambda_hbm_values=(0.0, 1.0),
+        lambda_dram_values=(0.0, 1.0),
+        exact_chain_limit=6,
+        greedy_repair_passes=2,
+    ).solve(
+        problems=tuple(_tiered_problem() for _ in range(7)),
+        planner_config=_planner_config(),
+        hbm_budget_bytes=30,
+        dram_budget_bytes=20,
+    )
+    modes = [plan.edge_mode[1] for plan in result.plans]
+    assert result.selection_mode == "global_greedy"
+    assert result.predicted_restore_cost == pytest.approx(28.0)
+    assert modes.count(ReplaySSMEdgeMode.FACTOR_HBM) == 3
+    assert modes.count(ReplaySSMEdgeMode.FACTOR_DRAM) == 2
+    assert modes.count(ReplaySSMEdgeMode.RECOMPUTE) == 2
 
 
 def test_grid_controller_rejects_typed_pool_overflow_with_total_bytes_available():
