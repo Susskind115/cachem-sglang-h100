@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 import pytest
 from sglang.srt.mem_cache.replayssm_prefix_online_control import (
     ReplaySSMChainWorkloadEstimator,
@@ -152,6 +154,68 @@ def test_online_replan_coordinator_accepts_budgeted_improvement_without_mutation
     assert result.acceptance.accepted
     assert result.candidate.predicted_restore_cost == 0
     assert current.predicted_restore_cost == 10
+
+
+def test_online_replan_coordinator_treats_same_placement_as_unchanged():
+    coordinator = ReplaySSMOnlineReplanCoordinator(
+        price_controller=ReplaySSMGridPriceController((0.0,), (0.0,)),
+        plan_acceptance=_acceptance(min_plan_lifetime_epochs=0),
+    )
+    problem = _controller_problem()
+    planner_config = ReplaySSMPlannerConfig(2, 0.0, 0.0)
+    current = ReplaySSMGridPriceController((0.0,), (0.0,)).solve(
+        problems=(problem,),
+        planner_config=planner_config,
+        hbm_budget_bytes=10,
+        dram_budget_bytes=0,
+    )
+    result = coordinator.replan(
+        problems=(problem,),
+        planner_config=planner_config,
+        hbm_budget_bytes=10,
+        dram_budget_bytes=0,
+        current=replace(
+            current, predicted_restore_cost=current.predicted_restore_cost + 1
+        ),
+        migration_estimator=lambda old, new: ReplaySSMPlanMigrationEstimate(1, 10),
+        horizon_multiplier=10,
+        current_epoch=5,
+        last_switch_epoch=1,
+    )
+    assert not result.acceptance.accepted
+    assert result.acceptance.reason == "unchanged"
+
+
+def test_online_replan_accepts_equal_cost_resource_reclaim():
+    coordinator = ReplaySSMOnlineReplanCoordinator(
+        price_controller=ReplaySSMGridPriceController((1.0,), (0.0,)),
+        plan_acceptance=_acceptance(min_plan_lifetime_epochs=0),
+    )
+    problem = _controller_problem()
+    planner_config = ReplaySSMPlannerConfig(2, 0.0, 0.0)
+    current = ReplaySSMGridPriceController((0.0,), (0.0,)).solve(
+        problems=(problem,),
+        planner_config=planner_config,
+        hbm_budget_bytes=10,
+        dram_budget_bytes=0,
+    )
+    zero_profile_problem = replace(
+        problem,
+        profile=replace(problem.profile, hit_intensity=0.0),
+    )
+    result = coordinator.replan(
+        problems=(zero_profile_problem,),
+        planner_config=planner_config,
+        hbm_budget_bytes=10,
+        dram_budget_bytes=0,
+        current=replace(current, predicted_restore_cost=0.0),
+        migration_estimator=lambda old, new: ReplaySSMPlanMigrationEstimate(0, 0),
+        horizon_multiplier=10,
+        current_epoch=5,
+        last_switch_epoch=1,
+    )
+    assert result.acceptance.accepted
+    assert result.acceptance.reason == "resource_reclaim"
 
 
 def _controller_problem():

@@ -544,6 +544,7 @@ class ReplaySSMPrefixRuntime:
             adapter=realization_adapter,
         )
         self._executor = None
+        self.online_planner = None
         self._next_plan_epoch = 1
         self._access_clock = 0
         self._last_access: dict[object, int] = {}
@@ -594,8 +595,63 @@ class ReplaySSMPrefixRuntime:
         return self._catalog.capacity
 
     @property
+    def state_replica_bytes(self) -> int:
+        return self._state_pool.active_temporal[:, 0].numel() * (
+            self._state_pool.active_temporal.element_size()
+        ) + sum(
+            tensor[:, 0].numel() * tensor.element_size()
+            for tensor in self._state_pool.active_conv
+        )
+
+    @property
+    def factor_page_bytes(self) -> int:
+        tensors = (
+            getattr(self._executor, "factor_d", None),
+            getattr(self._executor, "factor_k", None),
+            getattr(self._executor, "factor_g", None),
+            getattr(self._executor, "conv_inputs", None),
+        )
+        return sum(
+            tensor[:, 0].numel() * tensor.element_size()
+            for tensor in tensors
+            if tensor is not None
+        )
+
+    @property
+    def factor_page_capacity(self) -> int:
+        return self._factor_store.factor_allocator.size
+
+    @property
+    def factor_block_bytes(self) -> int:
+        if self._executor is None:
+            return 0
+        page_tokens = self._executor.factor_d.shape[-2]
+        return self.factor_page_bytes * (
+            self.block.factor_block_size // page_tokens
+        )
+
+    @property
+    def hbm_capacity_bytes(self) -> int:
+        return (
+            self.state_capacity * self.state_replica_bytes
+            + self._factor_store.factor_allocator.size * self.factor_page_bytes
+        )
+
+    @property
+    def dram_capacity_bytes(self) -> int:
+        return (
+            self.dram_state_capacity * self.state_replica_bytes
+            + self.dram_factor_capacity * self.factor_block_bytes
+        )
+
+    @property
     def desired_store(self) -> ReplaySSMDesiredLayoutStore:
         return self._realization.desired_store
+
+    def attach_online_planner(self, planner) -> None:
+        if self.online_planner is not None and self.online_planner is not planner:
+            raise RuntimeError("ReplaySSM online planner is already attached")
+        self.online_planner = planner
 
     def allocate_plan_epoch(self) -> int:
         epoch = self._next_plan_epoch
@@ -827,6 +883,8 @@ class ReplaySSMPrefixRuntime:
         )
 
     def clear(self) -> None:
+        if self.online_planner is not None:
+            self.online_planner.clear()
         self._realization.adapter.discard_offers()
         self._catalog.clear()
         self._realization.clear()

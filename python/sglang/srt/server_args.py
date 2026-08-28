@@ -2644,12 +2644,73 @@ class ServerArgs:
         NS("exec.mamba"),
     ] = None
     linear_replayssm_prefix_static_policy: A[
-        Literal["all_factor", "all_state", "recompute"],
+        Literal["all_factor", "all_state", "recompute", "planner_v2"],
         "Temporary control placement used before Planner V2 is connected. "
         "The all-state policy places every eligible State candidate; recompute "
-        "requests no persistent recurrent replicas.",
+        "requests no persistent recurrent replicas; planner-v2 enables the "
+        "foreground online control loop.",
         NS("exec.mamba"),
     ] = "all_factor"
+    linear_replayssm_planner_epoch_requests: A[
+        int,
+        "Eligible completed extend requests per foreground Planner V2 epoch.",
+        NS("exec.mamba"),
+    ] = 32
+    linear_replayssm_planner_estimator_decay: A[
+        float,
+        "EWMA decay for conditional overlap and chain-entry intensity.",
+        NS("exec.mamba"),
+    ] = 0.9
+    linear_replayssm_planner_min_sample_mass: A[
+        float,
+        "Minimum decayed chain-entry sample mass before planning a chain.",
+        NS("exec.mamba"),
+    ] = 8.0
+    linear_replayssm_planner_hbm_budget_mb: A[
+        Optional[float],
+        "Effective recurrent-object HBM budget. Defaults to available prefix pools.",
+        NS("exec.mamba"),
+    ] = None
+    linear_replayssm_planner_dram_budget_mb: A[
+        Optional[float],
+        "Effective recurrent-object DRAM budget. Defaults to available prefix pools.",
+        NS("exec.mamba"),
+    ] = None
+    linear_replayssm_planner_state_hbm_ms: A[
+        float, "Measured HBM complete-State restore latency.", NS("exec.mamba")
+    ] = 0.112
+    linear_replayssm_planner_state_dram_ms: A[
+        float, "Measured DRAM complete-State restore latency.", NS("exec.mamba")
+    ] = 10.552
+    linear_replayssm_planner_factor_hbm_ms: A[
+        float, "Measured HBM FactorBlock replay latency.", NS("exec.mamba")
+    ] = 0.228
+    linear_replayssm_planner_factor_dram_ms: A[
+        float, "Measured DRAM FactorBlock staging and replay latency.", NS("exec.mamba")
+    ] = 2.382
+    linear_replayssm_planner_recompute_ms: A[
+        float, "Measured missing-Factor reconstruction latency.", NS("exec.mamba")
+    ] = 36.54
+    linear_replayssm_planner_min_relative_gain: A[
+        float, "Minimum relative restore-cost gain for a plan switch.", NS("exec.mamba")
+    ] = 0.05
+    linear_replayssm_planner_min_net_benefit_ms: A[
+        float, "Minimum horizon benefit after migration cost.", NS("exec.mamba")
+    ] = 1.0
+    linear_replayssm_planner_min_lifetime_epochs: A[
+        int, "Minimum normal lifetime of one accepted desired plan.", NS("exec.mamba")
+    ] = 3
+    linear_replayssm_planner_max_migration_mb: A[
+        float, "Maximum eager tier-migration bytes per planner epoch.", NS("exec.mamba")
+    ] = 256.0
+    linear_replayssm_planner_horizon_hits: A[
+        float, "Expected future chain entries used by PlanAcceptance.", NS("exec.mamba")
+    ] = 32.0
+    linear_replayssm_planner_max_restore_tokens: A[
+        Optional[int],
+        "SLA maximum recurrent restore distance, independent of DP search window.",
+        NS("exec.mamba"),
+    ] = None
     enable_linear_replayssm_prefix_dram: A[
         bool,
         "Enable pinned-DRAM State and FactorBlock replicas for the ReplaySSM prefix runtime.",
@@ -6384,6 +6445,48 @@ class ServerArgs:
                     "--linear-replayssm-prefix-state-stride must be divisible by "
                     "the Factor block size."
                 )
+            if self.linear_replayssm_prefix_static_policy == "planner_v2":
+                if self.linear_replayssm_planner_epoch_requests < 1:
+                    raise ValueError("Planner V2 epoch requests must be positive")
+                if not 0 <= self.linear_replayssm_planner_estimator_decay < 1:
+                    raise ValueError("Planner V2 estimator decay must be in [0, 1)")
+                if self.linear_replayssm_planner_min_sample_mass < 0:
+                    raise ValueError("Planner V2 sample mass must be non-negative")
+                planner_non_negative = (
+                    self.linear_replayssm_planner_state_hbm_ms,
+                    self.linear_replayssm_planner_state_dram_ms,
+                    self.linear_replayssm_planner_factor_hbm_ms,
+                    self.linear_replayssm_planner_factor_dram_ms,
+                    self.linear_replayssm_planner_recompute_ms,
+                    self.linear_replayssm_planner_min_relative_gain,
+                    self.linear_replayssm_planner_min_net_benefit_ms,
+                    self.linear_replayssm_planner_max_migration_mb,
+                    self.linear_replayssm_planner_horizon_hits,
+                )
+                if min(planner_non_negative) < 0:
+                    raise ValueError("Planner V2 costs and guards must be non-negative")
+                if self.linear_replayssm_planner_min_relative_gain > 1:
+                    raise ValueError("Planner V2 relative gain must be at most one")
+                if self.linear_replayssm_planner_min_lifetime_epochs < 0:
+                    raise ValueError("Planner V2 lifetime must be non-negative")
+                if (
+                    self.linear_replayssm_planner_max_restore_tokens is not None
+                    and self.linear_replayssm_planner_max_restore_tokens < 0
+                ):
+                    raise ValueError("Planner V2 restore distance must be non-negative")
+                for budget in (
+                    self.linear_replayssm_planner_hbm_budget_mb,
+                    self.linear_replayssm_planner_dram_budget_mb,
+                ):
+                    if budget is not None and budget < 0:
+                        raise ValueError("Planner V2 budgets must be non-negative")
+                if (
+                    self.linear_replayssm_planner_dram_budget_mb not in (None, 0)
+                    and not self.enable_linear_replayssm_prefix_dram
+                ):
+                    raise ValueError(
+                        "Planner V2 DRAM budget requires ReplaySSM prefix DRAM"
+                    )
         elif (
             self.linear_replayssm_prefix_block_size is not None
             or self.linear_replayssm_prefix_state_stride is not None

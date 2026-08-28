@@ -571,6 +571,10 @@ class Scheduler(
         # Init running status
         self.init_running_status()
 
+        # Planner V2 is a foreground scheduler control loop. It must be
+        # initialized after the shared prefix runtime exists.
+        self.init_replayssm_online_planner()
+
         # Init chunked prefill
         self.init_chunked_prefill()
 
@@ -1106,6 +1110,105 @@ class Scheduler(
         # Coordinator was created inside ModelRunner.initialize() before CUDA graph capture.
         self.hisparse_coordinator = self.tp_worker.model_runner.hisparse_coordinator
         self.hisparse_coordinator.set_decode_producer_stream(self.forward_stream)
+
+    def init_replayssm_online_planner(self) -> None:
+        self.replayssm_online_planner = None
+        if self.server_args.linear_replayssm_prefix_static_policy != "planner_v2":
+            return
+        runtime = getattr(self.req_to_token_pool, "replayssm_prefix_runtime", None)
+        if runtime is None:
+            raise RuntimeError("Planner V2 policy has no ReplaySSM prefix runtime")
+
+        from sglang.srt.mem_cache.replayssm_prefix_bootstrap import (
+            replayssm_runtime_compatibility,
+        )
+        from sglang.srt.mem_cache.replayssm_prefix_online_runtime import (
+            ReplaySSMOnlinePlannerRuntime,
+            ReplaySSMOnlinePlannerRuntimeConfig,
+        )
+
+        args = self.server_args
+        mib = 1024**2
+        block_pages = max(1, runtime.factor_block_bytes // runtime.factor_page_bytes)
+        reserved_factor_pages = min(
+            runtime.factor_page_capacity,
+            self.max_running_requests + block_pages,
+        )
+        default_hbm_budget = (
+            runtime.state_capacity * runtime.state_replica_bytes
+            + max(0, runtime.factor_page_capacity - reserved_factor_pages)
+            * runtime.factor_page_bytes
+        )
+        default_dram_budget = max(
+            0, runtime.dram_capacity_bytes - runtime.factor_block_bytes
+        )
+        hbm_budget = (
+            default_hbm_budget
+            if args.linear_replayssm_planner_hbm_budget_mb is None
+            else int(args.linear_replayssm_planner_hbm_budget_mb * mib)
+        )
+        dram_budget = (
+            default_dram_budget
+            if args.linear_replayssm_planner_dram_budget_mb is None
+            else int(args.linear_replayssm_planner_dram_budget_mb * mib)
+        )
+
+        max_segment_cost = args.linear_replayssm_planner_recompute_ms * max(
+            1,
+            runtime.block.state_stride // runtime.block.factor_block_size,
+        )
+
+        def price_grid(budget: int) -> tuple[float, ...]:
+            if budget == 0:
+                return (0.0,)
+            scale = max_segment_cost / min(
+                runtime.state_replica_bytes, runtime.factor_block_bytes
+            )
+            return tuple(
+                sorted(
+                    {
+                        0.0,
+                        *(scale * 2**power for power in range(-8, 2)),
+                    }
+                )
+            )
+
+        compatibility = replayssm_runtime_compatibility(
+            self.server_args, self.model_config, self.ps
+        )
+        planner = ReplaySSMOnlinePlannerRuntime(
+            runtime=runtime,
+            compatibility=compatibility,
+            config=ReplaySSMOnlinePlannerRuntimeConfig(
+                epoch_opportunities=args.linear_replayssm_planner_epoch_requests,
+                estimator_decay=args.linear_replayssm_planner_estimator_decay,
+                confidence_prior_mass=16.0,
+                min_sample_mass=args.linear_replayssm_planner_min_sample_mass,
+                hbm_budget_bytes=hbm_budget,
+                dram_budget_bytes=dram_budget,
+                state_bytes=runtime.state_replica_bytes,
+                factor_bytes=runtime.factor_block_bytes,
+                state_hbm_ms=args.linear_replayssm_planner_state_hbm_ms,
+                state_dram_ms=args.linear_replayssm_planner_state_dram_ms,
+                factor_hbm_ms=args.linear_replayssm_planner_factor_hbm_ms,
+                factor_dram_ms=args.linear_replayssm_planner_factor_dram_ms,
+                recompute_ms=args.linear_replayssm_planner_recompute_ms,
+                lambda_hbm_values=price_grid(hbm_budget),
+                lambda_dram_values=price_grid(dram_budget),
+                min_relative_gain=args.linear_replayssm_planner_min_relative_gain,
+                min_net_benefit=args.linear_replayssm_planner_min_net_benefit_ms,
+                max_migration_bytes_per_epoch=int(
+                    args.linear_replayssm_planner_max_migration_mb * mib
+                ),
+                min_plan_lifetime_epochs=(
+                    args.linear_replayssm_planner_min_lifetime_epochs
+                ),
+                horizon_hits=args.linear_replayssm_planner_horizon_hits,
+                max_restore_tokens=args.linear_replayssm_planner_max_restore_tokens,
+            ),
+        )
+        runtime.attach_online_planner(planner)
+        self.replayssm_online_planner = planner
 
     def init_running_status(self):
         # Set by the ShutdownReq handler to break the event loop for graceful shutdown.
@@ -3873,6 +3976,7 @@ class Scheduler(
         result: Union[GenerationBatchResult, EmbeddingBatchResult],
     ):
         self.publish_load_snapshot(force=batch.forward_mode.is_extend())
+        replayssm_observations = self._snapshot_replayssm_planner_observations(batch)
 
         if batch.forward_mode.is_decode():
             self.batch_result_processor.process_batch_result_decode(batch, result)
@@ -3888,6 +3992,8 @@ class Scheduler(
         elif batch.forward_mode.is_idle():
             self.batch_result_processor.process_batch_result_idle(batch, result)
 
+        self._commit_replayssm_planner_observations(replayssm_observations)
+
         self._record_step_counters(batch, result)
 
         self.metrics_reporter.log_batch_result_stats(batch, result)
@@ -3899,6 +4005,45 @@ class Scheduler(
         self._maybe_clear_mm_inputs(batch)
         self.maybe_send_health_check_signal()
         self.metrics_reporter.update_device_timer()
+
+    def _snapshot_replayssm_planner_observations(self, batch: ScheduleBatch):
+        if self.replayssm_online_planner is None or not batch.forward_mode.is_extend():
+            return ()
+        decoding_reqs = {
+            id(req) for req in (getattr(batch, "decoding_reqs", None) or ())
+        }
+        observations = []
+        for req in batch.reqs:
+            if (
+                req.replayssm_planner_observed
+                or req.is_retracted
+                or id(req) in decoding_reqs
+                or is_health_check_generate_req(req)
+            ):
+                continue
+            matched_tokens = len(req.prefix_indices)
+            observations.append(
+                (
+                    req,
+                    tuple(req.get_fill_ids()[:matched_tokens]),
+                    matched_tokens,
+                    req.extra_key,
+                )
+            )
+        return tuple(observations)
+
+    def _commit_replayssm_planner_observations(self, observations) -> None:
+        if self.replayssm_online_planner is None:
+            return
+        for req, token_ids, matched_tokens, extra_key in observations:
+            if req.is_retracted or req.inflight_middle_chunks > 0:
+                continue
+            self.replayssm_online_planner.observe_request(
+                token_ids=token_ids,
+                matched_tokens=matched_tokens,
+                extra_key=extra_key,
+            )
+            req.replayssm_planner_observed = True
 
     def _record_step_counters(
         self, batch: ScheduleBatch, result: GenerationBatchResult
@@ -4263,6 +4408,11 @@ class Scheduler(
 
         if RECORD_STEP_TIME:
             ret["step_time_dict"] = self.metrics_reporter.step_time_dict
+
+        if self.replayssm_online_planner is not None:
+            ret["replayssm_planner_v2"] = (
+                self.replayssm_online_planner.internal_state()
+            )
 
         if self.spec_algorithm.is_dspark() and self.draft_worker is not None:
             info_record = self.draft_worker.dump_info_records()

@@ -47,6 +47,19 @@ class ReplaySSMChainWorkloadEstimator:
             raise ValueError("observed overlap count must be positive")
         self._pending[target_boundary] += count
 
+    @property
+    def sample_mass(self) -> float:
+        return self._sample_mass + sum(self._pending)
+
+    def extend_num_edges(self, num_edges: int) -> None:
+        if num_edges < self.num_edges:
+            raise ValueError("workload estimator cannot shrink its chain")
+        extension = num_edges - self.num_edges
+        if extension:
+            self._probabilities.extend([0.0] * extension)
+            self._pending.extend([0.0] * extension)
+            self.num_edges = num_edges
+
     def advance_epoch(self, *, entry_opportunities: int) -> ReplaySSMWorkloadProfile:
         if entry_opportunities < 1:
             raise ValueError("entry opportunities must be positive")
@@ -255,7 +268,10 @@ class ReplaySSMOnlineReplanCoordinator:
                 net_benefit=0.0,
                 relative_gain=0.0,
             )
-        elif candidate.plans == current.plans:
+        elif len(candidate.plans) == len(current.plans) and all(
+            old.node_state == new.node_state and old.edge_mode == new.edge_mode
+            for old, new in zip(current.plans, candidate.plans, strict=True)
+        ):
             migration = ReplaySSMPlanMigrationEstimate(0.0, 0)
             acceptance = ReplaySSMPlanAcceptanceDecision(
                 accepted=False,
@@ -266,20 +282,71 @@ class ReplaySSMOnlineReplanCoordinator:
             )
         else:
             migration = migration_estimator(current.plans, candidate.plans)
-            acceptance = self.plan_acceptance.evaluate(
-                ReplaySSMPlanTransitionEstimate(
-                    old_restore_cost=current.predicted_restore_cost,
-                    new_restore_cost=candidate.predicted_restore_cost,
-                    horizon_hits=horizon_multiplier,
-                    migration_cost=migration.cost,
-                    migration_bytes=migration.bytes,
-                ),
-                current_epoch=current_epoch,
-                last_switch_epoch=last_switch_epoch,
-                memory_emergency=memory_emergency,
+            releases_resources = (
+                candidate.usage.hbm_bytes + candidate.usage.dram_bytes
+                < current.usage.hbm_bytes + current.usage.dram_bytes
             )
+            if candidate.feasible and not current.feasible:
+                acceptance = self._resource_decision(
+                    "budget_recovery",
+                    migration,
+                    current_epoch=current_epoch,
+                    last_switch_epoch=last_switch_epoch,
+                    bypass_lifetime=True,
+                )
+            elif (
+                releases_resources
+                and candidate.predicted_restore_cost <= current.predicted_restore_cost
+            ):
+                acceptance = self._resource_decision(
+                    "resource_reclaim",
+                    migration,
+                    current_epoch=current_epoch,
+                    last_switch_epoch=last_switch_epoch,
+                    bypass_lifetime=memory_emergency,
+                )
+            else:
+                acceptance = self.plan_acceptance.evaluate(
+                    ReplaySSMPlanTransitionEstimate(
+                        old_restore_cost=current.predicted_restore_cost,
+                        new_restore_cost=candidate.predicted_restore_cost,
+                        horizon_hits=horizon_multiplier,
+                        migration_cost=migration.cost,
+                        migration_bytes=migration.bytes,
+                    ),
+                    current_epoch=current_epoch,
+                    last_switch_epoch=last_switch_epoch,
+                    memory_emergency=memory_emergency,
+                )
         return ReplaySSMOnlineReplanResult(
             candidate=candidate,
             acceptance=acceptance,
             migration=migration,
+        )
+
+    def _resource_decision(
+        self,
+        accepted_reason: str,
+        migration: ReplaySSMPlanMigrationEstimate,
+        *,
+        current_epoch: int,
+        last_switch_epoch: int,
+        bypass_lifetime: bool,
+    ) -> ReplaySSMPlanAcceptanceDecision:
+        config = self.plan_acceptance.config
+        if migration.bytes > config.max_migration_bytes_per_epoch:
+            reason = "migration_bytes"
+        elif (
+            not bypass_lifetime
+            and current_epoch - last_switch_epoch < config.min_plan_lifetime_epochs
+        ):
+            reason = "minimum_lifetime"
+        else:
+            reason = accepted_reason
+        return ReplaySSMPlanAcceptanceDecision(
+            accepted=reason == accepted_reason,
+            reason=reason,
+            gross_benefit=0.0,
+            net_benefit=-migration.cost,
+            relative_gain=0.0,
         )

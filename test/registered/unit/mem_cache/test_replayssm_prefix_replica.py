@@ -546,6 +546,38 @@ def test_prefix_runtime_server_args_accept_all_state_control_policy():
         args._handle_linear_attn_backend()
 
 
+def test_prefix_runtime_server_args_validate_planner_v2_controls():
+    args = _prefix_runtime_server_args(
+        linear_replayssm_prefix_block_size=16,
+        linear_replayssm_prefix_state_stride=64,
+        linear_replayssm_prefix_static_policy="planner_v2",
+        linear_replayssm_planner_hbm_budget_mb=64,
+        linear_replayssm_planner_dram_budget_mb=0,
+    )
+    with envs.SGLANG_ENABLE_UNIFIED_RADIX_TREE.override(True):
+        args._handle_linear_attn_backend()
+
+    invalid = _prefix_runtime_server_args(
+        linear_replayssm_prefix_static_policy="planner_v2",
+        linear_replayssm_planner_estimator_decay=1.0,
+    )
+    with (
+        pytest.raises(ValueError, match="estimator decay"),
+        envs.SGLANG_ENABLE_UNIFIED_RADIX_TREE.override(True),
+    ):
+        invalid._handle_linear_attn_backend()
+
+    invalid_dram = _prefix_runtime_server_args(
+        linear_replayssm_prefix_static_policy="planner_v2",
+        linear_replayssm_planner_dram_budget_mb=64,
+    )
+    with (
+        pytest.raises(ValueError, match="DRAM budget"),
+        envs.SGLANG_ENABLE_UNIFIED_RADIX_TREE.override(True),
+    ):
+        invalid_dram._handle_linear_attn_backend()
+
+
 def test_tiered_prefix_runtime_allows_hicache_but_device_only_mode_does_not():
     args = _prefix_runtime_server_args(
         enable_hierarchical_cache=True,

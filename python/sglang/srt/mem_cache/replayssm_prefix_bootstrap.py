@@ -29,14 +29,16 @@ def _prefix_hash(token_ids: list[int], length: int) -> str:
     return hashlib.sha256(payload).hexdigest()
 
 
-def _compatibility(model_runner) -> ReplaySSMCompatibilityKey:
-    hf_config = model_runner.model_config.hf_config
+def replayssm_runtime_compatibility(
+    server_args, model_config, parallel_state
+) -> ReplaySSMCompatibilityKey:
+    hf_config = model_config.hf_config
     return ReplaySSMCompatibilityKey(
-        model_id=str(model_runner.server_args.model_path),
+        model_id=str(server_args.model_path),
         model_revision=str(getattr(hf_config, "_commit_hash", None) or "runtime"),
-        tp_rank=int(model_runner.ps.tp_rank),
-        tp_size=int(model_runner.server_args.tp_size),
-        dtype=str(model_runner.server_args.mamba_ssm_dtype or "model-default"),
+        tp_rank=int(parallel_state.tp_rank),
+        tp_size=int(server_args.tp_size),
+        dtype=str(server_args.mamba_ssm_dtype or "model-default"),
         layer_group="all-gdn",
     )
 
@@ -55,19 +57,33 @@ def build_replayssm_prefix_restore_requests(batch, model_runner):
     runtime = getattr(model_runner.req_to_token_pool, "replayssm_prefix_runtime", None)
     if runtime is None:
         raise RuntimeError("ReplaySSM prefix runtime flag has no initialized runtime")
-    compatibility = _compatibility(model_runner)
+    compatibility = replayssm_runtime_compatibility(
+        model_runner.server_args, model_runner.model_config, model_runner.ps
+    )
     requests = []
     for req in batch.reqs:
         target_length = len(req.prefix_indices)
         if target_length == 0:
             continue
         token_ids = list(req.get_fill_ids()[:target_length])
-        chain_root_length = min(runtime.block.factor_block_size, target_length)
-        namespace_seed = (
-            f"{compatibility.model_id}:{req.extra_key!r}:"
-            f"{_prefix_hash(token_ids, chain_root_length)}"
+        policy_name = getattr(
+            model_runner.server_args,
+            "linear_replayssm_prefix_static_policy",
+            ReplaySSMStaticPolicy.ALL_FACTOR.value,
         )
-        namespace = hashlib.sha256(namespace_seed.encode("utf-8")).hexdigest()
+        if policy_name == "planner_v2":
+            if runtime.online_planner is None:
+                raise RuntimeError("Planner V2 policy has no online control service")
+            namespace = runtime.online_planner.resolve_chain(
+                token_ids, target_length, req.extra_key
+            ).namespace
+        else:
+            chain_root_length = min(runtime.block.factor_block_size, target_length)
+            namespace_seed = (
+                f"{compatibility.model_id}:{req.extra_key!r}:"
+                f"{_prefix_hash(token_ids, chain_root_length)}"
+            )
+            namespace = hashlib.sha256(namespace_seed.encode("utf-8")).hexdigest()
         boundaries = list(range(0, target_length, runtime.block.block_size))
         if not boundaries or boundaries[-1] != target_length:
             boundaries.append(target_length)
@@ -82,18 +98,19 @@ def build_replayssm_prefix_restore_requests(batch, model_runner):
         edges = tuple(
             ReplaySSMLogicalEdgeId(parent, child) for parent, child in pairwise(nodes)
         )
-        policy = ReplaySSMStaticPolicy(
-            getattr(
-                model_runner.server_args,
-                "linear_replayssm_prefix_static_policy",
-                ReplaySSMStaticPolicy.ALL_FACTOR.value,
-            )
+        policy = (
+            ReplaySSMStaticPolicy.RECOMPUTE
+            if policy_name == "planner_v2"
+            else ReplaySSMStaticPolicy(policy_name)
         )
         previous = runtime.desired_store.get(namespace, compatibility)
         if (
-            policy == ReplaySSMStaticPolicy.ALL_FACTOR
+            policy_name in ("all_factor", "planner_v2")
             and previous is not None
-            and _layout_horizon(previous) >= target_length
+            and (
+                policy_name == "planner_v2"
+                or _layout_horizon(previous) >= target_length
+            )
         ):
             layout = previous
         else:
@@ -110,17 +127,28 @@ def build_replayssm_prefix_restore_requests(batch, model_runner):
                 ),
             )
         runtime.reconcile(layout)
-        execution = runtime.compile_restore(
-            root=nodes[0],
-            edges=edges,
-            compatibility=compatibility,
-            costs=ReplaySSMRestoreCosts(
+        costs = (
+            ReplaySSMRestoreCosts(
+                state_hbm=model_runner.server_args.linear_replayssm_planner_state_hbm_ms,
+                state_dram=model_runner.server_args.linear_replayssm_planner_state_dram_ms,
+                factor_hbm=model_runner.server_args.linear_replayssm_planner_factor_hbm_ms,
+                factor_dram=model_runner.server_args.linear_replayssm_planner_factor_dram_ms,
+                recompute=model_runner.server_args.linear_replayssm_planner_recompute_ms,
+            )
+            if policy_name == "planner_v2"
+            else ReplaySSMRestoreCosts(
                 state_hbm=0.1,
                 state_dram=1.0,
                 factor_hbm=0.2,
                 factor_dram=0.8,
                 recompute=2.0,
-            ),
+            )
+        )
+        execution = runtime.compile_restore(
+            root=nodes[0],
+            edges=edges,
+            compatibility=compatibility,
+            costs=costs,
         )
         active_slot = int(
             model_runner.req_to_token_pool.translate_mamba_indices(

@@ -1,0 +1,531 @@
+"""Foreground online Planner V2 control service for ReplaySSM prefix chains."""
+
+from __future__ import annotations
+
+import hashlib
+import math
+from array import array
+from dataclasses import asdict, dataclass, replace
+
+from sglang.srt.mem_cache.replayssm_prefix_online_control import (
+    ReplaySSMChainWorkloadEstimator,
+    ReplaySSMOnlineReplanCoordinator,
+    ReplaySSMPlanAcceptance,
+    ReplaySSMPlanAcceptanceConfig,
+    ReplaySSMPlanMigrationEstimate,
+)
+from sglang.srt.mem_cache.replayssm_prefix_plan_adapter import (
+    desired_plan_to_layout,
+)
+from sglang.srt.mem_cache.replayssm_prefix_planner import (
+    ReplaySSMDesiredPlan,
+    ReplaySSMEdgeMode,
+    ReplaySSMPlannerConfig,
+    ReplaySSMPlannerCosts,
+    ReplaySSMPlannerResourceUsage,
+    ReplaySSMPricedChainPlanner,
+    ReplaySSMStateTier,
+    ReplaySSMWorkloadProfile,
+)
+from sglang.srt.mem_cache.replayssm_prefix_price_controller import (
+    ReplaySSMChainPlanningProblem,
+    ReplaySSMGridPriceController,
+    ReplaySSMPriceControllerResult,
+)
+from sglang.srt.mem_cache.replayssm_prefix_runtime import (
+    ReplaySSMCompatibilityKey,
+    ReplaySSMLogicalEdgeId,
+    ReplaySSMLogicalNodeId,
+    ReplaySSMReplicaKind,
+)
+
+
+def _prefix_hash(token_ids: tuple[int, ...], length: int) -> str:
+    if length == 0:
+        return "root"
+    return hashlib.sha256(array("q", token_ids[:length]).tobytes()).hexdigest()
+
+
+@dataclass(frozen=True)
+class ReplaySSMOnlinePlannerRuntimeConfig:
+    epoch_opportunities: int
+    estimator_decay: float
+    confidence_prior_mass: float
+    min_sample_mass: float
+    hbm_budget_bytes: int
+    dram_budget_bytes: int
+    state_bytes: int
+    factor_bytes: int
+    state_hbm_ms: float
+    state_dram_ms: float
+    factor_hbm_ms: float
+    factor_dram_ms: float
+    recompute_ms: float
+    lambda_hbm_values: tuple[float, ...]
+    lambda_dram_values: tuple[float, ...]
+    min_relative_gain: float
+    min_net_benefit: float
+    max_migration_bytes_per_epoch: int
+    min_plan_lifetime_epochs: int
+    horizon_hits: float
+    max_restore_tokens: int | None = None
+
+    def __post_init__(self) -> None:
+        if self.epoch_opportunities < 1:
+            raise ValueError("online planner epoch opportunities must be positive")
+        if not math.isfinite(self.min_sample_mass) or self.min_sample_mass < 0:
+            raise ValueError("minimum estimator sample mass must be non-negative")
+        if self.hbm_budget_bytes < 0 or self.dram_budget_bytes < 0:
+            raise ValueError("online planner budgets must be non-negative")
+        if self.state_bytes < 1 or self.factor_bytes < 1:
+            raise ValueError("online planner object bytes must be positive")
+        if self.max_restore_tokens is not None and self.max_restore_tokens < 0:
+            raise ValueError("maximum restore tokens must be non-negative")
+
+
+@dataclass(frozen=True)
+class ReplaySSMResolvedChain:
+    namespace: str
+    token_ids: tuple[int, ...]
+    num_edges: int
+
+
+@dataclass
+class _ChainState:
+    namespace: str
+    token_ids: tuple[int, ...]
+    estimator: ReplaySSMChainWorkloadEstimator
+    latest_profile: ReplaySSMWorkloadProfile | None = None
+
+
+@dataclass
+class ReplaySSMOnlinePlannerTelemetry:
+    opportunities: int = 0
+    entries: int = 0
+    epochs: int = 0
+    replans: int = 0
+    accepted_plans: int = 0
+    rejected_plans: int = 0
+    unchanged_plans: int = 0
+    layouts_published: int = 0
+    last_lambda_hbm: float = 0.0
+    last_lambda_dram: float = 0.0
+    last_hbm_bytes: int = 0
+    last_dram_bytes: int = 0
+    last_acceptance_reason: str = "none"
+
+
+class ReplaySSMOnlinePlannerRuntime:
+    """Observe completed extends and synchronously replan at epoch boundaries."""
+
+    def __init__(self, *, runtime, compatibility, config) -> None:
+        self.runtime = runtime
+        self.compatibility: ReplaySSMCompatibilityKey = compatibility
+        self.config: ReplaySSMOnlinePlannerRuntimeConfig = config
+        self.telemetry = ReplaySSMOnlinePlannerTelemetry()
+        self._chains: dict[str, _ChainState] = {}
+        self._base_lineages: dict[tuple, list[str]] = {}
+        self._epoch_opportunities = 0
+        self._control_epoch = 0
+        self._last_switch_epoch = 0
+        self._current_plans: dict[str, ReplaySSMDesiredPlan] = {}
+        self._price_controller = ReplaySSMGridPriceController(
+            config.lambda_hbm_values, config.lambda_dram_values
+        )
+        self._coordinator = ReplaySSMOnlineReplanCoordinator(
+            price_controller=self._price_controller,
+            plan_acceptance=ReplaySSMPlanAcceptance(
+                ReplaySSMPlanAcceptanceConfig(
+                    min_relative_gain=config.min_relative_gain,
+                    min_net_benefit=config.min_net_benefit,
+                    max_migration_bytes_per_epoch=(
+                        config.max_migration_bytes_per_epoch
+                    ),
+                    min_plan_lifetime_epochs=config.min_plan_lifetime_epochs,
+                )
+            ),
+        )
+        self._costs = ReplaySSMPlannerCosts(
+            state_hbm_load=config.state_hbm_ms,
+            state_dram_load=config.state_dram_ms,
+            factor_hbm=config.factor_hbm_ms,
+            factor_dram=config.factor_dram_ms,
+            recompute=config.recompute_ms,
+            state_hbm_usage=ReplaySSMPlannerResourceUsage(hbm_bytes=config.state_bytes),
+            state_dram_usage=ReplaySSMPlannerResourceUsage(
+                dram_bytes=config.state_bytes
+            ),
+            factor_hbm_usage=ReplaySSMPlannerResourceUsage(
+                hbm_bytes=config.factor_bytes
+            ),
+            factor_dram_usage=ReplaySSMPlannerResourceUsage(
+                dram_bytes=config.factor_bytes
+            ),
+            allow_state_hbm=config.hbm_budget_bytes >= config.state_bytes,
+            allow_state_dram=config.dram_budget_bytes >= config.state_bytes,
+            allow_factor_hbm=config.hbm_budget_bytes >= config.factor_bytes,
+            allow_factor_dram=config.dram_budget_bytes >= config.factor_bytes,
+        )
+
+    def clear(self) -> None:
+        self.telemetry = ReplaySSMOnlinePlannerTelemetry()
+        self._chains.clear()
+        self._base_lineages.clear()
+        self._epoch_opportunities = 0
+        self._control_epoch = 0
+        self._last_switch_epoch = 0
+        self._current_plans.clear()
+
+    def internal_state(self) -> dict:
+        catalog = self.runtime.snapshot()
+        chains = []
+        for namespace in sorted(self._chains):
+            state = self._chains[namespace]
+            profile = state.latest_profile
+            plan = self._current_plans.get(namespace)
+            layout = self.runtime.desired_store.get(namespace, self.compatibility)
+            desired_keys = set()
+            if layout is not None:
+                desired_keys.update(
+                    (ReplaySSMReplicaKind.STATE, node, tier)
+                    for node, tiers in layout.state_replicas.items()
+                    for tier in tiers
+                )
+                desired_keys.update(
+                    (ReplaySSMReplicaKind.FACTOR, edge, tier)
+                    for edge, tiers in layout.factor_replicas.items()
+                    for tier in tiers
+                )
+            realized_keys = {
+                (record.handle.kind, record.logical_id, record.handle.tier)
+                for record in catalog.records
+                if self._logical_namespace(record.logical_id) == namespace
+                and record.compatibility == self.compatibility
+            }
+            chains.append(
+                {
+                    "namespace": namespace,
+                    "num_edges": state.estimator.num_edges,
+                    "sample_mass": state.estimator.sample_mass,
+                    "probabilities": (
+                        None if profile is None else profile.probabilities
+                    ),
+                    "hit_intensity": (
+                        None if profile is None else profile.hit_intensity
+                    ),
+                    "confidence": None if profile is None else profile.confidence,
+                    "generation": None if layout is None else layout.epoch,
+                    "node_state": (
+                        None
+                        if plan is None
+                        else [
+                            None if tier is None else tier.value
+                            for tier in plan.node_state
+                        ]
+                    ),
+                    "edge_mode": (
+                        None
+                        if plan is None
+                        else [
+                            None if mode is None else mode.value
+                            for mode in plan.edge_mode
+                        ]
+                    ),
+                    "predicted_restore_cost": (
+                        None if plan is None else plan.predicted_restore_cost
+                    ),
+                    "desired_objects": len(desired_keys),
+                    "realized_desired_objects": len(desired_keys & realized_keys),
+                    "pending_objects": len(desired_keys - realized_keys),
+                    "obsolete_realized_objects": len(realized_keys - desired_keys),
+                }
+            )
+        return {**asdict(self.telemetry), "chains": chains}
+
+    def resolve_chain(
+        self, token_ids, matched_tokens: int, extra_key
+    ) -> ReplaySSMResolvedChain:
+        block_size = self.runtime.block.factor_block_size
+        regular_tokens = matched_tokens - matched_tokens % block_size
+        if regular_tokens < block_size:
+            raise ValueError("online planner chain requires one complete Factor edge")
+        tokens = tuple(int(token) for token in token_ids[:regular_tokens])
+        base_key = (
+            self.compatibility,
+            extra_key,
+            _prefix_hash(tokens, block_size),
+        )
+        candidates = []
+        for namespace in self._base_lineages.get(base_key, ()):
+            state = self._chains[namespace]
+            shared = min(len(state.token_ids), len(tokens))
+            if state.token_ids[:shared] == tokens[:shared]:
+                candidates.append(state)
+        if candidates:
+            state = max(candidates, key=lambda item: len(item.token_ids))
+            if len(tokens) > len(state.token_ids):
+                state.token_ids = tokens
+                state.estimator.extend_num_edges(regular_tokens // block_size)
+        else:
+            namespace_seed = (
+                f"{self.compatibility!r}:{extra_key!r}:"
+                f"{_prefix_hash(tokens, len(tokens))}:{len(self._chains)}"
+            )
+            namespace = hashlib.sha256(namespace_seed.encode("utf-8")).hexdigest()
+            state = _ChainState(
+                namespace=namespace,
+                token_ids=tokens,
+                estimator=ReplaySSMChainWorkloadEstimator(
+                    num_edges=regular_tokens // block_size,
+                    decay=self.config.estimator_decay,
+                    confidence_prior_mass=self.config.confidence_prior_mass,
+                ),
+            )
+            self._chains[namespace] = state
+            self._base_lineages.setdefault(base_key, []).append(namespace)
+        return ReplaySSMResolvedChain(
+            namespace=state.namespace,
+            token_ids=state.token_ids,
+            num_edges=len(state.token_ids) // block_size,
+        )
+
+    def observe_request(self, *, token_ids, matched_tokens: int, extra_key) -> None:
+        self.telemetry.opportunities += 1
+        self._epoch_opportunities += 1
+        block_size = self.runtime.block.factor_block_size
+        regular_tokens = matched_tokens - matched_tokens % block_size
+        if regular_tokens >= block_size:
+            chain = self.resolve_chain(token_ids, regular_tokens, extra_key)
+            self._chains[chain.namespace].estimator.observe_overlap(
+                regular_tokens // block_size
+            )
+            self.telemetry.entries += 1
+        if self._epoch_opportunities >= self.config.epoch_opportunities:
+            self._finish_epoch()
+
+    def _finish_epoch(self) -> None:
+        self._control_epoch += 1
+        self.telemetry.epochs += 1
+        opportunities = self._epoch_opportunities
+        self._epoch_opportunities = 0
+        active = []
+        for namespace in sorted(self._chains):
+            state = self._chains[namespace]
+            profile = state.estimator.advance_epoch(entry_opportunities=opportunities)
+            state.latest_profile = profile
+            if (
+                state.estimator.sample_mass >= self.config.min_sample_mass
+                or namespace in self._current_plans
+            ):
+                active.append((namespace, state, profile))
+        if not active:
+            return
+        self._replan(tuple(active))
+
+    def _planner_config(self, num_edges: int) -> ReplaySSMPlannerConfig:
+        block_size = self.runtime.block.factor_block_size
+        max_restore_distance = (
+            None
+            if self.config.max_restore_tokens is None
+            else self.config.max_restore_tokens // block_size
+        )
+        assert self.runtime.block.state_stride is not None
+        return ReplaySSMPlannerConfig(
+            search_window=num_edges + 1,
+            lambda_hbm=0.0,
+            lambda_dram=0.0,
+            state_candidate_stride=(self.runtime.block.state_stride // block_size),
+            max_restore_distance=max_restore_distance,
+            generation=0,
+        )
+
+    def _replan(self, active) -> None:
+        max_edges = max(state.estimator.num_edges for _, state, _ in active)
+        planner_config = self._planner_config(max_edges)
+        problems = tuple(
+            ReplaySSMChainPlanningProblem(profile=profile, costs=self._costs)
+            for _namespace, _state, profile in active
+        )
+        current = self._current_result(active, planner_config)
+        result = self._coordinator.replan(
+            problems=problems,
+            planner_config=planner_config,
+            hbm_budget_bytes=self.config.hbm_budget_bytes,
+            dram_budget_bytes=self.config.dram_budget_bytes,
+            current=current,
+            migration_estimator=lambda old, new: self._estimate_migration(old, new),
+            horizon_multiplier=self.config.horizon_hits,
+            current_epoch=self._control_epoch,
+            last_switch_epoch=self._last_switch_epoch,
+        )
+        self.telemetry.replans += 1
+        self.telemetry.last_lambda_hbm = result.candidate.lambda_hbm
+        self.telemetry.last_lambda_dram = result.candidate.lambda_dram
+        self.telemetry.last_hbm_bytes = result.candidate.usage.hbm_bytes
+        self.telemetry.last_dram_bytes = result.candidate.usage.dram_bytes
+        self.telemetry.last_acceptance_reason = result.acceptance.reason
+        if result.acceptance.reason == "unchanged":
+            self.telemetry.unchanged_plans += 1
+            return
+        if not result.acceptance.accepted:
+            self.telemetry.rejected_plans += 1
+            return
+        self.telemetry.accepted_plans += 1
+        generation = self.runtime.allocate_plan_epoch()
+        for (namespace, state, _profile), plan in zip(
+            active, result.candidate.plans, strict=True
+        ):
+            previous = self._current_plans.get(namespace)
+            self._current_plans[namespace] = plan
+            if previous is not None and self._same_placement(previous, plan):
+                continue
+            if previous is None and not self._has_persistent_objects(plan):
+                continue
+            published = replace(plan, generation=generation)
+            nodes, edges = self._logical_chain(state)
+            layout = desired_plan_to_layout(
+                plan=published,
+                nodes=nodes,
+                edges=edges,
+                block=self.runtime.block,
+                compatibility=self.compatibility,
+            )
+            self.runtime.reconcile(layout)
+            self.telemetry.layouts_published += 1
+        self._last_switch_epoch = self._control_epoch
+
+    def _current_result(self, active, planner_config):
+        plans = []
+        predicted = 0.0
+        usage = ReplaySSMPlannerResourceUsage()
+        for namespace, state, profile in active:
+            plan = self._current_plans.get(namespace)
+            if plan is None or len(plan.node_state) != state.estimator.num_edges + 1:
+                plan = self._recompute_plan(profile, state.estimator.num_edges)
+            plans.append(plan)
+            predicted += self._evaluate_plan(profile, plan)
+            usage += plan.usage
+        return ReplaySSMPriceControllerResult(
+            plans=tuple(plans),
+            usage=usage,
+            predicted_restore_cost=predicted,
+            priced_objective=predicted + planner_config.price(usage),
+            lambda_hbm=planner_config.lambda_hbm,
+            lambda_dram=planner_config.lambda_dram,
+            feasible=(
+                usage.hbm_bytes <= self.config.hbm_budget_bytes
+                and usage.dram_bytes <= self.config.dram_budget_bytes
+            ),
+            iterations=0,
+            history=(),
+        )
+
+    def _recompute_plan(self, profile, num_edges):
+        costs = replace(
+            self._costs,
+            allow_state_hbm=False,
+            allow_state_dram=False,
+            allow_factor_hbm=False,
+            allow_factor_dram=False,
+        )
+        return ReplaySSMPricedChainPlanner(
+            costs=costs, config=self._planner_config(num_edges)
+        ).solve(profile)
+
+    def _evaluate_plan(self, profile, plan) -> float:
+        total = 0.0
+        for target, probability in enumerate(profile.probabilities):
+            source = max(
+                boundary
+                for boundary in range(target + 1)
+                if boundary == 0 or plan.node_state[boundary] is not None
+            )
+            tier = plan.node_state[source]
+            if tier == ReplaySSMStateTier.HBM:
+                restore = self._costs.state_hbm_load
+            elif tier == ReplaySSMStateTier.DRAM:
+                restore = self._costs.state_dram_load
+            else:
+                restore = 0.0
+            for edge in range(source + 1, target + 1):
+                restore += self._costs.edge_cost(plan.edge_mode[edge])
+            total += profile.hit_intensity * probability * restore
+        return total
+
+    def _estimate_migration(self, old_plans, new_plans):
+        migration_bytes = 0
+        migration_cost = 0.0
+        for old, new in zip(old_plans, new_plans, strict=True):
+            for old_state, new_state in zip(
+                old.node_state, new.node_state, strict=True
+            ):
+                if (
+                    old_state is not None
+                    and new_state is not None
+                    and old_state != new_state
+                ):
+                    migration_bytes += self.config.state_bytes
+                    migration_cost += (
+                        self.config.state_hbm_ms
+                        if new_state == ReplaySSMStateTier.HBM
+                        else self.config.state_dram_ms
+                    )
+            for old_mode, new_mode in zip(old.edge_mode, new.edge_mode, strict=True):
+                old_factor = old_mode in (
+                    ReplaySSMEdgeMode.FACTOR_HBM,
+                    ReplaySSMEdgeMode.FACTOR_DRAM,
+                )
+                new_factor = new_mode in (
+                    ReplaySSMEdgeMode.FACTOR_HBM,
+                    ReplaySSMEdgeMode.FACTOR_DRAM,
+                )
+                if old_factor and new_factor and old_mode != new_mode:
+                    migration_bytes += self.config.factor_bytes
+                    migration_cost += (
+                        self.config.factor_hbm_ms
+                        if new_mode == ReplaySSMEdgeMode.FACTOR_HBM
+                        else self.config.factor_dram_ms
+                    )
+        return ReplaySSMPlanMigrationEstimate(migration_cost, migration_bytes)
+
+    def _logical_chain(self, state):
+        block_size = self.runtime.block.factor_block_size
+        nodes = tuple(
+            ReplaySSMLogicalNodeId(
+                namespace=state.namespace,
+                prefix_hash=_prefix_hash(state.token_ids, length),
+                token_length=length,
+            )
+            for length in range(0, len(state.token_ids) + 1, block_size)
+        )
+        edges = tuple(
+            ReplaySSMLogicalEdgeId(nodes[index], nodes[index + 1])
+            for index in range(len(nodes) - 1)
+        )
+        return nodes, edges
+
+    @staticmethod
+    def _same_placement(first, second):
+        return (
+            first.node_state == second.node_state
+            and first.edge_mode == second.edge_mode
+        )
+
+    @staticmethod
+    def _has_persistent_objects(plan):
+        return any(tier is not None for tier in plan.node_state) or any(
+            mode
+            in (
+                ReplaySSMEdgeMode.FACTOR_HBM,
+                ReplaySSMEdgeMode.FACTOR_DRAM,
+            )
+            for mode in plan.edge_mode
+        )
+
+    @staticmethod
+    def _logical_namespace(logical_id):
+        return (
+            logical_id.parent.namespace
+            if isinstance(logical_id, ReplaySSMLogicalEdgeId)
+            else logical_id.namespace
+        )
