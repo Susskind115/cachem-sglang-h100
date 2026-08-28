@@ -399,8 +399,13 @@ def test_dram_factor_restore_uses_temporary_hbm_staging_and_keeps_host_replica()
         active_slot=1,
         recompute=object(),
     )
+    measurements = runtime.drain_restore_measurements()
     execution.release()
     assert result.factor_blocks == 1
+    assert len(measurements) == 1
+    assert measurements[0].factor_dram_blocks == 1
+    assert measurements[0].factor_hbm_blocks == 0
+    assert measurements[0].actual_ms >= 0
     torch.testing.assert_close(conv[0][:, 1], expected_conv)
     assert allocator.available_size() == 4
     assert len(runtime.snapshot().records) == 1

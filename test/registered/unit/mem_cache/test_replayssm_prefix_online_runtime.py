@@ -60,6 +60,7 @@ def _config(**overrides):
         "factor_hbm_ms": 0.2,
         "factor_dram_ms": 2.0,
         "recompute_ms": 10.0,
+        "cost_decay": 0.5,
         "lambda_hbm_values": (0.0, 0.1, 0.25, 1.0),
         "lambda_dram_values": (0.0,),
         "min_relative_gain": 0.0,
@@ -207,3 +208,34 @@ def test_chain_registry_splits_divergent_lineages_and_extends_compatible_one():
     divergent = base[:16] + _tokens(900)[:16]
     branch = service.resolve_chain(divergent, 32, None)
     assert branch.namespace != first.namespace
+
+
+def test_completed_restore_samples_update_only_next_epoch_cost_snapshot():
+    runtime = _Runtime()
+    sample = SimpleNamespace(
+        predicted_ms=10.0,
+        actual_ms=8.0,
+        state_hbm_loads=0,
+        state_dram_loads=0,
+        factor_hbm_blocks=0,
+        factor_dram_blocks=0,
+        recompute_blocks=2,
+    )
+    runtime.samples = [sample]
+
+    def drain():
+        samples, runtime.samples = tuple(runtime.samples), []
+        return samples
+
+    runtime.drain_restore_measurements = drain
+    service = ReplaySSMOnlinePlannerRuntime(
+        runtime=runtime,
+        compatibility=_compat(),
+        config=_config(epoch_opportunities=1, cost_decay=0.5),
+    )
+    assert service.telemetry.calibrated_recompute_ms == 10.0
+    service.observe_request(token_ids=(), matched_tokens=0, extra_key=None)
+    assert service.telemetry.calibration_samples == 1
+    assert service.telemetry.calibrated_recompute_ms == 7.0
+    assert service.telemetry.last_predicted_restore_ms == 10.0
+    assert service.telemetry.last_actual_restore_ms == 8.0

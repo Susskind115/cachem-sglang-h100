@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Self
@@ -27,6 +28,7 @@ from sglang.srt.mem_cache.replayssm_prefix_runtime import (
     ReplaySSMReplicaUpdate,
     ReplaySSMRestoreCosts,
     ReplaySSMRestoreIndex,
+    ReplaySSMRestoreMode,
     ReplaySSMRestoreProgram,
     ReplaySSMRestoreProgramCompiler,
 )
@@ -240,6 +242,35 @@ class ReplaySSMPrefixRuntimeTelemetry:
     recompute_tokens: int
     replicas_hbm: int
     replicas_dram: int
+
+
+@dataclass(frozen=True)
+class ReplaySSMRestoreMeasurement:
+    predicted_ms: float
+    actual_ms: float
+    state_loads: int
+    factor_blocks: int
+    factor_tokens: int
+    recompute_blocks: int
+    recompute_tokens: int
+    state_hbm_loads: int
+    state_dram_loads: int
+    factor_hbm_blocks: int
+    factor_dram_blocks: int
+
+
+@dataclass
+class _PendingRestoreMeasurement:
+    predicted_ms: float
+    start_event: object | None
+    end_event: object | None
+    wall_start: float
+    state_hbm_loads: int
+    state_dram_loads: int
+    factor_hbm_blocks: int
+    factor_dram_blocks: int
+    wall_end: float | None = None
+    result: object | None = None
 
 
 class ReplaySSMFactorBlockStore:
@@ -550,6 +581,7 @@ class ReplaySSMPrefixRuntime:
         self._last_access: dict[object, int] = {}
         self._restore_index_epoch = -1
         self._restore_indexes: dict[tuple, ReplaySSMRestoreIndex] = {}
+        self._pending_restore_measurements: list[_PendingRestoreMeasurement] = []
         self._telemetry = {
             "state_captures": 0,
             "endpoint_state_captures": 0,
@@ -626,9 +658,7 @@ class ReplaySSMPrefixRuntime:
         if self._executor is None:
             return 0
         page_tokens = self._executor.factor_d.shape[-2]
-        return self.factor_page_bytes * (
-            self.block.factor_block_size // page_tokens
-        )
+        return self.factor_page_bytes * (self.block.factor_block_size // page_tokens)
 
     @property
     def hbm_capacity_bytes(self) -> int:
@@ -854,12 +884,18 @@ class ReplaySSMPrefixRuntime:
     ):
         if self._executor is None:
             raise RuntimeError("ReplaySSM mixed restore executor is not configured")
-        result = self._executor.execute(
-            execution,
-            active_slot=active_slot,
-            recompute=recompute,
-            dot_dtype=dot_dtype,
-        )
+        measurement = self._begin_restore_measurement(execution.program)
+        try:
+            result = self._executor.execute(
+                execution,
+                active_slot=active_slot,
+                recompute=recompute,
+                dot_dtype=dot_dtype,
+            )
+        except Exception:
+            self._pending_restore_measurements.remove(measurement)
+            raise
+        self._finish_restore_measurement(measurement, result)
         self._telemetry["restore_executes"] += 1
         self._telemetry["state_loads"] += result.state_loads
         self._telemetry["factor_blocks_folded"] += result.factor_blocks
@@ -867,6 +903,80 @@ class ReplaySSMPrefixRuntime:
         self._telemetry["recompute_blocks"] += result.recompute_blocks
         self._telemetry["recompute_tokens"] += result.recompute_tokens
         return result
+
+    def _begin_restore_measurement(self, program):
+        tensor = self._state_pool.active_temporal
+        start_event = end_event = None
+        if tensor.is_cuda:
+            start_event = torch.cuda.Event(enable_timing=True)
+            end_event = torch.cuda.Event(enable_timing=True)
+            start_event.record()
+        state_hbm_loads = state_dram_loads = 0
+        factor_hbm_blocks = factor_dram_blocks = 0
+        for step in program.steps:
+            if step.mode == ReplaySSMRestoreMode.LOAD_STATE:
+                if step.tier == ReplaySSMReplicaTier.HBM:
+                    state_hbm_loads += 1
+                elif step.tier == ReplaySSMReplicaTier.DRAM:
+                    state_dram_loads += 1
+            elif step.mode == ReplaySSMRestoreMode.FOLD_FACTORS:
+                if step.tier == ReplaySSMReplicaTier.HBM:
+                    factor_hbm_blocks += len(step.replicas)
+                elif step.tier == ReplaySSMReplicaTier.DRAM:
+                    factor_dram_blocks += len(step.replicas)
+        measurement = _PendingRestoreMeasurement(
+            predicted_ms=program.expected_cost,
+            start_event=start_event,
+            end_event=end_event,
+            wall_start=time.perf_counter(),
+            state_hbm_loads=state_hbm_loads,
+            state_dram_loads=state_dram_loads,
+            factor_hbm_blocks=factor_hbm_blocks,
+            factor_dram_blocks=factor_dram_blocks,
+        )
+        self._pending_restore_measurements.append(measurement)
+        return measurement
+
+    @staticmethod
+    def _finish_restore_measurement(measurement, result) -> None:
+        measurement.result = result
+        measurement.wall_end = time.perf_counter()
+        if measurement.end_event is not None:
+            measurement.end_event.record()
+
+    def drain_restore_measurements(self) -> tuple[ReplaySSMRestoreMeasurement, ...]:
+        completed = []
+        pending = []
+        for measurement in self._pending_restore_measurements:
+            if measurement.result is None:
+                pending.append(measurement)
+                continue
+            if measurement.end_event is not None:
+                if not measurement.end_event.query():
+                    pending.append(measurement)
+                    continue
+                actual_ms = measurement.start_event.elapsed_time(measurement.end_event)
+            else:
+                assert measurement.wall_end is not None
+                actual_ms = (measurement.wall_end - measurement.wall_start) * 1000
+            result = measurement.result
+            completed.append(
+                ReplaySSMRestoreMeasurement(
+                    predicted_ms=measurement.predicted_ms,
+                    actual_ms=actual_ms,
+                    state_loads=result.state_loads,
+                    factor_blocks=result.factor_blocks,
+                    factor_tokens=result.factor_tokens,
+                    recompute_blocks=result.recompute_blocks,
+                    recompute_tokens=result.recompute_tokens,
+                    state_hbm_loads=measurement.state_hbm_loads,
+                    state_dram_loads=measurement.state_dram_loads,
+                    factor_hbm_blocks=measurement.factor_hbm_blocks,
+                    factor_dram_blocks=measurement.factor_dram_blocks,
+                )
+            )
+        self._pending_restore_measurements = pending
+        return tuple(completed)
 
     def telemetry(self) -> ReplaySSMPrefixRuntimeTelemetry:
         snapshot = self._catalog.snapshot()
@@ -898,5 +1008,6 @@ class ReplaySSMPrefixRuntime:
         self._last_access.clear()
         self._restore_index_epoch = -1
         self._restore_indexes.clear()
+        self._pending_restore_measurements.clear()
         for key in self._telemetry:
             self._telemetry[key] = 0

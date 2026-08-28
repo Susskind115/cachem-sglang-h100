@@ -1193,6 +1193,7 @@ class Scheduler(
                 factor_hbm_ms=args.linear_replayssm_planner_factor_hbm_ms,
                 factor_dram_ms=args.linear_replayssm_planner_factor_dram_ms,
                 recompute_ms=args.linear_replayssm_planner_recompute_ms,
+                cost_decay=args.linear_replayssm_planner_cost_decay,
                 lambda_hbm_values=price_grid(hbm_budget),
                 lambda_dram_values=price_grid(dram_budget),
                 min_relative_gain=args.linear_replayssm_planner_min_relative_gain,

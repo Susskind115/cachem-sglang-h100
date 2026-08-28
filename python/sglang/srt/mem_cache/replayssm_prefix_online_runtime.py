@@ -61,6 +61,7 @@ class ReplaySSMOnlinePlannerRuntimeConfig:
     factor_hbm_ms: float
     factor_dram_ms: float
     recompute_ms: float
+    cost_decay: float
     lambda_hbm_values: tuple[float, ...]
     lambda_dram_values: tuple[float, ...]
     min_relative_gain: float
@@ -81,6 +82,8 @@ class ReplaySSMOnlinePlannerRuntimeConfig:
             raise ValueError("online planner object bytes must be positive")
         if self.max_restore_tokens is not None and self.max_restore_tokens < 0:
             raise ValueError("maximum restore tokens must be non-negative")
+        if not math.isfinite(self.cost_decay) or not 0 <= self.cost_decay < 1:
+            raise ValueError("online cost EWMA decay must be within [0, 1)")
 
 
 @dataclass(frozen=True)
@@ -113,6 +116,16 @@ class ReplaySSMOnlinePlannerTelemetry:
     last_hbm_bytes: int = 0
     last_dram_bytes: int = 0
     last_acceptance_reason: str = "none"
+    calibration_samples: int = 0
+    mixed_calibration_samples: int = 0
+    last_predicted_restore_ms: float = 0.0
+    last_actual_restore_ms: float = 0.0
+    last_prediction_relative_error: float = 0.0
+    calibrated_state_hbm_ms: float = 0.0
+    calibrated_state_dram_ms: float = 0.0
+    calibrated_factor_hbm_ms: float = 0.0
+    calibrated_factor_dram_ms: float = 0.0
+    calibrated_recompute_ms: float = 0.0
 
 
 class ReplaySSMOnlinePlannerRuntime:
@@ -167,6 +180,7 @@ class ReplaySSMOnlinePlannerRuntime:
             allow_factor_hbm=config.hbm_budget_bytes >= config.factor_bytes,
             allow_factor_dram=config.dram_budget_bytes >= config.factor_bytes,
         )
+        self._publish_calibrated_costs()
 
     def clear(self) -> None:
         self.telemetry = ReplaySSMOnlinePlannerTelemetry()
@@ -234,7 +248,9 @@ class ReplaySSMOnlinePlannerRuntime:
                         ]
                     ),
                     "predicted_restore_cost": (
-                        None if plan is None else plan.predicted_restore_cost
+                        None
+                        if plan is None or profile is None
+                        else self._evaluate_plan(profile, plan)
                     ),
                     "desired_objects": len(desired_keys),
                     "realized_desired_objects": len(desired_keys & realized_keys),
@@ -308,6 +324,7 @@ class ReplaySSMOnlinePlannerRuntime:
     def _finish_epoch(self) -> None:
         self._control_epoch += 1
         self.telemetry.epochs += 1
+        self._calibrate_cost_snapshot()
         opportunities = self._epoch_opportunities
         self._epoch_opportunities = 0
         active = []
@@ -323,6 +340,47 @@ class ReplaySSMOnlinePlannerRuntime:
         if not active:
             return
         self._replan(tuple(active))
+
+    def _calibrate_cost_snapshot(self) -> None:
+        drain = getattr(self.runtime, "drain_restore_measurements", None)
+        if drain is None:
+            return
+        for sample in drain():
+            self.telemetry.calibration_samples += 1
+            self.telemetry.last_predicted_restore_ms = sample.predicted_ms
+            self.telemetry.last_actual_restore_ms = sample.actual_ms
+            self.telemetry.last_prediction_relative_error = (
+                abs(sample.actual_ms - sample.predicted_ms) / sample.actual_ms
+                if sample.actual_ms > 0
+                else 0.0
+            )
+            categories = [
+                ("state_hbm_load", sample.state_hbm_loads),
+                ("state_dram_load", sample.state_dram_loads),
+                ("factor_hbm", sample.factor_hbm_blocks),
+                ("factor_dram", sample.factor_dram_blocks),
+                ("recompute", sample.recompute_blocks),
+            ]
+            active = [(field, count) for field, count in categories if count]
+            if len(active) != 1:
+                self.telemetry.mixed_calibration_samples += 1
+                continue
+            field, count = active[0]
+            observed = sample.actual_ms / count
+            previous = getattr(self._costs, field)
+            calibrated = (
+                self.config.cost_decay * previous
+                + (1 - self.config.cost_decay) * observed
+            )
+            self._costs = replace(self._costs, **{field: calibrated})
+        self._publish_calibrated_costs()
+
+    def _publish_calibrated_costs(self) -> None:
+        self.telemetry.calibrated_state_hbm_ms = self._costs.state_hbm_load
+        self.telemetry.calibrated_state_dram_ms = self._costs.state_dram_load
+        self.telemetry.calibrated_factor_hbm_ms = self._costs.factor_hbm
+        self.telemetry.calibrated_factor_dram_ms = self._costs.factor_dram
+        self.telemetry.calibrated_recompute_ms = self._costs.recompute
 
     def _planner_config(self, num_edges: int) -> ReplaySSMPlannerConfig:
         block_size = self.runtime.block.factor_block_size

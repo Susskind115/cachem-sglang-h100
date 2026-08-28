@@ -2691,6 +2691,11 @@ class ServerArgs:
     linear_replayssm_planner_recompute_ms: A[
         float, "Measured missing-Factor reconstruction latency.", NS("exec.mamba")
     ] = 36.54
+    linear_replayssm_planner_cost_decay: A[
+        float,
+        "EWMA decay for completed online restore measurements at epoch boundaries.",
+        NS("exec.mamba"),
+    ] = 0.9
     linear_replayssm_planner_min_relative_gain: A[
         float, "Minimum relative restore-cost gain for a plan switch.", NS("exec.mamba")
     ] = 0.05
@@ -6450,6 +6455,8 @@ class ServerArgs:
                     raise ValueError("Planner V2 epoch requests must be positive")
                 if not 0 <= self.linear_replayssm_planner_estimator_decay < 1:
                     raise ValueError("Planner V2 estimator decay must be in [0, 1)")
+                if not 0 <= self.linear_replayssm_planner_cost_decay < 1:
+                    raise ValueError("Planner V2 cost decay must be in [0, 1)")
                 if self.linear_replayssm_planner_min_sample_mass < 0:
                     raise ValueError("Planner V2 sample mass must be non-negative")
                 planner_non_negative = (
