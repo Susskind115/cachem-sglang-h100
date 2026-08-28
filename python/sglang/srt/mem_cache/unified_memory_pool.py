@@ -953,6 +953,8 @@ class UnifiedHybridReqToTokenPool(HybridReqToTokenPool):
         linear_replayssm_prefix_hbm_pool_budget_bytes: Optional[int] = None,
         linear_replayssm_prefix_hbm_state_ratio: float = 0.5,
         enable_linear_replayssm_prefix_dram: bool = False,
+        linear_replayssm_prefix_dram_pool_budget_bytes: Optional[int] = None,
+        linear_replayssm_prefix_dram_state_ratio: float = 0.5,
         enable_linear_replayssm_prefix_dram_factor_pipeline: bool = True,
         linear_replayssm_prefix_dram_state_pool_size: int = 2,
         linear_replayssm_prefix_dram_factor_pool_size: int = 64,

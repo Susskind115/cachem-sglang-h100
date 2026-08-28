@@ -65,7 +65,7 @@ class ReplaySSMDRAMStatePool:
         self.hbm_pool = hbm_pool
         pin = torch.cuda.is_available()
         self.temporal = torch.empty(
-            (hbm_pool.temporal.shape[0], capacity + 1)
+            (hbm_pool.temporal.shape[0], capacity)
             + tuple(hbm_pool.temporal.shape[2:]),
             dtype=hbm_pool.temporal.dtype,
             device="cpu",
@@ -73,7 +73,7 @@ class ReplaySSMDRAMStatePool:
         )
         self.conv = [
             torch.empty(
-                (tensor.shape[0], capacity + 1) + tuple(tensor.shape[2:]),
+                (tensor.shape[0], capacity) + tuple(tensor.shape[2:]),
                 dtype=tensor.dtype,
                 device="cpu",
                 pin_memory=pin,
@@ -116,7 +116,9 @@ class ReplaySSMDRAMStatePool:
             self._transfer(
                 PoolTransfer(
                     name=PoolName.REPLAYSSM_PREFIX_STATE,
-                    host_indices=torch.tensor([slot], dtype=torch.int64),
+                    host_indices=torch.tensor(
+                        [self.storage_index(destination)], dtype=torch.int64
+                    ),
                     device_indices=torch.tensor(
                         [self.hbm_pool.storage_index(source)],
                         dtype=torch.int64,
@@ -143,7 +145,9 @@ class ReplaySSMDRAMStatePool:
             self._transfer(
                 PoolTransfer(
                     name=PoolName.REPLAYSSM_PREFIX_STATE,
-                    host_indices=torch.tensor([source.slot_id], dtype=torch.int64),
+                    host_indices=torch.tensor(
+                        [self.storage_index(source)], dtype=torch.int64
+                    ),
                     device_indices=torch.tensor(
                         [self.hbm_pool.storage_index(destination)],
                         dtype=torch.int64,
@@ -174,14 +178,15 @@ class ReplaySSMDRAMStatePool:
             raise TypeError("ReplaySSM State transfer context has the wrong type")
         self.hbm_pool._validate(context.hbm)
         self._validate(context.dram, allow_orphan=True)
-        self.temporal[:, context.dram.slot_id].copy_(
+        dram_index = self.storage_index(context.dram)
+        self.temporal[:, dram_index].copy_(
             self.hbm_pool.temporal[
                 :, self.hbm_pool.storage_index(context.hbm)
             ],
             non_blocking=True,
         )
         for destination, source_tensor in zip(self.conv, self.hbm_pool.conv):
-            destination[:, context.dram.slot_id].copy_(
+            destination[:, dram_index].copy_(
                 source_tensor[:, self.hbm_pool.storage_index(context.hbm)],
                 non_blocking=True,
             )
@@ -194,23 +199,24 @@ class ReplaySSMDRAMStatePool:
         self.hbm_pool._validate(context.hbm, allow_orphan=True)
         hbm_index = self.hbm_pool.storage_index(context.hbm)
         self.hbm_pool.temporal[:, hbm_index].copy_(
-            self.temporal[:, context.dram.slot_id], non_blocking=True
+            self.temporal[:, self.storage_index(context.dram)], non_blocking=True
         )
         for destination, source_tensor in zip(self.hbm_pool.conv, self.conv):
             destination[:, hbm_index].copy_(
-                source_tensor[:, context.dram.slot_id], non_blocking=True
+                source_tensor[:, self.storage_index(context.dram)], non_blocking=True
             )
 
     def restore_to_active(
         self, source: ReplaySSMDRAMStateRef, *, active_slot: int
     ) -> None:
         self._validate(source, allow_orphan=True)
+        storage_index = self.storage_index(source)
         self.hbm_pool.active_temporal[:, active_slot].copy_(
-            self.temporal[:, source.slot_id], non_blocking=True
+            self.temporal[:, storage_index], non_blocking=True
         )
         for destination, source_tensor in zip(self.hbm_pool.active_conv, self.conv):
             destination[:, active_slot].copy_(
-                source_tensor[:, source.slot_id], non_blocking=True
+                source_tensor[:, storage_index], non_blocking=True
             )
 
     def acquire(self, ref: ReplaySSMDRAMStateRef) -> None:
@@ -247,6 +253,11 @@ class ReplaySSMDRAMStatePool:
         return self.temporal.numel() * self.temporal.element_size() + sum(
             tensor.numel() * tensor.element_size() for tensor in self.conv
         )
+
+    def storage_index(self, ref: ReplaySSMDRAMStateRef) -> int:
+        if not 1 <= ref.slot_id <= self.capacity:
+            raise ValueError("DRAM State slot is out of range")
+        return ref.slot_id - 1
 
     def clear(self) -> None:
         for slot in range(1, self.capacity + 1):
@@ -316,7 +327,9 @@ class ReplaySSMDRAMFactorStagingSession:
         page_count = math.ceil(source.token_length / page_size)
         transfer = PoolTransfer(
             name=PoolName.REPLAYSSM_PREFIX_FACTOR,
-            host_indices=torch.tensor([source.slot_id], dtype=torch.int64),
+            host_indices=torch.tensor(
+                [self.pool.storage_index(source)], dtype=torch.int64
+            ),
             device_indices=torch.tensor(
                 pages[:page_count],
                 dtype=torch.int64,
@@ -455,7 +468,7 @@ class ReplaySSMDRAMFactorPool:
     @staticmethod
     def _host_tensor(template, capacity, block_size, pin):
         shape = list(template.shape)
-        shape[1] = capacity + 1
+        shape[1] = capacity
         shape[-2 if template.ndim == 5 else -1] = block_size
         return torch.empty(
             tuple(shape), dtype=template.dtype, device="cpu", pin_memory=pin
@@ -477,7 +490,9 @@ class ReplaySSMDRAMFactorPool:
         self._reader_refs[slot] = 0
         transfer = PoolTransfer(
             name=PoolName.REPLAYSSM_PREFIX_FACTOR,
-            host_indices=torch.tensor([slot], dtype=torch.int64),
+            host_indices=torch.tensor(
+                [self.storage_index(destination_ref)], dtype=torch.int64
+            ),
             device_indices=torch.tensor(
                 [span.page_id for span in source.spans],
                 dtype=torch.int64,
@@ -501,23 +516,24 @@ class ReplaySSMDRAMFactorPool:
         if source is None or not self.factor_store.is_live(source):
             raise ValueError("ReplaySSM Factor transfer source is stale")
         self._validate(context.dram, allow_orphan=True)
+        dram_index = self.storage_index(context.dram)
         offset = 0
         for span in source.spans:
             destination = slice(offset, offset + span.length)
             source_range = slice(span.offset, span.offset + span.length)
-            self.factor_d[:, context.dram.slot_id, :, destination].copy_(
+            self.factor_d[:, dram_index, :, destination].copy_(
                 self.factor_d_hbm[:, span.page_id, :, source_range],
                 non_blocking=True,
             )
-            self.factor_k[:, context.dram.slot_id, :, destination].copy_(
+            self.factor_k[:, dram_index, :, destination].copy_(
                 self.factor_k_hbm[:, span.page_id, :, source_range],
                 non_blocking=True,
             )
-            self.factor_g[:, context.dram.slot_id, :, destination].copy_(
+            self.factor_g[:, dram_index, :, destination].copy_(
                 self.factor_g_hbm[:, span.page_id, :, source_range],
                 non_blocking=True,
             )
-            self.conv_inputs[:, context.dram.slot_id, :, destination].copy_(
+            self.conv_inputs[:, dram_index, :, destination].copy_(
                 self.conv_inputs_hbm[:, span.page_id, :, source_range],
                 non_blocking=True,
             )
@@ -539,7 +555,9 @@ class ReplaySSMDRAMFactorPool:
             self._transfer(
                 PoolTransfer(
                     name=PoolName.REPLAYSSM_PREFIX_FACTOR,
-                    host_indices=torch.tensor([source.slot_id], dtype=torch.int64),
+                    host_indices=torch.tensor(
+                        [self.storage_index(source)], dtype=torch.int64
+                    ),
                     device_indices=torch.tensor(
                         pages, dtype=torch.int64, device=self.factor_d_hbm.device
                     ),
@@ -606,6 +624,7 @@ class ReplaySSMDRAMFactorPool:
         if not isinstance(context, ReplaySSMFactorPoolTransferContext):
             raise TypeError("ReplaySSM Factor transfer context has the wrong type")
         self._validate(context.dram, allow_orphan=True)
+        dram_index = self.storage_index(context.dram)
         offset = 0
         for page in context.destination_pages:
             length = min(
@@ -613,19 +632,19 @@ class ReplaySSMDRAMFactorPool:
             )
             source_range = slice(offset, offset + length)
             self.factor_d_hbm[:, page, :, :length].copy_(
-                self.factor_d[:, context.dram.slot_id, :, source_range],
+                self.factor_d[:, dram_index, :, source_range],
                 non_blocking=True,
             )
             self.factor_k_hbm[:, page, :, :length].copy_(
-                self.factor_k[:, context.dram.slot_id, :, source_range],
+                self.factor_k[:, dram_index, :, source_range],
                 non_blocking=True,
             )
             self.factor_g_hbm[:, page, :, :length].copy_(
-                self.factor_g[:, context.dram.slot_id, :, source_range],
+                self.factor_g[:, dram_index, :, source_range],
                 non_blocking=True,
             )
             self.conv_inputs_hbm[:, page, :, :length].copy_(
-                self.conv_inputs[:, context.dram.slot_id, :, source_range],
+                self.conv_inputs[:, dram_index, :, source_range],
                 non_blocking=True,
             )
             offset += length
@@ -680,6 +699,11 @@ class ReplaySSMDRAMFactorPool:
                 self.conv_inputs,
             )
         )
+
+    def storage_index(self, ref: ReplaySSMDRAMFactorBlockRef) -> int:
+        if not 1 <= ref.slot_id <= self.capacity:
+            raise ValueError("DRAM Factor slot is out of range")
+        return ref.slot_id - 1
 
     def clear(self) -> None:
         for slot in range(1, self.capacity + 1):

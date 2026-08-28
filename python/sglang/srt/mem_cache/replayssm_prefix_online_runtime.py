@@ -278,6 +278,7 @@ class ReplaySSMOnlinePlannerRuntime:
                 }
             )
         physical_budget = getattr(self.runtime, "physical_budget", None)
+        dram_physical_budget = getattr(self.runtime, "dram_physical_budget", None)
         runtime_telemetry = getattr(self.runtime, "telemetry", None)
         return {
             **asdict(self.telemetry),
@@ -286,6 +287,11 @@ class ReplaySSMOnlinePlannerRuntime:
             ),
             "physical_budget": (
                 None if physical_budget is None else asdict(physical_budget)
+            ),
+            "dram_physical_budget": (
+                None
+                if dram_physical_budget is None
+                else asdict(dram_physical_budget)
             ),
             "chains": chains,
         }

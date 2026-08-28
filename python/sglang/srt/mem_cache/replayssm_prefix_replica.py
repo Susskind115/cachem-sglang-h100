@@ -526,11 +526,13 @@ class ReplaySSMPrefixRuntime:
         dram_factor_capacity: int = 0,
         enable_dram_factor_pipeline: bool = True,
         physical_budget=None,
+        dram_physical_budget=None,
     ) -> None:
         self.block = ReplaySSMPrefixBlockConfig(
             prefix_block_size, state_stride=state_stride
         )
         self.physical_budget = physical_budget
+        self.dram_physical_budget = dram_physical_budget
         self._state_pool = ReplaySSMStateReplicaPool(
             capacity=state_capacity,
             active_temporal=active_temporal,

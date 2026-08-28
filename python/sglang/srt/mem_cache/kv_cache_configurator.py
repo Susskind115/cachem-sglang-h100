@@ -845,6 +845,18 @@ class KVCacheConfigurator:
             enable_linear_replayssm_prefix_dram=(
                 get_exec().mamba.enable_linear_replayssm_prefix_dram
             ),
+            linear_replayssm_prefix_dram_pool_budget_bytes=(
+                None
+                if get_exec().mamba.linear_replayssm_prefix_dram_pool_budget_mb
+                is None
+                else int(
+                    get_exec().mamba.linear_replayssm_prefix_dram_pool_budget_mb
+                    * 1024**2
+                )
+            ),
+            linear_replayssm_prefix_dram_state_ratio=(
+                get_exec().mamba.linear_replayssm_prefix_dram_state_ratio
+            ),
             enable_linear_replayssm_prefix_dram_factor_pipeline=(
                 not get_exec().mamba.disable_linear_replayssm_prefix_dram_factor_pipeline
             ),

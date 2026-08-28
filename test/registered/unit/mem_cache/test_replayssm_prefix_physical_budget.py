@@ -5,6 +5,7 @@ from sglang.srt.configs.mamba_utils import Mamba2CacheParams, Mamba2StateShape
 from sglang.srt.mem_cache.replayssm_prefix_physical_budget import (
     ReplaySSMPrefixObjectBytes,
     gdn_replayssm_prefix_object_bytes,
+    partition_replayssm_dram_budget,
     partition_replayssm_prefix_budget,
 )
 
@@ -66,3 +67,19 @@ def test_small_budget_selects_nearest_feasible_typed_partition(
     )
     assert partition.state_capacity == expected_states
     assert partition.persistent_factor_pages == expected_factors
+
+
+def test_dram_partition_uses_replica_bytes_without_hbm_base_conv():
+    mib = 1024**2
+    partition = partition_replayssm_dram_budget(
+        requested_bytes=256 * mib,
+        state_ratio=0.5,
+        state_bytes=int(49.125 * mib),
+        factor_bytes=int(15.046875 * mib),
+    )
+    assert partition.state_capacity == 3
+    assert partition.factor_capacity == 7
+    assert partition.reserved_bytes <= partition.requested_bytes
+    assert partition.unallocated_bytes == (
+        partition.requested_bytes - partition.reserved_bytes
+    )

@@ -46,6 +46,18 @@ class ReplaySSMPrefixPhysicalBudget:
         )
 
 
+@dataclass(frozen=True)
+class ReplaySSMDRAMPhysicalBudget:
+    requested_bytes: int
+    state_ratio: float
+    state_capacity: int
+    factor_capacity: int
+    state_reserved_bytes: int
+    factor_reserved_bytes: int
+    reserved_bytes: int
+    unallocated_bytes: int
+
+
 def gdn_replayssm_prefix_object_bytes(
     *, cache_params, factor_page_tokens: int
 ) -> ReplaySSMPrefixObjectBytes:
@@ -131,4 +143,49 @@ def partition_replayssm_prefix_budget(
             factor_pages + active_factor_reserve_pages + staging_factor_reserve_pages
         ),
         unallocated_prefix_bytes=requested_bytes - prefix_reserved,
+    )
+
+
+def partition_replayssm_dram_budget(
+    *,
+    requested_bytes: int,
+    state_ratio: float,
+    state_bytes: int,
+    factor_bytes: int,
+) -> ReplaySSMDRAMPhysicalBudget:
+    if requested_bytes < 0:
+        raise ValueError("ReplaySSM DRAM budget must be non-negative")
+    if not math.isfinite(state_ratio) or not 0 <= state_ratio <= 1:
+        raise ValueError("ReplaySSM DRAM State ratio must be within [0, 1]")
+    if state_bytes < 1 or factor_bytes < 1:
+        raise ValueError("ReplaySSM DRAM object bytes must be positive")
+
+    candidates = []
+    for state_capacity in range(requested_bytes // state_bytes + 1):
+        state_reserved = state_capacity * state_bytes
+        factor_capacity = (requested_bytes - state_reserved) // factor_bytes
+        factor_reserved = factor_capacity * factor_bytes
+        used = state_reserved + factor_reserved
+        actual_ratio = state_reserved / used if used else 0.0
+        candidates.append(
+            (
+                abs(actual_ratio - state_ratio),
+                -used,
+                state_capacity,
+                factor_capacity,
+            )
+        )
+    _error, _negative_used, state_capacity, factor_capacity = min(candidates)
+    state_reserved = state_capacity * state_bytes
+    factor_reserved = factor_capacity * factor_bytes
+    reserved = state_reserved + factor_reserved
+    return ReplaySSMDRAMPhysicalBudget(
+        requested_bytes=requested_bytes,
+        state_ratio=state_ratio,
+        state_capacity=state_capacity,
+        factor_capacity=factor_capacity,
+        state_reserved_bytes=state_reserved,
+        factor_reserved_bytes=factor_reserved,
+        reserved_bytes=reserved,
+        unallocated_bytes=requested_bytes - reserved,
     )

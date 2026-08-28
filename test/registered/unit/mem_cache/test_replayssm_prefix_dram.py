@@ -244,7 +244,7 @@ def test_factor_block_uses_registered_hicache_transfer_without_flattening_pages(
     assert host is not None
     backup, to_host = controller.transfers[-1]
     assert to_host
-    assert backup.host_indices.tolist() == [host.slot_id]
+    assert backup.host_indices.tolist() == [dram.storage_index(host)]
     assert backup.device_indices.tolist() == [span.page_id for span in spans]
 
     store.release_cache(source)
@@ -254,7 +254,7 @@ def test_factor_block_uses_registered_hicache_transfer_without_flattening_pages(
     assert staged is not None
     load, to_host = controller.transfers[-1]
     assert not to_host
-    assert load.host_indices.tolist() == [host.slot_id]
+    assert load.host_indices.tolist() == [dram.storage_index(host)]
     assert len(load.device_indices) == 2
     store.release_cache(staged)
     dram.release_reader(host)

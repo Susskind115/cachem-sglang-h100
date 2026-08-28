@@ -2732,6 +2732,16 @@ class ServerArgs:
         "Enable pinned-DRAM State and FactorBlock replicas for the ReplaySSM prefix runtime.",
         NS("exec.mamba"),
     ] = False
+    linear_replayssm_prefix_dram_pool_budget_mb: A[
+        Optional[float],
+        "Physical pinned-DRAM bytes reserved for ReplaySSM State/Factor pools.",
+        NS("exec.mamba"),
+    ] = None
+    linear_replayssm_prefix_dram_state_ratio: A[
+        float,
+        "Target State share when partitioning the physical DRAM prefix budget.",
+        NS("exec.mamba"),
+    ] = 0.5
     disable_linear_replayssm_prefix_dram_factor_pipeline: A[
         bool,
         "Disable double-buffered DRAM Factor H2D staging for controlled A/B tests.",
@@ -6538,10 +6548,19 @@ class ServerArgs:
                 or self.linear_replayssm_prefix_dram_factor_pool_size < 1
             ):
                 raise ValueError("ReplaySSM prefix DRAM pool sizes must be positive")
+            if (
+                self.linear_replayssm_prefix_dram_pool_budget_mb is not None
+                and self.linear_replayssm_prefix_dram_pool_budget_mb <= 0
+            ):
+                raise ValueError("ReplaySSM physical DRAM budget must be positive")
+            if not 0 <= self.linear_replayssm_prefix_dram_state_ratio <= 1:
+                raise ValueError("ReplaySSM DRAM State ratio must be within [0, 1]")
         elif self.disable_linear_replayssm_prefix_dram_factor_pipeline:
             raise ValueError(
                 "Disabling the ReplaySSM DRAM Factor pipeline requires prefix DRAM"
             )
+        elif self.linear_replayssm_prefix_dram_pool_budget_mb is not None:
+            raise ValueError("ReplaySSM physical DRAM budget requires prefix DRAM")
 
         if self.linear_replayssm_metadata_mode in (
             "fused",

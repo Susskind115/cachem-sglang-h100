@@ -299,6 +299,32 @@ def test_hybrid_request_pool_allocates_prefix_runtime_only_when_enabled():
     assert staged_budget.total_factor_pool_pages == 8
     assert partitioned_with_staging.replayssm_factor_page_allocator.size == 8
 
+    dram_requested = 3 * object_bytes.state + 7 * object_bytes.factor_replica
+    byte_partitioned_dram = HybridReqToTokenPool(
+        **common,
+        enable_linear_replayssm_prefix_runtime=True,
+        linear_replayssm_prefix_block_size=16,
+        linear_replayssm_prefix_state_stride=64,
+        linear_replayssm_prefix_hbm_pool_budget_bytes=requested,
+        linear_replayssm_prefix_hbm_state_ratio=(object_bytes.state / requested),
+        enable_linear_replayssm_prefix_dram=True,
+        linear_replayssm_prefix_dram_pool_budget_bytes=dram_requested,
+        linear_replayssm_prefix_dram_state_ratio=(
+            3 * object_bytes.state / dram_requested
+        ),
+    )
+    dram_budget = byte_partitioned_dram.replayssm_prefix_dram_physical_budget
+    runtime = byte_partitioned_dram.replayssm_prefix_runtime
+    assert dram_budget.state_capacity == 3
+    assert dram_budget.factor_capacity == 7
+    assert runtime.dram_state_capacity == 3
+    assert runtime.dram_factor_capacity == 7
+    assert runtime._dram_state_pool.storage_bytes() == dram_budget.state_reserved_bytes
+    assert (
+        runtime._dram_factor_pool.storage_bytes()
+        == dram_budget.factor_reserved_bytes
+    )
+
 
 def test_prefix_runtime_captures_reconciles_compiles_and_pins_state():
     state_pool = _state_pool(capacity=1)
@@ -676,6 +702,30 @@ def test_prefix_runtime_server_args_validate_physical_hbm_budget():
     )
     with pytest.raises(ValueError, match="pipeline requires prefix DRAM"):
         pipeline_without_dram._handle_linear_attn_backend()
+
+    dram_budget = _prefix_runtime_server_args(
+        enable_linear_replayssm_prefix_dram=True,
+        linear_replayssm_prefix_dram_pool_budget_mb=256,
+        linear_replayssm_prefix_dram_state_ratio=0.5,
+    )
+    with envs.SGLANG_ENABLE_UNIFIED_RADIX_TREE.override(True):
+        dram_budget._handle_linear_attn_backend()
+
+    invalid_dram_budget = _prefix_runtime_server_args(
+        enable_linear_replayssm_prefix_dram=True,
+        linear_replayssm_prefix_dram_pool_budget_mb=0,
+    )
+    with (
+        pytest.raises(ValueError, match="DRAM budget must be positive"),
+        envs.SGLANG_ENABLE_UNIFIED_RADIX_TREE.override(True),
+    ):
+        invalid_dram_budget._handle_linear_attn_backend()
+
+    unscoped_dram_budget = _prefix_runtime_server_args(
+        linear_replayssm_prefix_dram_pool_budget_mb=256,
+    )
+    with pytest.raises(ValueError, match="DRAM budget requires prefix DRAM"):
+        unscoped_dram_budget._handle_linear_attn_backend()
 
 
 def test_tiered_prefix_runtime_allows_hicache_but_device_only_mode_does_not():
