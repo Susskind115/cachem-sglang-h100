@@ -278,8 +278,12 @@ class ReplaySSMOnlinePlannerRuntime:
                 }
             )
         physical_budget = getattr(self.runtime, "physical_budget", None)
+        runtime_telemetry = getattr(self.runtime, "telemetry", None)
         return {
             **asdict(self.telemetry),
+            "runtime_telemetry": (
+                None if runtime_telemetry is None else asdict(runtime_telemetry())
+            ),
             "physical_budget": (
                 None if physical_budget is None else asdict(physical_budget)
             ),

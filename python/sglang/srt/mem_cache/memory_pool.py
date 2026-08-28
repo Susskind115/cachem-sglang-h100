@@ -1264,6 +1264,7 @@ class HybridReqToTokenPool(ReqToTokenPool):
         linear_replayssm_prefix_hbm_pool_budget_bytes: Optional[int] = None,
         linear_replayssm_prefix_hbm_state_ratio: float = 0.5,
         enable_linear_replayssm_prefix_dram: bool = False,
+        enable_linear_replayssm_prefix_dram_factor_pipeline: bool = True,
         linear_replayssm_prefix_dram_state_pool_size: int = 2,
         linear_replayssm_prefix_dram_factor_pool_size: int = 64,
         mamba_envelope_layout: bool = False,
@@ -1316,6 +1317,9 @@ class HybridReqToTokenPool(ReqToTokenPool):
                 linear_replayssm_prefix_hbm_state_ratio
             ),
             enable_linear_replayssm_prefix_dram=enable_linear_replayssm_prefix_dram,
+            enable_linear_replayssm_prefix_dram_factor_pipeline=(
+                enable_linear_replayssm_prefix_dram_factor_pipeline
+            ),
             linear_replayssm_prefix_dram_state_pool_size=(
                 linear_replayssm_prefix_dram_state_pool_size
             ),
@@ -1352,6 +1356,7 @@ class HybridReqToTokenPool(ReqToTokenPool):
         linear_replayssm_prefix_hbm_pool_budget_bytes: Optional[int] = None,
         linear_replayssm_prefix_hbm_state_ratio: float = 0.5,
         enable_linear_replayssm_prefix_dram: bool = False,
+        enable_linear_replayssm_prefix_dram_factor_pipeline: bool = True,
         linear_replayssm_prefix_dram_state_pool_size: int = 2,
         linear_replayssm_prefix_dram_factor_pool_size: int = 64,
         mamba_envelope_layout: bool = False,
@@ -1555,6 +1560,9 @@ class HybridReqToTokenPool(ReqToTokenPool):
                     linear_replayssm_prefix_dram_factor_pool_size
                     if enable_linear_replayssm_prefix_dram
                     else 0
+                ),
+                enable_dram_factor_pipeline=(
+                    enable_linear_replayssm_prefix_dram_factor_pipeline
                 ),
                 physical_budget=self.replayssm_prefix_physical_budget,
             )

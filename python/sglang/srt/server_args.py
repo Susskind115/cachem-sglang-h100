@@ -2732,6 +2732,11 @@ class ServerArgs:
         "Enable pinned-DRAM State and FactorBlock replicas for the ReplaySSM prefix runtime.",
         NS("exec.mamba"),
     ] = False
+    disable_linear_replayssm_prefix_dram_factor_pipeline: A[
+        bool,
+        "Disable double-buffered DRAM Factor H2D staging for controlled A/B tests.",
+        NS("exec.mamba"),
+    ] = False
     linear_replayssm_prefix_dram_state_pool_size: A[
         int,
         "Number of complete ReplaySSM prefix State replicas in pinned DRAM.",
@@ -6533,6 +6538,10 @@ class ServerArgs:
                 or self.linear_replayssm_prefix_dram_factor_pool_size < 1
             ):
                 raise ValueError("ReplaySSM prefix DRAM pool sizes must be positive")
+        elif self.disable_linear_replayssm_prefix_dram_factor_pipeline:
+            raise ValueError(
+                "Disabling the ReplaySSM DRAM Factor pipeline requires prefix DRAM"
+            )
 
         if self.linear_replayssm_metadata_mode in (
             "fused",

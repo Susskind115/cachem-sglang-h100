@@ -33,15 +33,15 @@ def _state_pools():
     return temporal, conv, hbm, dram
 
 
-def _factor_pools(*, page_size=4, pages=4, block_size=8):
+def _factor_pools(*, page_size=4, pages=4, block_size=8, capacity=2, device="cpu"):
     allocator = ReplaySSMFactorPageAllocator(size=pages)
-    factor_d = torch.randn(1, pages + 1, 2, page_size, 3)
-    factor_k = torch.randn(1, pages + 1, 1, page_size, 4)
-    factor_g = torch.randn(1, pages + 1, 2, page_size)
-    conv_inputs = torch.randn(1, pages + 1, 5, page_size)
+    factor_d = torch.randn(1, pages + 1, 2, page_size, 3, device=device)
+    factor_k = torch.randn(1, pages + 1, 1, page_size, 4, device=device)
+    factor_g = torch.randn(1, pages + 1, 2, page_size, device=device)
+    conv_inputs = torch.randn(1, pages + 1, 5, page_size, device=device)
     store = ReplaySSMFactorBlockStore(allocator)
     dram = ReplaySSMDRAMFactorPool(
-        capacity=2,
+        capacity=capacity,
         block_size=block_size,
         factor_store=store,
         factor_d=factor_d,
@@ -156,6 +156,79 @@ def test_factor_block_roundtrips_through_dram_and_staging_pages():
     dram.release_cache(host)
     assert allocator.available_size() == 4
     assert dram.available_size() == 2
+
+
+def test_double_buffer_session_reports_allocation_fallback_without_leaking_pages():
+    allocator, store, dram, *_ = _factor_pools(pages=2)
+    assert dram.begin_staging_session() is None
+    assert dram.pipeline_telemetry() == {
+        "sessions": 0,
+        "blocks": 0,
+        "fallbacks": 1,
+    }
+    assert allocator.available_size() == 2
+    assert store.factor_allocator is allocator
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required")
+def test_cuda_double_buffer_reuses_pages_with_exact_factor_payloads():
+    allocator, store, dram, factor_d, factor_k, factor_g, conv_inputs = (
+        _factor_pools(pages=6, capacity=3, device="cuda")
+    )
+    hosts = []
+    expected = []
+    for index in range(3):
+        spans = (
+            _freeze(allocator, f"cuda-{index}-a", 4),
+            _freeze(allocator, f"cuda-{index}-b", 4),
+        )
+        source = store.publish(spans, adopt_cache_refs=True)
+        expected.append(
+            tuple(
+                torch.cat(
+                    tuple(tensor[:, span.page_id] for span in spans), dim=2
+                ).clone()
+                for tensor in (factor_d, factor_k, factor_g, conv_inputs)
+            )
+        )
+        host = dram.copy_from_hbm(source)
+        assert host is not None
+        hosts.append(host)
+        store.release_cache(source)
+    assert allocator.available_size() == 6
+
+    session = dram.begin_staging_session()
+    assert session is not None and session.is_async
+    actual = []
+    try:
+        session.enqueue(hosts[0], 0)
+        session.enqueue(hosts[1], 1)
+        for index, host in enumerate(hosts):
+            buffer_index = index % 2
+            staged = session.wait(host, buffer_index)
+            actual.append(
+                tuple(
+                    torch.cat(
+                        tuple(
+                            tensor[:, span.page_id, :, : span.length]
+                            for span in staged.spans
+                        ),
+                        dim=2,
+                    ).clone()
+                    for tensor in (factor_d, factor_k, factor_g, conv_inputs)
+                )
+            )
+            session.mark_consumed(buffer_index)
+            if index + 2 < len(hosts):
+                session.enqueue(hosts[index + 2], buffer_index)
+    finally:
+        session.close()
+    for actual_block, expected_block in zip(actual, expected):
+        for actual_tensor, expected_tensor in zip(actual_block, expected_block):
+            torch.testing.assert_close(actual_tensor, expected_tensor)
+    for host in hosts:
+        dram.release_cache(host)
+    assert allocator.available_size() == 6
 
 
 def test_factor_block_uses_registered_hicache_transfer_without_flattening_pages():
@@ -411,3 +484,105 @@ def test_dram_factor_restore_uses_temporary_hbm_staging_and_keeps_host_replica()
     assert allocator.available_size() == 4
     assert len(runtime.snapshot().records) == 1
     assert runtime.snapshot().records[0].handle.tier == ReplaySSMReplicaTier.DRAM
+
+
+@pytest.mark.parametrize(
+    ("enable_pipeline", "expected_sessions", "expected_fallbacks"),
+    [(True, 1, 0), (False, 0, 1)],
+)
+def test_consecutive_dram_factors_pipeline_and_fallback_are_leak_free(
+    enable_pipeline, expected_sessions, expected_fallbacks
+):
+    pages = 8
+    allocator, _, _, factor_d, factor_k, factor_g, conv_inputs = _factor_pools(
+        pages=pages
+    )
+    temporal = torch.zeros(1, 3, 2, 3, 4)
+    conv = [torch.zeros(1, 3, 5, 3)]
+    runtime = ReplaySSMPrefixRuntime(
+        prefix_block_size=8,
+        state_capacity=1,
+        factor_allocator=allocator,
+        active_temporal=temporal,
+        active_conv=conv,
+        factor_d=factor_d,
+        factor_k=factor_k,
+        factor_g=factor_g,
+        conv_inputs=conv_inputs,
+        dram_state_capacity=1,
+        dram_factor_capacity=3,
+        enable_dram_factor_pipeline=enable_pipeline,
+    )
+    compatibility = ReplaySSMCompatibilityKey(
+        model_id="qwen3.5-9b",
+        model_revision="r1",
+        tp_rank=0,
+        tp_size=1,
+        dtype="fp32",
+        layer_group="all-gdn",
+    )
+    nodes = tuple(
+        ReplaySSMLogicalNodeId("pipeline", f"node-{length}", length)
+        for length in (0, 8, 16, 24)
+    )
+    edges = tuple(
+        ReplaySSMLogicalEdgeId(nodes[index], nodes[index + 1])
+        for index in range(3)
+    )
+    for index, edge in enumerate(edges, start=1):
+        spans = (
+            _freeze(allocator, f"pipeline-{index}-a", 4),
+            _freeze(allocator, f"pipeline-{index}-b", 4),
+        )
+        for span in spans:
+            factor_d[:, span.page_id].fill_(index)
+        runtime.offer_factor_block(
+            edge=edge,
+            compatibility=compatibility,
+            spans=spans,
+            adopt_cache_refs=True,
+        )
+    desired = ReplaySSMDesiredLayout(
+        epoch=1,
+        namespace="pipeline",
+        compatibility=compatibility,
+        block=ReplaySSMPrefixBlockConfig(8),
+        state_replicas={},
+        factor_replicas={
+            edge: frozenset({ReplaySSMReplicaTier.DRAM}) for edge in edges
+        },
+    )
+    assert runtime.reconcile(desired).complete
+    assert allocator.available_size() == pages
+
+    def fold(**kwargs):
+        for state_index, page, offset, length in zip(
+            kwargs["state_indices"].tolist(),
+            kwargs["factor_page_indices"].tolist(),
+            kwargs["factor_offsets"].tolist(),
+            kwargs["factor_lengths"].tolist(),
+        ):
+            kwargs["checkpoint_state"][:, state_index].add_(
+                kwargs["d_cache"][:, page, :, offset : offset + length].sum()
+            )
+
+    runtime._executor._factor_fold = fold
+    execution = runtime.compile_restore(
+        root=nodes[0],
+        edges=edges,
+        compatibility=compatibility,
+        costs=ReplaySSMRestoreCosts(0.1, 0.5, 0.2, 0.4, 2.0),
+    )
+    result = runtime.execute_restore(
+        execution,
+        active_slot=1,
+        recompute=object(),
+    )
+    execution.release()
+    assert result.factor_blocks == 3
+    assert result.factor_tokens == 24
+    telemetry = runtime.telemetry()
+    assert telemetry.dram_factor_pipeline_sessions == expected_sessions
+    assert telemetry.dram_factor_pipeline_blocks == (3 if enable_pipeline else 0)
+    assert telemetry.dram_factor_pipeline_fallbacks == expected_fallbacks
+    assert allocator.available_size() == pages

@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Protocol
 
 import torch
+
 from sglang.srt.mem_cache.replayssm_prefix_replica import (
     ReplaySSMFactorBlockRef,
     ReplaySSMFactorBlockStore,
@@ -105,12 +106,36 @@ class ReplaySSMMixedRestoreExecutor:
                 state_loads += 1
                 continue
             if step.mode == ReplaySSMRestoreMode.FOLD_FACTORS:
-                for handle in step.replicas:
-                    record = self._record(records, handle)
-                    factor_tokens += self._fold_factor(
-                        record, active_slot=active_slot, dot_dtype=dot_dtype
-                    )
-                    factor_blocks += 1
+                step_records = [self._record(records, handle) for handle in step.replicas]
+                index = 0
+                while index < len(step_records):
+                    if step_records[index].handle.tier != ReplaySSMReplicaTier.DRAM:
+                        factor_tokens += self._fold_factor(
+                            step_records[index],
+                            active_slot=active_slot,
+                            dot_dtype=dot_dtype,
+                        )
+                        factor_blocks += 1
+                        index += 1
+                        continue
+                    run_end = index + 1
+                    while (
+                        run_end < len(step_records)
+                        and step_records[run_end].handle.tier
+                        == ReplaySSMReplicaTier.DRAM
+                    ):
+                        run_end += 1
+                    run = step_records[index:run_end]
+                    if len(run) == 1:
+                        factor_tokens += self._fold_factor(
+                            run[0], active_slot=active_slot, dot_dtype=dot_dtype
+                        )
+                    else:
+                        factor_tokens += self._fold_dram_factor_run(
+                            run, active_slot=active_slot, dot_dtype=dot_dtype
+                        )
+                    factor_blocks += len(run)
+                    index = run_end
                 continue
             if step.mode == ReplaySSMRestoreMode.RECOMPUTE:
                 if step.edges:
@@ -205,6 +230,52 @@ class ReplaySSMMixedRestoreExecutor:
         return self._fold_factor_payload(
             record.payload, active_slot=active_slot, dot_dtype=dot_dtype
         )
+
+    def _fold_dram_factor_run(
+        self,
+        records: list[ReplaySSMReplicaRecord],
+        *,
+        active_slot: int,
+        dot_dtype: torch.dtype | None,
+    ) -> int:
+        if self.dram_factor_pool is None:
+            raise ValueError("DRAM Factor run has no host pool")
+        session = self.dram_factor_pool.begin_staging_session()
+        if session is None:
+            return sum(
+                self._fold_factor(
+                    record, active_slot=active_slot, dot_dtype=dot_dtype
+                )
+                for record in records
+            )
+        from sglang.srt.mem_cache.replayssm_prefix_dram import (
+            ReplaySSMDRAMFactorBlockRef,
+        )
+
+        payloads = []
+        for record in records:
+            if not isinstance(record.payload, ReplaySSMDRAMFactorBlockRef):
+                session.close()
+                raise TypeError("DRAM Factor run contains an invalid host payload")
+            payloads.append(record.payload)
+        total_tokens = 0
+        try:
+            for index, payload in enumerate(payloads[:2]):
+                session.enqueue(payload, index)
+            for index, payload in enumerate(payloads):
+                buffer_index = index % 2
+                staged = session.wait(payload, buffer_index)
+                total_tokens += self._fold_factor_payload(
+                    staged, active_slot=active_slot, dot_dtype=dot_dtype
+                )
+                session.mark_consumed(buffer_index)
+                next_index = index + 2
+                if next_index < len(payloads):
+                    session.enqueue(payloads[next_index], buffer_index)
+            self.dram_factor_pool.record_pipeline_blocks(len(payloads))
+            return total_tokens
+        finally:
+            session.close()
 
     def _fold_factor_payload(
         self,

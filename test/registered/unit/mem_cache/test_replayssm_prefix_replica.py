@@ -671,6 +671,12 @@ def test_prefix_runtime_server_args_validate_physical_hbm_budget():
     with pytest.raises(ValueError, match="requires.*prefix-runtime"):
         unscoped._handle_linear_attn_backend()
 
+    pipeline_without_dram = _prefix_runtime_server_args(
+        disable_linear_replayssm_prefix_dram_factor_pipeline=True,
+    )
+    with pytest.raises(ValueError, match="pipeline requires prefix DRAM"):
+        pipeline_without_dram._handle_linear_attn_backend()
+
 
 def test_tiered_prefix_runtime_allows_hicache_but_device_only_mode_does_not():
     args = _prefix_runtime_server_args(

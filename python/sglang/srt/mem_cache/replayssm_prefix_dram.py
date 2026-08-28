@@ -278,6 +278,121 @@ class ReplaySSMDRAMFactorBlockRef:
     token_length: int
 
 
+@dataclass(frozen=True)
+class ReplaySSMStagedFactorSpan:
+    page_id: int
+    offset: int
+    length: int
+
+
+@dataclass(frozen=True)
+class ReplaySSMStagedFactorBlock:
+    spans: tuple[ReplaySSMStagedFactorSpan, ...]
+    token_length: int
+
+
+class ReplaySSMDRAMFactorStagingSession:
+    """Two reusable HBM buffers with stream-ordered copy/consume ownership."""
+
+    def __init__(self, pool, page_groups, owner) -> None:
+        self.pool = pool
+        self.page_groups = page_groups
+        self.owner = owner
+        self.is_async = pool.factor_d_hbm.is_cuda
+        self._ready_events = [None, None]
+        self._consumed_events = [None, None]
+        self._closed = False
+
+    def enqueue(
+        self, source: ReplaySSMDRAMFactorBlockRef, buffer_index: int
+    ) -> None:
+        if self._closed:
+            raise RuntimeError("ReplaySSM staging session is closed")
+        if buffer_index not in (0, 1):
+            raise ValueError("ReplaySSM staging buffer index must be 0 or 1")
+        self.pool._validate(source, allow_orphan=True)
+        pages = self.page_groups[buffer_index]
+        page_size = self.pool.factor_d_hbm.shape[-2]
+        page_count = math.ceil(source.token_length / page_size)
+        transfer = PoolTransfer(
+            name=PoolName.REPLAYSSM_PREFIX_FACTOR,
+            host_indices=torch.tensor([source.slot_id], dtype=torch.int64),
+            device_indices=torch.tensor(
+                pages[:page_count],
+                dtype=torch.int64,
+                device=self.pool.factor_d_hbm.device,
+            ),
+            context=ReplaySSMFactorPoolTransferContext(
+                None, source, tuple(pages[:page_count])
+            ),
+        )
+        if not self.is_async:
+            self.pool._load_to_hbm(transfer)
+            self._ready_events[buffer_index] = None
+            return
+
+        consumed = self._consumed_events[buffer_index]
+        controller = self.pool._hicache_controller
+        if controller is not None:
+            if consumed is not None:
+                controller.load_stream.wait_event(consumed)
+            ack = controller.transfer_registered_pool(
+                self.pool._hicache_entry,
+                transfer,
+                to_host=False,
+                synchronize=False,
+            )
+            self._ready_events[buffer_index] = ack.finish_event
+            return
+
+        stream = self.pool._staging_copy_stream
+        with torch.cuda.stream(stream):
+            if consumed is not None:
+                stream.wait_event(consumed)
+            self.pool._load_to_hbm(transfer)
+            ready = torch.cuda.Event()
+            ready.record(stream)
+        self._ready_events[buffer_index] = ready
+
+    def wait(self, source, buffer_index: int) -> ReplaySSMStagedFactorBlock:
+        ready = self._ready_events[buffer_index]
+        if ready is not None:
+            torch.cuda.current_stream(self.pool.factor_d_hbm.device).wait_event(ready)
+        page_size = self.pool.factor_d_hbm.shape[-2]
+        offset = 0
+        spans = []
+        for page in self.page_groups[buffer_index]:
+            length = min(page_size, source.token_length - offset)
+            if length <= 0:
+                break
+            spans.append(ReplaySSMStagedFactorSpan(page, 0, length))
+            offset += length
+        return ReplaySSMStagedFactorBlock(tuple(spans), source.token_length)
+
+    def mark_consumed(self, buffer_index: int) -> None:
+        if not self.is_async:
+            return
+        event = torch.cuda.Event()
+        event.record(torch.cuda.current_stream(self.pool.factor_d_hbm.device))
+        self._consumed_events[buffer_index] = event
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        if self.is_async:
+            current_stream = torch.cuda.current_stream(self.pool.factor_d_hbm.device)
+            for ready in self._ready_events:
+                if ready is not None:
+                    current_stream.wait_event(ready)
+            final_event = torch.cuda.Event()
+            final_event.record(current_stream)
+            final_event.synchronize()
+        self.pool.factor_store.factor_allocator.free(
+            page for group in self.page_groups for page in group
+        )
+
+
 class ReplaySSMDRAMFactorPool:
     """Contiguous pinned host FactorBlocks with temporary HBM staging."""
 
@@ -291,6 +406,7 @@ class ReplaySSMDRAMFactorPool:
         factor_k: torch.Tensor,
         factor_g: torch.Tensor,
         conv_inputs: torch.Tensor,
+        enable_pipeline: bool = True,
     ) -> None:
         if capacity < 1 or block_size < 1:
             raise ValueError("DRAM Factor capacity and block size must be positive")
@@ -301,6 +417,7 @@ class ReplaySSMDRAMFactorPool:
         self.factor_k_hbm = factor_k
         self.factor_g_hbm = factor_g
         self.conv_inputs_hbm = conv_inputs
+        self.enable_pipeline = enable_pipeline
         pin = torch.cuda.is_available()
         self.factor_d = self._host_tensor(factor_d, capacity, block_size, pin)
         self.factor_k = self._host_tensor(factor_k, capacity, block_size, pin)
@@ -309,6 +426,13 @@ class ReplaySSMDRAMFactorPool:
         self._generation = [0] * (capacity + 1)
         self._hicache_controller = None
         self._hicache_entry = None
+        self._staging_session_generation = 0
+        self._staging_copy_stream = (
+            torch.cuda.Stream(device=factor_d.device) if factor_d.is_cuda else None
+        )
+        self._pipeline_sessions = 0
+        self._pipeline_blocks = 0
+        self._pipeline_fallbacks = 0
         self.clear()
 
     def attach_hicache(self, controller) -> None:
@@ -443,6 +567,40 @@ class ReplaySSMDRAMFactorPool:
             )
             raise
 
+    def begin_staging_session(self):
+        if not self.enable_pipeline:
+            self._pipeline_fallbacks += 1
+            return None
+        page_size = self.factor_d_hbm.shape[-2]
+        pages_per_buffer = math.ceil(self.block_size / page_size)
+        self._staging_session_generation += 1
+        owner = ("dram-double-buffer", self._staging_session_generation)
+        pages = self.factor_store.factor_allocator.alloc(
+            2 * pages_per_buffer, owner=owner
+        )
+        if pages is None:
+            self._pipeline_fallbacks += 1
+            return None
+        self._pipeline_sessions += 1
+        return ReplaySSMDRAMFactorStagingSession(
+            self,
+            (
+                tuple(pages[:pages_per_buffer]),
+                tuple(pages[pages_per_buffer:]),
+            ),
+            owner,
+        )
+
+    def record_pipeline_blocks(self, count: int) -> None:
+        self._pipeline_blocks += count
+
+    def pipeline_telemetry(self) -> dict[str, int]:
+        return {
+            "sessions": self._pipeline_sessions,
+            "blocks": self._pipeline_blocks,
+            "fallbacks": self._pipeline_fallbacks,
+        }
+
     def _load_to_hbm(self, transfer: PoolTransfer) -> None:
         context = transfer.context
         if not isinstance(context, ReplaySSMFactorPoolTransferContext):
@@ -529,6 +687,9 @@ class ReplaySSMDRAMFactorPool:
         self._free_slots = list(range(1, self.capacity + 1))
         self._cache_refs = [0] * (self.capacity + 1)
         self._reader_refs = [0] * (self.capacity + 1)
+        self._pipeline_sessions = 0
+        self._pipeline_blocks = 0
+        self._pipeline_fallbacks = 0
 
     def _validate(
         self, ref: ReplaySSMDRAMFactorBlockRef, *, allow_orphan: bool = False

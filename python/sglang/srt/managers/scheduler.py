@@ -4426,6 +4426,14 @@ class Scheduler(
         if RECORD_STEP_TIME:
             ret["step_time_dict"] = self.metrics_reporter.step_time_dict
 
+        replayssm_runtime = getattr(
+            self.req_to_token_pool, "replayssm_prefix_runtime", None
+        )
+        if replayssm_runtime is not None:
+            ret["replayssm_prefix_runtime"] = dataclasses.asdict(
+                replayssm_runtime.telemetry()
+            )
+
         if self.replayssm_online_planner is not None:
             ret["replayssm_planner_v2"] = (
                 self.replayssm_online_planner.internal_state()

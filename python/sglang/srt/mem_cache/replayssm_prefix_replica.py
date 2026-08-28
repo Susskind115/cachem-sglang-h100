@@ -252,6 +252,9 @@ class ReplaySSMPrefixRuntimeTelemetry:
     recompute_tokens: int
     replicas_hbm: int
     replicas_dram: int
+    dram_factor_pipeline_sessions: int
+    dram_factor_pipeline_blocks: int
+    dram_factor_pipeline_fallbacks: int
 
 
 @dataclass(frozen=True)
@@ -521,6 +524,7 @@ class ReplaySSMPrefixRuntime:
         conv_inputs: torch.Tensor | None = None,
         dram_state_capacity: int = 0,
         dram_factor_capacity: int = 0,
+        enable_dram_factor_pipeline: bool = True,
         physical_budget=None,
     ) -> None:
         self.block = ReplaySSMPrefixBlockConfig(
@@ -566,6 +570,7 @@ class ReplaySSMPrefixRuntime:
                 factor_k=factor_k,
                 factor_g=factor_g,
                 conv_inputs=conv_inputs,
+                enable_pipeline=enable_dram_factor_pipeline,
             )
             realization_adapter = ReplaySSMTieredRealizationAdapter(
                 hbm=self._hbm_adapter,
@@ -1000,6 +1005,11 @@ class ReplaySSMPrefixRuntime:
 
     def telemetry(self) -> ReplaySSMPrefixRuntimeTelemetry:
         snapshot = self._catalog.snapshot()
+        pipeline = (
+            {"sessions": 0, "blocks": 0, "fallbacks": 0}
+            if self._dram_factor_pool is None
+            else self._dram_factor_pool.pipeline_telemetry()
+        )
         return ReplaySSMPrefixRuntimeTelemetry(
             **self._telemetry,
             replicas_hbm=sum(
@@ -1010,6 +1020,9 @@ class ReplaySSMPrefixRuntime:
                 record.handle.tier == ReplaySSMReplicaTier.DRAM
                 for record in snapshot.records
             ),
+            dram_factor_pipeline_sessions=pipeline["sessions"],
+            dram_factor_pipeline_blocks=pipeline["blocks"],
+            dram_factor_pipeline_fallbacks=pipeline["fallbacks"],
         )
 
     def clear(self) -> None:
