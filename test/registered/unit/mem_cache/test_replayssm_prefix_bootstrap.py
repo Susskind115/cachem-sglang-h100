@@ -203,6 +203,54 @@ def test_planner_v2_bootstrap_uses_registry_and_cold_recompute_layout():
     request.execution.release()
 
 
+def test_planner_v2_uses_exact_native_seed_without_duplicate_restore():
+    temporal = torch.zeros(1, 2, 1, 1, 1)
+    conv = [torch.zeros(1, 2, 1, 3)]
+    runtime = ReplaySSMPrefixRuntime(
+        prefix_block_size=16,
+        state_stride=64,
+        state_capacity=1,
+        factor_allocator=ReplaySSMFactorPageAllocator(size=2),
+        active_temporal=temporal,
+        active_conv=conv,
+    )
+    runtime.attach_online_planner(
+        SimpleNamespace(
+            resolve_chain=lambda token_ids, matched, extra_key: SimpleNamespace(
+                namespace="planner-chain"
+            )
+        )
+    )
+    token_ids = list(range(64))
+    req = SimpleNamespace(
+        prefix_indices=1000 + torch.arange(64),
+        get_fill_ids=lambda: token_ids,
+        extra_key=None,
+        mamba_pool_idx=torch.tensor(1),
+        req_pool_idx=0,
+        mamba_recovery_source_key=("legacy", 17),
+        mamba_recovery_source_prefix_len=64,
+    )
+    model_runner = SimpleNamespace(
+        server_args=SimpleNamespace(
+            enable_linear_replayssm_prefix_runtime=True,
+            linear_replayssm_prefix_static_policy="planner_v2",
+            model_path="qwen3.5-9b",
+            mamba_ssm_dtype="float32",
+            tp_size=1,
+        ),
+        model_config=SimpleNamespace(hf_config=SimpleNamespace(_commit_hash="r1")),
+        ps=SimpleNamespace(tp_rank=0),
+        req_to_token_pool=SimpleNamespace(
+            replayssm_prefix_runtime=runtime,
+            translate_mamba_indices=lambda indices: indices,
+        ),
+    )
+    batch = SimpleNamespace(forward_mode=ForwardMode.EXTEND, reqs=[req])
+
+    assert build_replayssm_prefix_restore_requests(batch, model_runner) is None
+
+
 def test_short_request_does_not_shrink_deeper_static_desired_layout():
     temporal = torch.zeros(1, 2, 1, 1, 1)
     conv = [torch.zeros(1, 2, 1, 3)]

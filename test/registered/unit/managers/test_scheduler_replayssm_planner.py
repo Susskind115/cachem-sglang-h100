@@ -46,7 +46,7 @@ def test_scheduler_observes_completed_extend_once():
     )
     assert scheduler.replayssm_online_planner.observations == [
         {
-            "token_ids": tuple(range(16)),
+            "token_ids": tuple(range(64)),
             "matched_tokens": 16,
             "extra_key": None,
         }
@@ -82,5 +82,5 @@ def test_scheduler_counts_no_hit_opportunity_and_skips_decode_and_health():
     observations = scheduler._snapshot_replayssm_planner_observations(batch)
     scheduler._commit_replayssm_planner_observations(observations)
     assert scheduler.replayssm_online_planner.observations == [
-        {"token_ids": (), "matched_tokens": 0, "extra_key": None}
+        {"token_ids": tuple(range(64)), "matched_tokens": 0, "extra_key": None}
     ]

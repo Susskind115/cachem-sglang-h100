@@ -55,6 +55,63 @@ class _RecomputeMiddleBlock:
         )
 
 
+class _RecordRecomputeRuns:
+    def __init__(self):
+        self.calls = []
+
+    def recompute(self, *, start, end, active_slot):
+        self.calls.append((start.token_length, end.token_length, active_slot))
+
+
+def test_executor_fuses_contiguous_recompute_edges_into_one_forward_run():
+    block_size = 4
+    active_temporal = torch.zeros(1, 2, 1, 1, 1)
+    active_conv = [torch.zeros(1, 2, 1, 3)]
+    allocator = ReplaySSMFactorPageAllocator(size=1)
+    runtime = ReplaySSMPrefixRuntime(
+        prefix_block_size=block_size,
+        state_capacity=1,
+        factor_allocator=allocator,
+        active_temporal=active_temporal,
+        active_conv=active_conv,
+    )
+    edges = tuple(
+        ReplaySSMLogicalEdgeId(_node(start), _node(start + block_size))
+        for start in range(0, 4 * block_size, block_size)
+    )
+    layout = ReplaySSMDesiredLayout(
+        epoch=1,
+        namespace="mixed-epoch",
+        compatibility=_compat(),
+        block=ReplaySSMPrefixBlockConfig(block_size),
+        state_replicas={},
+        factor_replicas={},
+    )
+    assert runtime.reconcile(layout).complete
+    execution = runtime.compile_restore(
+        root=_node(0),
+        edges=edges,
+        compatibility=_compat(),
+        costs=ReplaySSMRestoreCosts(0.1, 1.0, 0.2, 0.5, 2.0),
+    )
+    recompute = _RecordRecomputeRuns()
+    executor = ReplaySSMMixedRestoreExecutor(
+        state_pool=runtime._state_pool,
+        active_conv=active_conv,
+        factor_d=torch.zeros(1, 2, 1, block_size, 1),
+        factor_k=torch.zeros(1, 2, 1, block_size, 1),
+        factor_g=torch.zeros(1, 2, 1, block_size),
+        conv_inputs=torch.zeros(1, 2, 1, block_size),
+        factor_store=runtime._factor_store,
+    )
+    result = executor.execute(execution, active_slot=1, recompute=recompute)
+    execution.release()
+
+    assert recompute.calls == [(0, 16, 1)]
+    assert result.recompute_blocks == 4
+    assert result.recompute_tokens == 16
+
+
 def _additive_factor_fold(**kwargs):
     state = kwargs["checkpoint_state"]
     d_cache = kwargs["d_cache"]

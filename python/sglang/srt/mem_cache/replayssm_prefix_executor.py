@@ -139,14 +139,13 @@ class ReplaySSMMixedRestoreExecutor:
                 continue
             if step.mode == ReplaySSMRestoreMode.RECOMPUTE:
                 if step.edges:
-                    for edge in step.edges:
-                        recompute.recompute(
-                            start=edge.parent,
-                            end=edge.child,
-                            active_slot=active_slot,
-                        )
-                        recompute_blocks += 1
-                        recompute_tokens += edge.token_length
+                    recompute.recompute(
+                        start=step.edges[0].parent,
+                        end=step.edges[-1].child,
+                        active_slot=active_slot,
+                    )
+                    recompute_blocks += len(step.edges)
+                    recompute_tokens += sum(edge.token_length for edge in step.edges)
                 else:
                     recompute.recompute(
                         start=step.start, end=step.end, active_slot=active_slot

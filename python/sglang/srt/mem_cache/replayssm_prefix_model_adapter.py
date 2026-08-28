@@ -75,10 +75,15 @@ class ReplaySSMModelRecomputeAdapter(ReplaySSMRecomputeAdapter):
     ) -> None:
         if active_slot != self.request.active_slot:
             raise ValueError("recompute active State slot changed after compilation")
-        if self._should_capture(start, end):
-            self._recompute_with_capture(start, end)
-        else:
-            self._run_forward(start, end)
+        capture_edges = self._capture_edges_within(start, end)
+        cursor = start
+        for edge in capture_edges:
+            if cursor.token_length < edge.parent.token_length:
+                self._run_forward(cursor, edge.parent)
+            self._recompute_with_capture(edge.parent, edge.child)
+            cursor = edge.child
+        if cursor.token_length < end.token_length:
+            self._run_forward(cursor, end)
 
     def _run_forward(
         self,
@@ -92,18 +97,23 @@ class ReplaySSMModelRecomputeAdapter(ReplaySSMRecomputeAdapter):
         self.init_forward_metadata(forward_batch)
         self.run_model(forward_batch)
 
-    def _should_capture(self, start, end) -> bool:
+    def _capture_edges_within(self, start, end):
         layout = self.request.desired_layout
         if (
             layout is None
             or self.req_to_token_pool is None
             or self.prefix_runtime is None
         ):
-            return False
-        edge = ReplaySSMLogicalEdgeId(start, end)
-        return (
-            edge in layout.factor_replicas
-            and bool(layout.factor_replicas[edge])
+            return ()
+        return tuple(
+            edge
+            for edge in sorted(
+                layout.factor_replicas,
+                key=lambda item: (item.parent.token_length, item.child.token_length),
+            )
+            if bool(layout.factor_replicas[edge])
+            and start.token_length <= edge.parent.token_length
+            and edge.child.token_length <= end.token_length
             and (
                 edge.token_length == layout.block.block_size
                 or edge in layout.endpoint_factors

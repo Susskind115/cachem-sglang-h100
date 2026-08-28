@@ -96,6 +96,18 @@ def build_replayssm_prefix_restore_requests(batch, model_runner):
             "linear_replayssm_prefix_static_policy",
             ReplaySSMStaticPolicy.ALL_FACTOR.value,
         )
+        native_source_key = getattr(req, "mamba_recovery_source_key", None)
+        native_source_length = getattr(
+            req, "mamba_recovery_source_prefix_len", None
+        )
+        if (
+            policy_name == "planner_v2"
+            and isinstance(native_source_key, tuple)
+            and native_source_key
+            and native_source_key[0] == "legacy"
+            and native_source_length == target_length
+        ):
+            continue
         if policy_name == "planner_v2":
             if runtime.online_planner is None:
                 raise RuntimeError("Planner V2 policy has no online control service")

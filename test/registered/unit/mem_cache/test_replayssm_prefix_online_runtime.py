@@ -82,6 +82,27 @@ def _tokens(seed):
     return [seed + index for index in range(64)]
 
 
+def test_no_hit_registers_full_chain_without_fabricating_reuse():
+    runtime = _Runtime()
+    service = ReplaySSMOnlinePlannerRuntime(
+        runtime=runtime,
+        compatibility=_compat(),
+        config=_config(epoch_opportunities=1),
+    )
+    tokens = _tokens(50)
+
+    service.observe_request(token_ids=tokens, matched_tokens=0, extra_key=None)
+
+    assert len(service._chains) == 1
+    chain = next(iter(service._chains.values()))
+    assert chain.token_ids == tuple(tokens)
+    assert chain.estimator.num_edges == 4
+    assert chain.estimator.sample_mass == 0
+    assert service.telemetry.entries == 0
+    assert service.telemetry.replans == 0
+    assert runtime.layouts == []
+
+
 def test_hot_and_cold_chains_with_same_conditional_depth_get_different_layouts():
     runtime = _Runtime()
     service = ReplaySSMOnlinePlannerRuntime(

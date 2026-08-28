@@ -392,11 +392,16 @@ class ReplaySSMOnlinePlannerRuntime:
         self.telemetry.opportunities += 1
         self._epoch_opportunities += 1
         block_size = self.runtime.block.factor_block_size
+        chain_tokens = len(token_ids) - len(token_ids) % block_size
         regular_tokens = matched_tokens - matched_tokens % block_size
-        if regular_tokens >= block_size:
-            chain = self.resolve_chain(token_ids, regular_tokens, extra_key)
+        if chain_tokens >= block_size:
+            chain = self.resolve_chain(token_ids, chain_tokens, extra_key)
+        else:
+            chain = None
+        if chain is not None and regular_tokens >= block_size:
+            overlap_edges = min(regular_tokens // block_size, chain.num_edges)
             self._chains[chain.namespace].estimator.observe_overlap(
-                regular_tokens // block_size
+                overlap_edges
             )
             self._chains[chain.namespace].dirty = True
             self.telemetry.entries += 1

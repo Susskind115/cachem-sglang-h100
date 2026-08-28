@@ -4068,7 +4068,7 @@ class Scheduler(
             observations.append(
                 (
                     req,
-                    tuple(req.get_fill_ids()[:matched_tokens]),
+                    tuple(req.get_fill_ids()),
                     matched_tokens,
                     req.extra_key,
                 )
