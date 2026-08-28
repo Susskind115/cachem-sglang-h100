@@ -250,6 +250,7 @@ class ReplaySSMOnlineReplanCoordinator:
         current_epoch: int,
         last_switch_epoch: int,
         memory_emergency: bool = False,
+        bypass_minimum_lifetime: bool = False,
     ) -> ReplaySSMOnlineReplanResult:
         if not math.isfinite(horizon_multiplier) or horizon_multiplier < 0:
             raise ValueError("replan horizon multiplier must be non-negative")
@@ -303,7 +304,7 @@ class ReplaySSMOnlineReplanCoordinator:
                     migration,
                     current_epoch=current_epoch,
                     last_switch_epoch=last_switch_epoch,
-                    bypass_lifetime=memory_emergency,
+                    bypass_lifetime=(memory_emergency or bypass_minimum_lifetime),
                 )
             else:
                 acceptance = self.plan_acceptance.evaluate(
@@ -316,7 +317,7 @@ class ReplaySSMOnlineReplanCoordinator:
                     ),
                     current_epoch=current_epoch,
                     last_switch_epoch=last_switch_epoch,
-                    memory_emergency=memory_emergency,
+                    memory_emergency=(memory_emergency or bypass_minimum_lifetime),
                 )
         return ReplaySSMOnlineReplanResult(
             candidate=candidate,

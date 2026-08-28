@@ -174,7 +174,7 @@ def test_fully_cold_chain_reclaims_previous_factor_layout():
     assert service.telemetry.last_acceptance_reason == "resource_reclaim"
 
 
-def test_rejected_candidate_does_not_publish_new_generation():
+def test_first_plan_bypasses_lifetime_then_churn_is_rejected():
     runtime = _Runtime()
     service = ReplaySSMOnlinePlannerRuntime(
         runtime=runtime,
@@ -184,7 +184,13 @@ def test_rejected_candidate_does_not_publish_new_generation():
     tokens = _tokens(400)
     for _ in range(4):
         service.observe_request(token_ids=tokens, matched_tokens=16, extra_key=None)
-    assert runtime.layouts == []
+    assert runtime.layouts
+
+    replacement = _tokens(4000)
+    for _ in range(4):
+        service.observe_request(
+            token_ids=replacement, matched_tokens=16, extra_key=None
+        )
     assert service.telemetry.rejected_plans >= 1
     assert service.telemetry.last_acceptance_reason == "minimum_lifetime"
 

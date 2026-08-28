@@ -128,6 +128,7 @@ class ReplaySSMOnlinePlannerRuntime:
         self._epoch_opportunities = 0
         self._control_epoch = 0
         self._last_switch_epoch = 0
+        self._has_accepted_plan = False
         self._current_plans: dict[str, ReplaySSMDesiredPlan] = {}
         self._price_controller = ReplaySSMGridPriceController(
             config.lambda_hbm_values, config.lambda_dram_values
@@ -174,6 +175,7 @@ class ReplaySSMOnlinePlannerRuntime:
         self._epoch_opportunities = 0
         self._control_epoch = 0
         self._last_switch_epoch = 0
+        self._has_accepted_plan = False
         self._current_plans.clear()
 
     def internal_state(self) -> dict:
@@ -357,6 +359,7 @@ class ReplaySSMOnlinePlannerRuntime:
             horizon_multiplier=self.config.horizon_hits,
             current_epoch=self._control_epoch,
             last_switch_epoch=self._last_switch_epoch,
+            bypass_minimum_lifetime=not self._has_accepted_plan,
         )
         self.telemetry.replans += 1
         self.telemetry.last_lambda_hbm = result.candidate.lambda_hbm
@@ -393,6 +396,7 @@ class ReplaySSMOnlinePlannerRuntime:
             self.runtime.reconcile(layout)
             self.telemetry.layouts_published += 1
         self._last_switch_epoch = self._control_epoch
+        self._has_accepted_plan = True
 
     def _current_result(self, active, planner_config):
         plans = []
