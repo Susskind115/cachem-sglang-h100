@@ -82,7 +82,8 @@ class ReplaySSMOnlinePlannerRuntimeConfig:
     exact_global_chain_limit: int = 6
     global_repair_passes: int = 2
     max_price_pairs: int = 28
-    replan_soft_deadline_ms: float = 10.0
+    resident_refresh_epochs: int = 4
+    replan_soft_deadline_ms: float = 20.0
     replan_hard_deadline_ms: float = 50.0
 
     def __post_init__(self) -> None:
@@ -111,6 +112,7 @@ class ReplaySSMOnlinePlannerRuntimeConfig:
             self.exact_global_chain_limit,
             self.global_repair_passes,
             self.max_price_pairs,
+            self.resident_refresh_epochs,
         ) < 1:
             raise ValueError("online planner chain limits must be positive")
         if (
@@ -138,6 +140,7 @@ class _ChainState:
     estimator: ReplaySSMChainWorkloadEstimator
     latest_profile: ReplaySSMWorkloadProfile | None = None
     dirty: bool = False
+    last_planned_epoch: int = 0
 
 
 @dataclass
@@ -436,8 +439,15 @@ class ReplaySSMOnlinePlannerRuntime:
         deferred = new_dirty[len(selected_dirty) :]
         for _namespace, state, _profile in deferred:
             state.dirty = True
+        refresh_residents = any(
+            profile.hit_intensity <= 1e-12
+            or self._control_epoch - state.last_planned_epoch
+            >= self.config.resident_refresh_epochs
+            for _namespace, state, profile in resident
+        )
+        active_residents = resident if selected_dirty or refresh_residents else []
         active_by_namespace = {
-            item[0]: item for item in (*resident, *selected_dirty)
+            item[0]: item for item in (*active_residents, *selected_dirty)
         }
         active = tuple(
             active_by_namespace[namespace]
@@ -559,6 +569,8 @@ class ReplaySSMOnlinePlannerRuntime:
             for _namespace, state, _profile in active:
                 state.dirty = True
             return
+        for _namespace, state, _profile in active:
+            state.last_planned_epoch = self._control_epoch
         if result.acceptance.reason == "unchanged":
             self.telemetry.unchanged_plans += 1
             return

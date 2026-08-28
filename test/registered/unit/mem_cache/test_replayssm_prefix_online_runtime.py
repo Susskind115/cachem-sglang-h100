@@ -184,6 +184,31 @@ def test_online_planner_discards_candidate_after_hard_deadline(monkeypatch):
     assert all(state.dirty for state in service._chains.values())
 
 
+def test_clean_resident_skips_empty_epochs_until_refresh_interval():
+    runtime = _Runtime()
+    service = ReplaySSMOnlinePlannerRuntime(
+        runtime=runtime,
+        compatibility=_compat(),
+        config=_config(
+            epoch_opportunities=1,
+            estimator_decay=0.9,
+            resident_refresh_epochs=4,
+        ),
+    )
+    service.observe_request(token_ids=_tokens(100), matched_tokens=16, extra_key=None)
+    assert service.telemetry.replans == 1
+    assert service._current_plans
+
+    for _ in range(3):
+        service.observe_request(token_ids=(), matched_tokens=0, extra_key=None)
+    assert service.telemetry.epochs == 4
+    assert service.telemetry.replans == 1
+
+    service.observe_request(token_ids=(), matched_tokens=0, extra_key=None)
+    assert service.telemetry.epochs == 5
+    assert service.telemetry.replans == 2
+
+
 def test_workload_drift_replaces_factor_with_recompute_generation():
     runtime = _Runtime()
     service = ReplaySSMOnlinePlannerRuntime(

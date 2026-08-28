@@ -1239,6 +1239,9 @@ class Scheduler(
                     args.linear_replayssm_planner_global_repair_passes
                 ),
                 max_price_pairs=args.linear_replayssm_planner_max_price_pairs,
+                resident_refresh_epochs=(
+                    args.linear_replayssm_planner_resident_refresh_epochs
+                ),
                 replan_soft_deadline_ms=(
                     args.linear_replayssm_planner_soft_deadline_ms
                 ),

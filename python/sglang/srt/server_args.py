@@ -2762,11 +2762,16 @@ class ServerArgs:
         "Maximum sparse HBM/DRAM price pairs evaluated per replan.",
         NS("exec.mamba"),
     ] = 28
+    linear_replayssm_planner_resident_refresh_epochs: A[
+        int,
+        "Planner epochs between cold resident-plan decay and reclaim evaluations.",
+        NS("exec.mamba"),
+    ] = 4
     linear_replayssm_planner_soft_deadline_ms: A[
         float,
         "Soft foreground ReplaySSM replan latency target in milliseconds.",
         NS("exec.mamba"),
-    ] = 10.0
+    ] = 20.0
     linear_replayssm_planner_hard_deadline_ms: A[
         float,
         "Hard ReplaySSM replan deadline; late candidates are discarded.",
@@ -6567,6 +6572,7 @@ class ServerArgs:
                     self.linear_replayssm_planner_exact_global_chain_limit,
                     self.linear_replayssm_planner_global_repair_passes,
                     self.linear_replayssm_planner_max_price_pairs,
+                    self.linear_replayssm_planner_resident_refresh_epochs,
                 ) < 1:
                     raise ValueError("Planner V2 chain limits must be positive")
                 if (
