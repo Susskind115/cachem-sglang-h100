@@ -1,5 +1,6 @@
 from types import SimpleNamespace
 
+import pytest
 import torch
 
 from sglang.srt.mem_cache.allocator.mamba import ReplaySSMFactorPageAllocator
@@ -203,7 +204,8 @@ def test_planner_v2_bootstrap_uses_registry_and_cold_recompute_layout():
     request.execution.release()
 
 
-def test_planner_v2_uses_exact_native_seed_without_duplicate_restore():
+@pytest.mark.parametrize("source_kind", ("legacy", "unified"))
+def test_planner_v2_uses_exact_native_seed_without_duplicate_restore(source_kind):
     temporal = torch.zeros(1, 2, 1, 1, 1)
     conv = [torch.zeros(1, 2, 1, 3)]
     runtime = ReplaySSMPrefixRuntime(
@@ -228,7 +230,7 @@ def test_planner_v2_uses_exact_native_seed_without_duplicate_restore():
         extra_key=None,
         mamba_pool_idx=torch.tensor(1),
         req_pool_idx=0,
-        mamba_recovery_source_key=("legacy", 17),
+        mamba_recovery_source_key=(source_kind, 17),
         mamba_recovery_source_prefix_len=64,
     )
     model_runner = SimpleNamespace(

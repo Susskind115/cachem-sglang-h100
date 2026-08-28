@@ -104,7 +104,7 @@ def build_replayssm_prefix_restore_requests(batch, model_runner):
             policy_name == "planner_v2"
             and isinstance(native_source_key, tuple)
             and native_source_key
-            and native_source_key[0] == "legacy"
+            and native_source_key[0] in ("legacy", "unified")
             and native_source_length == target_length
         ):
             continue
