@@ -85,6 +85,7 @@ class ReplaySSMOnlinePlannerRuntimeConfig:
     resident_refresh_epochs: int = 4
     replan_soft_deadline_ms: float = 20.0
     replan_hard_deadline_ms: float = 50.0
+    sample_replan_thresholds: tuple[int, ...] = (1, 2, 4, 8)
 
     def __post_init__(self) -> None:
         if self.epoch_opportunities < 1:
@@ -124,6 +125,15 @@ class ReplaySSMOnlinePlannerRuntimeConfig:
             raise ValueError("online planner deadlines must satisfy 0 < soft <= hard")
         if not math.isfinite(self.cost_decay) or not 0 <= self.cost_decay < 1:
             raise ValueError("online cost EWMA decay must be within [0, 1)")
+        if (
+            not self.sample_replan_thresholds
+            or any(value < 1 for value in self.sample_replan_thresholds)
+            or tuple(sorted(set(self.sample_replan_thresholds)))
+            != self.sample_replan_thresholds
+        ):
+            raise ValueError(
+                "sample replan thresholds must be positive and strictly increasing"
+            )
 
 
 @dataclass(frozen=True)
@@ -143,6 +153,7 @@ class _ChainState:
     dirty: bool = False
     last_planned_epoch: int = 0
     observed_requests: int = 0
+    lexical_entries: int = 0
 
 
 @dataclass
@@ -151,7 +162,10 @@ class ReplaySSMOnlinePlannerTelemetry:
     entries: int = 0
     physical_entries: int = 0
     lexical_only_entries: int = 0
+    profile_updates: int = 0
     epochs: int = 0
+    sample_triggered_epochs: int = 0
+    last_epoch_trigger: str = "none"
     replans: int = 0
     accepted_plans: int = 0
     rejected_plans: int = 0
@@ -495,17 +509,34 @@ class ReplaySSMOnlinePlannerRuntime:
             )
             state.estimator.observe_overlap(overlap_edges)
             state.dirty = True
+            state.lexical_entries += 1
+            state.latest_profile = state.estimator.preview_epoch(
+                entry_opportunities=self._epoch_opportunities
+            )
             self.telemetry.entries += 1
+            self.telemetry.profile_updates += 1
             if regular_physical_tokens >= block_size:
                 self.telemetry.physical_entries += 1
             if regular_lexical_tokens > regular_physical_tokens:
                 self.telemetry.lexical_only_entries += 1
+            if (
+                infer_registry_overlap
+                and state.lexical_entries in self.config.sample_replan_thresholds
+                and state.estimator.sample_mass >= self.config.min_sample_mass
+            ):
+                self._finish_epoch(trigger="sample")
+                return
         if self._epoch_opportunities >= self.config.epoch_opportunities:
-            self._finish_epoch()
+            self._finish_epoch(trigger="interval")
 
-    def _finish_epoch(self) -> None:
+    def _finish_epoch(self, *, trigger: str) -> None:
+        if trigger not in ("interval", "sample", "drift", "pressure"):
+            raise ValueError(f"unsupported planner epoch trigger: {trigger}")
         self._control_epoch += 1
         self.telemetry.epochs += 1
+        self.telemetry.last_epoch_trigger = trigger
+        if trigger == "sample":
+            self.telemetry.sample_triggered_epochs += 1
         self._calibrate_cost_snapshot()
         opportunities = self._epoch_opportunities
         self._epoch_opportunities = 0

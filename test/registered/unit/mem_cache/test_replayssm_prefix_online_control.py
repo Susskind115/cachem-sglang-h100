@@ -42,6 +42,20 @@ def test_workload_estimator_ewma_retains_history_and_decays_cold_intensity():
     assert cold.hit_intensity == pytest.approx(0.375)
 
 
+def test_workload_estimator_preview_is_request_visible_and_non_consuming():
+    estimator = ReplaySSMChainWorkloadEstimator(num_edges=2, decay=0.0)
+    estimator.observe_overlap(2)
+
+    preview = estimator.preview_epoch(entry_opportunities=2)
+
+    assert preview.probabilities == (0.0, 0.0, 1.0)
+    assert preview.hit_intensity == pytest.approx(0.5)
+    assert estimator.sample_mass == 1
+    committed = estimator.advance_epoch(entry_opportunities=2)
+    assert committed == preview
+    assert estimator.sample_mass == 1
+
+
 def _acceptance(**overrides):
     values = {
         "min_relative_gain": 0.05,

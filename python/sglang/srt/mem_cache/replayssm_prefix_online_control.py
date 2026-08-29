@@ -61,6 +61,25 @@ class ReplaySSMChainWorkloadEstimator:
             self.num_edges = num_edges
 
     def advance_epoch(self, *, entry_opportunities: int) -> ReplaySSMWorkloadProfile:
+        profile, probabilities, hit_intensity, sample_mass = self._epoch_profile(
+            entry_opportunities=entry_opportunities
+        )
+        self._probabilities = probabilities
+        self._hit_intensity = hit_intensity
+        self._sample_mass = sample_mass
+        self._pending = [0.0] * (self.num_edges + 1)
+        return profile
+
+    def preview_epoch(self, *, entry_opportunities: int) -> ReplaySSMWorkloadProfile:
+        """Preview the current request-level histogram without consuming it."""
+        profile, _probabilities, _hit_intensity, _sample_mass = self._epoch_profile(
+            entry_opportunities=entry_opportunities
+        )
+        return profile
+
+    def _epoch_profile(
+        self, *, entry_opportunities: int
+    ) -> tuple[ReplaySSMWorkloadProfile, list[float], float, float]:
         if entry_opportunities < 1:
             raise ValueError("entry opportunities must be positive")
         observed_hits = sum(self._pending)
@@ -68,24 +87,24 @@ class ReplaySSMChainWorkloadEstimator:
             raise ValueError("chain entries cannot exceed entry opportunities")
         if observed_hits:
             observed = [count / observed_hits for count in self._pending]
-            self._probabilities = [
+            probabilities = [
                 self.decay * old + (1 - self.decay) * new
                 for old, new in zip(self._probabilities, observed, strict=True)
             ]
+        else:
+            probabilities = list(self._probabilities)
         observed_intensity = observed_hits / entry_opportunities
-        self._hit_intensity = (
+        hit_intensity = (
             self.decay * self._hit_intensity + (1 - self.decay) * observed_intensity
         )
-        self._sample_mass = self.decay * self._sample_mass + observed_hits
-        self._pending = [0.0] * (self.num_edges + 1)
-        confidence = self._sample_mass / (
-            self._sample_mass + self.confidence_prior_mass
-        )
-        return ReplaySSMWorkloadProfile(
-            probabilities=tuple(self._probabilities),
-            hit_intensity=self._hit_intensity,
+        sample_mass = self.decay * self._sample_mass + observed_hits
+        confidence = sample_mass / (sample_mass + self.confidence_prior_mass)
+        profile = ReplaySSMWorkloadProfile(
+            probabilities=tuple(probabilities),
+            hit_intensity=hit_intensity,
             confidence=confidence,
         )
+        return profile, probabilities, hit_intensity, sample_mass
 
 
 @dataclass(frozen=True)

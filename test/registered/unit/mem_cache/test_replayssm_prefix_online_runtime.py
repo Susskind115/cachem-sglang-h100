@@ -109,7 +109,7 @@ def test_registry_counts_repeat_without_fabricating_first_request_hit():
     service = ReplaySSMOnlinePlannerRuntime(
         runtime=runtime,
         compatibility=_compat(),
-        config=_config(epoch_opportunities=32),
+        config=_config(epoch_opportunities=32, min_sample_mass=4),
     )
     tokens = _tokens(60)
 
@@ -134,7 +134,7 @@ def test_observation_separates_lexical_and_physical_overlap():
     service = ReplaySSMOnlinePlannerRuntime(
         runtime=runtime,
         compatibility=_compat(),
-        config=_config(epoch_opportunities=32),
+        config=_config(epoch_opportunities=32, min_sample_mass=4),
     )
 
     service.observe_request(
@@ -150,6 +150,49 @@ def test_observation_separates_lexical_and_physical_overlap():
     assert service.telemetry.entries == 1
     assert service.telemetry.physical_entries == 1
     assert service.telemetry.lexical_only_entries == 1
+
+
+def test_typed_observations_preview_each_entry_and_replan_at_sample_threshold():
+    runtime = _Runtime()
+    service = ReplaySSMOnlinePlannerRuntime(
+        runtime=runtime,
+        compatibility=_compat(),
+        config=_config(epoch_opportunities=32, min_sample_mass=4),
+    )
+    tokens = _tokens(68)
+    service.observe_request(
+        token_ids=tokens,
+        lexical_matched_tokens=0,
+        physical_recoverable_tokens=0,
+        extra_key=None,
+    )
+    for _ in range(2):
+        service.observe_request(
+            token_ids=tokens,
+            lexical_matched_tokens=0,
+            physical_recoverable_tokens=0,
+            extra_key=None,
+        )
+
+    chain = next(iter(service._chains.values()))
+    assert service.telemetry.epochs == 0
+    assert service.telemetry.profile_updates == 2
+    assert chain.latest_profile.hit_intensity == 2 / 3
+
+    for _ in range(2):
+        service.observe_request(
+            token_ids=tokens,
+            lexical_matched_tokens=0,
+            physical_recoverable_tokens=0,
+            extra_key=None,
+        )
+
+    assert service.telemetry.opportunities == 5
+    assert service.telemetry.epochs == 1
+    assert service.telemetry.sample_triggered_epochs == 1
+    assert service.telemetry.last_epoch_trigger == "sample"
+    assert service.telemetry.replans == 1
+    assert chain.latest_profile.hit_intensity == 4 / 5
 
 
 def test_realized_seed_is_accounted_as_current_hbm_placement():
