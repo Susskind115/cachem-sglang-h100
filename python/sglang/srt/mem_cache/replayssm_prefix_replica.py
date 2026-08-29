@@ -35,6 +35,7 @@ from sglang.srt.mem_cache.replayssm_prefix_runtime import (
     ReplaySSMRestoreMode,
     ReplaySSMRestoreProgram,
     ReplaySSMRestoreProgramCompiler,
+    ReplaySSMRestoreStep,
 )
 
 
@@ -269,6 +270,7 @@ class ReplaySSMPrefixRuntimeTelemetry:
     reconciles: int
     incomplete_reconciles: int
     restore_compiles: int
+    direct_state_restore_compiles: int
     restore_index_builds: int
     restore_index_hits: int
     restore_executes: int
@@ -646,6 +648,7 @@ class ReplaySSMPrefixRuntime:
             "reconciles": 0,
             "incomplete_reconciles": 0,
             "restore_compiles": 0,
+            "direct_state_restore_compiles": 0,
             "restore_index_builds": 0,
             "restore_index_hits": 0,
             "restore_executes": 0,
@@ -981,6 +984,55 @@ class ReplaySSMPrefixRuntime:
         for handle in program.replica_handles:
             self._access_clock += 1
             self._last_access[handle] = self._access_clock
+        return ReplaySSMPrefixRestoreExecution(program=program, lease=lease)
+
+    def compile_state_binding_restore(
+        self,
+        binding: ReplaySSMPrefixStateBinding,
+        *,
+        costs: ReplaySSMRestoreCosts,
+    ) -> ReplaySSMPrefixRestoreExecution | None:
+        snapshot = self._catalog.snapshot()
+        record = snapshot.find(
+            ReplaySSMReplicaKind.STATE,
+            binding.node,
+            ReplaySSMReplicaTier.HBM,
+            binding.compatibility,
+        )
+        if record is None:
+            record = snapshot.find(
+                ReplaySSMReplicaKind.STATE,
+                binding.node,
+                ReplaySSMReplicaTier.DRAM,
+                binding.compatibility,
+            )
+        if record is None:
+            return None
+        tier = record.handle.tier
+        program = ReplaySSMRestoreProgram(
+            catalog_epoch=snapshot.epoch,
+            compatibility=binding.compatibility,
+            target=binding.node,
+            steps=(
+                ReplaySSMRestoreStep(
+                    mode=ReplaySSMRestoreMode.LOAD_STATE,
+                    start=binding.node,
+                    end=binding.node,
+                    tier=tier,
+                    replicas=(record.handle,),
+                ),
+            ),
+            expected_cost=(
+                costs.state_hbm
+                if tier == ReplaySSMReplicaTier.HBM
+                else costs.state_dram
+            ),
+        )
+        lease = self._catalog.acquire_many((record.handle,))
+        self._access_clock += 1
+        self._last_access[record.handle] = self._access_clock
+        self._telemetry["restore_compiles"] += 1
+        self._telemetry["direct_state_restore_compiles"] += 1
         return ReplaySSMPrefixRestoreExecution(program=program, lease=lease)
 
     def discard_unrealized_offers(self) -> None:

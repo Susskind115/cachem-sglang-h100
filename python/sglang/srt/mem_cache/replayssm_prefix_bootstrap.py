@@ -74,6 +74,24 @@ def _cap_physical_hbm_layout(layout, runtime, tier):
     )
 
 
+def _restore_costs(model_runner, policy_name: str) -> ReplaySSMRestoreCosts:
+    if policy_name == "planner_v2":
+        return ReplaySSMRestoreCosts(
+            state_hbm=model_runner.server_args.linear_replayssm_planner_state_hbm_ms,
+            state_dram=model_runner.server_args.linear_replayssm_planner_state_dram_ms,
+            factor_hbm=model_runner.server_args.linear_replayssm_planner_factor_hbm_ms,
+            factor_dram=model_runner.server_args.linear_replayssm_planner_factor_dram_ms,
+            recompute=model_runner.server_args.linear_replayssm_planner_recompute_ms,
+        )
+    return ReplaySSMRestoreCosts(
+        state_hbm=0.1,
+        state_dram=1.0,
+        factor_hbm=0.2,
+        factor_dram=0.8,
+        recompute=2.0,
+    )
+
+
 def build_replayssm_prefix_restore_requests(batch, model_runner):
     if not model_runner.server_args.enable_linear_replayssm_prefix_runtime:
         return None
@@ -108,6 +126,31 @@ def build_replayssm_prefix_restore_requests(batch, model_runner):
             and native_source_length == target_length
         ):
             continue
+        costs = _restore_costs(model_runner, policy_name)
+        binding = getattr(req, "replayssm_prefix_state_binding", None)
+        if (
+            policy_name == "planner_v2"
+            and binding is not None
+            and binding.compatibility == compatibility
+            and binding.node.token_length == target_length
+        ):
+            execution = runtime.compile_state_binding_restore(binding, costs=costs)
+            if execution is not None:
+                active_slot = int(
+                    model_runner.req_to_token_pool.translate_mamba_indices(
+                        req.mamba_pool_idx.view(1)
+                    )[0].item()
+                )
+                requests.append(
+                    ReplaySSMModelRestoreRequest(
+                        execution=execution,
+                        active_slot=active_slot,
+                        req_pool_index=int(req.req_pool_idx),
+                        token_ids=torch.tensor(token_ids, dtype=torch.int64),
+                        kv_indices=req.prefix_indices[:target_length].detach().clone(),
+                    )
+                )
+                continue
         if policy_name == "planner_v2":
             if runtime.online_planner is None:
                 raise RuntimeError("Planner V2 policy has no online control service")
@@ -166,23 +209,6 @@ def build_replayssm_prefix_restore_requests(batch, model_runner):
             )
             layout = _cap_physical_hbm_layout(layout, runtime, tier)
         runtime.reconcile(layout)
-        costs = (
-            ReplaySSMRestoreCosts(
-                state_hbm=model_runner.server_args.linear_replayssm_planner_state_hbm_ms,
-                state_dram=model_runner.server_args.linear_replayssm_planner_state_dram_ms,
-                factor_hbm=model_runner.server_args.linear_replayssm_planner_factor_hbm_ms,
-                factor_dram=model_runner.server_args.linear_replayssm_planner_factor_dram_ms,
-                recompute=model_runner.server_args.linear_replayssm_planner_recompute_ms,
-            )
-            if policy_name == "planner_v2"
-            else ReplaySSMRestoreCosts(
-                state_hbm=0.1,
-                state_dram=1.0,
-                factor_hbm=0.2,
-                factor_dram=0.8,
-                recompute=2.0,
-            )
-        )
         execution = runtime.compile_restore(
             root=nodes[0],
             edges=edges,

@@ -303,6 +303,7 @@ def test_planner_owned_seed_compiles_direct_state_load():
         req_pool_idx=0,
         mamba_recovery_source_key=None,
         mamba_recovery_source_prefix_len=None,
+        replayssm_prefix_state_binding=binding,
     )
     model_runner = SimpleNamespace(
         server_args=server_args,
@@ -322,6 +323,10 @@ def test_planner_owned_seed_compiles_direct_state_load():
         ReplaySSMRestoreMode.LOAD_STATE
     ]
     assert request.execution.program.target == binding.node
+    assert request.desired_layout is None
+    telemetry = runtime.telemetry()
+    assert telemetry.direct_state_restore_compiles == 1
+    assert telemetry.restore_index_builds == 0
     request.execution.release()
 
 
