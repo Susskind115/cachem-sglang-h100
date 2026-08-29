@@ -167,6 +167,7 @@ class ReplaySSMOnlinePlannerTelemetry:
     sample_triggered_epochs: int = 0
     last_epoch_trigger: str = "none"
     replans: int = 0
+    fast_cold_reclaims: int = 0
     accepted_plans: int = 0
     rejected_plans: int = 0
     unchanged_plans: int = 0
@@ -592,7 +593,69 @@ class ReplaySSMOnlinePlannerRuntime:
         self.telemetry.deferred_dirty_chains = len(deferred)
         if not active:
             return
+        if not selected_dirty and all(
+            profile.hit_intensity <= 1e-12
+            for _namespace, _state, profile in active
+        ):
+            self._reclaim_cold_residents(active)
+            return
         self._replan(active)
+
+    def _reclaim_cold_residents(self, active) -> None:
+        replan_start = time.perf_counter()
+        self.telemetry.replans += 1
+        self.telemetry.fast_cold_reclaims += 1
+        self.telemetry.last_lambda_hbm = 0.0
+        self.telemetry.last_lambda_dram = 0.0
+        self.telemetry.last_hbm_bytes = 0
+        self.telemetry.last_dram_bytes = 0
+        self.telemetry.last_selection_mode = "cold_reclaim"
+        self.telemetry.last_candidate_count = 0
+        for _namespace, state, _profile in active:
+            state.last_planned_epoch = self._control_epoch
+
+        if (
+            self._has_accepted_plan
+            and self._control_epoch - self._last_switch_epoch
+            < self.config.min_plan_lifetime_epochs
+        ):
+            self.telemetry.rejected_plans += 1
+            self.telemetry.last_acceptance_reason = "minimum_lifetime"
+            self.telemetry.last_replan_ms = (
+                time.perf_counter() - replan_start
+            ) * 1000
+            return
+
+        replacements = tuple(
+            self._recompute_plan(profile, state.estimator.num_edges)
+            for _namespace, state, profile in active
+        )
+        generation = self.runtime.allocate_plan_epoch()
+        for (namespace, state, _profile), plan in zip(
+            active, replacements, strict=True
+        ):
+            previous = self._current_plans.get(namespace)
+            self._current_plans[namespace] = plan
+            if previous is not None and self._same_placement(previous, plan):
+                continue
+            published = replace(plan, generation=generation)
+            nodes, edges = self._logical_chain(state)
+            layout = desired_plan_to_layout(
+                plan=published,
+                nodes=nodes,
+                edges=edges,
+                block=self.runtime.block,
+                compatibility=self.compatibility,
+            )
+            self.runtime.reconcile(layout)
+            self.telemetry.layouts_published += 1
+        self._last_switch_epoch = self._control_epoch
+        self._has_accepted_plan = True
+        self.telemetry.accepted_plans += 1
+        self.telemetry.last_acceptance_reason = "resource_reclaim"
+        self.telemetry.last_replan_ms = (
+            time.perf_counter() - replan_start
+        ) * 1000
 
     def _calibrate_cost_snapshot(self) -> None:
         drain = getattr(self.runtime, "drain_restore_measurements", None)

@@ -389,6 +389,38 @@ def test_fully_cold_chain_reclaims_previous_factor_layout():
     reclaimed = runtime.desired_store.get(namespace, _compat())
     assert reclaimed.factor_replicas == {}
     assert service.telemetry.last_acceptance_reason == "resource_reclaim"
+    assert service.telemetry.fast_cold_reclaims == 1
+
+
+def test_cold_seed_reclaim_skips_price_controller():
+    runtime = _Runtime()
+    service = ReplaySSMOnlinePlannerRuntime(
+        runtime=runtime,
+        compatibility=_compat(),
+        config=_config(
+            epoch_opportunities=1,
+            hbm_budget_bytes=128,
+            hbm_state_budget_bytes=128,
+            min_plan_lifetime_epochs=0,
+        ),
+    )
+    for seed in (270, 370):
+        tokens = _tokens(seed)
+        chain = service.resolve_chain(tokens, len(tokens), None)
+        service.register_seed_plan(
+            chain=chain,
+            node=ReplaySSMLogicalNodeId(chain.namespace, "seed", len(tokens)),
+        )
+
+    service.observe_request(token_ids=(), matched_tokens=0, extra_key=None)
+
+    assert service.telemetry.replans == 1
+    assert service.telemetry.fast_cold_reclaims == 1
+    assert service.telemetry.accepted_plans == 1
+    assert service.telemetry.last_selection_mode == "cold_reclaim"
+    assert service.telemetry.last_hbm_bytes == 0
+    assert len(runtime.layouts) == 2
+    assert all(not layout.state_replicas for layout in runtime.layouts)
 
 
 def test_first_plan_bypasses_lifetime_then_churn_is_rejected():
