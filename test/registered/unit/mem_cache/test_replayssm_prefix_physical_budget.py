@@ -7,6 +7,7 @@ from sglang.srt.mem_cache.replayssm_prefix_physical_budget import (
     gdn_replayssm_prefix_object_bytes,
     partition_replayssm_dram_budget,
     partition_replayssm_prefix_budget,
+    partition_replayssm_seed_only_budget,
 )
 
 
@@ -49,6 +50,20 @@ def test_partition_never_exceeds_prefix_budget_and_separates_reserves():
     assert partition.total_factor_pool_pages == 14
     assert partition.factor_sentinel_reserved_bytes == 16
     assert partition.total_device_reserved_bytes == 289
+
+
+def test_seed_only_budget_allocates_only_complete_states():
+    partition = partition_replayssm_seed_only_budget(
+        requested_bytes=128,
+        state_bytes=49,
+    )
+    assert partition.state_capacity == 2
+    assert partition.state_reserved_bytes == 98
+    assert partition.persistent_factor_pages == 0
+    assert partition.active_factor_reserve_pages == 0
+    assert partition.total_factor_pool_pages == 0
+    assert partition.factor_sentinel_reserved_bytes == 0
+    assert partition.total_device_reserved_bytes == 98
 
 
 @pytest.mark.parametrize(

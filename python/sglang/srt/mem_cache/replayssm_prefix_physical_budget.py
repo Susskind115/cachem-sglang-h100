@@ -146,6 +146,31 @@ def partition_replayssm_prefix_budget(
     )
 
 
+def partition_replayssm_seed_only_budget(
+    *, requested_bytes: int, state_bytes: int
+) -> ReplaySSMPrefixPhysicalBudget:
+    if requested_bytes < 0 or state_bytes < 1:
+        raise ValueError("ReplaySSM Seed-only budget requires valid byte counts")
+    state_capacity = requested_bytes // state_bytes
+    state_reserved = state_capacity * state_bytes
+    return ReplaySSMPrefixPhysicalBudget(
+        requested_bytes=requested_bytes,
+        state_ratio=1.0,
+        state_capacity=state_capacity,
+        persistent_factor_pages=0,
+        active_factor_reserve_pages=0,
+        staging_factor_reserve_pages=0,
+        state_reserved_bytes=state_reserved,
+        persistent_factor_reserved_bytes=0,
+        active_factor_reserved_bytes=0,
+        staging_factor_reserved_bytes=0,
+        factor_sentinel_reserved_bytes=0,
+        prefix_reserved_bytes=state_reserved,
+        total_factor_pool_pages=0,
+        unallocated_prefix_bytes=requested_bytes - state_reserved,
+    )
+
+
 def partition_replayssm_dram_budget(
     *,
     requested_bytes: int,

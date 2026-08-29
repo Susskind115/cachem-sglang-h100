@@ -1129,10 +1129,19 @@ class Scheduler(
 
         args = self.server_args
         mib = 1024**2
-        block_pages = max(1, runtime.factor_block_bytes // runtime.factor_page_bytes)
-        reserved_factor_pages = min(
-            runtime.factor_page_capacity,
-            self.max_running_requests + block_pages,
+        factor_page_bytes = runtime.factor_page_bytes
+        block_pages = (
+            1
+            if factor_page_bytes == 0
+            else max(1, runtime.factor_block_bytes // factor_page_bytes)
+        )
+        reserved_factor_pages = (
+            0
+            if factor_page_bytes == 0
+            else min(
+                runtime.factor_page_capacity,
+                self.max_running_requests + block_pages,
+            )
         )
         default_hbm_budget = (
             runtime.state_capacity * runtime.state_replica_bytes
@@ -1154,7 +1163,9 @@ class Scheduler(
         )
         hbm_state_budget = runtime.state_capacity * runtime.state_replica_bytes
         hbm_factor_budget = (
-            runtime.persistent_factor_page_capacity * runtime.factor_block_bytes
+            0
+            if factor_page_bytes == 0
+            else runtime.persistent_factor_page_capacity * runtime.factor_block_bytes
         )
         hbm_budget = min(hbm_budget, hbm_state_budget + hbm_factor_budget)
         dram_state_budget = (
@@ -1173,9 +1184,10 @@ class Scheduler(
         def price_grid(budget: int) -> tuple[float, ...]:
             if budget == 0:
                 return (0.0,)
-            scale = max_segment_cost / min(
-                runtime.state_replica_bytes, runtime.factor_block_bytes
-            )
+            object_bytes = [runtime.state_replica_bytes]
+            if runtime.factor_block_bytes > 0:
+                object_bytes.append(runtime.factor_block_bytes)
+            scale = max_segment_cost / min(object_bytes)
             return tuple(
                 sorted(
                     {
@@ -1199,7 +1211,7 @@ class Scheduler(
                 hbm_budget_bytes=hbm_budget,
                 dram_budget_bytes=dram_budget,
                 state_bytes=runtime.state_replica_bytes,
-                factor_bytes=runtime.factor_block_bytes,
+                factor_bytes=max(1, runtime.factor_block_bytes),
                 hbm_state_budget_bytes=hbm_state_budget,
                 hbm_factor_budget_bytes=hbm_factor_budget,
                 dram_state_budget_bytes=dram_state_budget,

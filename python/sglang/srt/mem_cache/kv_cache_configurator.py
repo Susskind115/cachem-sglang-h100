@@ -822,6 +822,9 @@ class KVCacheConfigurator:
             enable_linear_replayssm_prefix_runtime=(
                 get_exec().mamba.enable_linear_replayssm_prefix_runtime
             ),
+            linear_replayssm_prefix_seed_only=(
+                get_exec().mamba.linear_replayssm_prefix_seed_only
+            ),
             linear_replayssm_prefix_block_size=(
                 get_exec().mamba.linear_replayssm_prefix_block_size
                 or get_exec().mamba.linear_replayssm_cache_len

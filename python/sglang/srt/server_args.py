@@ -2630,6 +2630,12 @@ class ServerArgs:
         "versioned desired-layout, replica-catalog, and restore-program contracts.",
         NS("exec.mamba"),
     ] = False
+    linear_replayssm_prefix_seed_only: A[
+        bool,
+        "Allocate only Planner-owned prefix States. Factor rings, pages, shared "
+        "checkpoints, and mixed restore are disabled until full ReplaySSM mode is used.",
+        NS("exec.mamba"),
+    ] = False
     linear_replayssm_prefix_block_size: A[
         Optional[int],
         "Token span of one persistent ReplaySSM FactorBlock edge. Defaults to "
@@ -6483,11 +6489,29 @@ class ServerArgs:
             )
 
         if self.enable_linear_replayssm_prefix_runtime:
-            if not self.enable_linear_replayssm_shared_checkpoint_prefix_cache:
+            if (
+                not self.enable_linear_replayssm_shared_checkpoint_prefix_cache
+                and not self.linear_replayssm_prefix_seed_only
+            ):
                 raise ValueError(
                     "--enable-linear-replayssm-prefix-runtime requires "
-                    "--enable-linear-replayssm-shared-checkpoint-prefix-cache."
+                    "--enable-linear-replayssm-shared-checkpoint-prefix-cache "
+                    "or --linear-replayssm-prefix-seed-only."
                 )
+            if self.linear_replayssm_prefix_seed_only:
+                if self.linear_replayssm_prefix_static_policy != "planner_v2":
+                    raise ValueError(
+                        "--linear-replayssm-prefix-seed-only requires planner_v2"
+                    )
+                if (
+                    self.enable_linear_replayssm
+                    or self.enable_linear_replayssm_factor_prefix_cache
+                    or self.enable_linear_replayssm_shared_checkpoint_prefix_cache
+                    or self.enable_linear_replayssm_prefix_dram
+                ):
+                    raise ValueError(
+                        "Seed-only prefix runtime cannot enable ReplaySSM Factor or DRAM paths"
+                    )
             if not envs.SGLANG_ENABLE_UNIFIED_RADIX_TREE.get():
                 raise ValueError(
                     "--enable-linear-replayssm-prefix-runtime requires "
@@ -6598,6 +6622,7 @@ class ServerArgs:
             self.linear_replayssm_prefix_block_size is not None
             or self.linear_replayssm_prefix_state_stride is not None
             or self.linear_replayssm_prefix_hbm_pool_budget_mb is not None
+            or self.linear_replayssm_prefix_seed_only
             or self.linear_replayssm_prefix_static_policy != "all_factor"
         ):
             raise ValueError(

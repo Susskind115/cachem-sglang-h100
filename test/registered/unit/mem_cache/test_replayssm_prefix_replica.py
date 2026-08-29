@@ -760,6 +760,34 @@ def test_prefix_runtime_server_args_validate_planner_v2_controls():
         invalid_deadline._handle_linear_attn_backend()
 
 
+def test_prefix_runtime_server_args_accept_seed_only_planner():
+    args = ServerArgs(
+        model_path="dummy",
+        mamba_ssm_dtype="float32",
+        linear_attn_backend="triton",
+        linear_attn_decode_backend="triton",
+        enable_linear_replayssm_prefix_runtime=True,
+        linear_replayssm_prefix_seed_only=True,
+        linear_replayssm_prefix_static_policy="planner_v2",
+        linear_replayssm_prefix_block_size=16,
+        linear_replayssm_prefix_state_stride=64,
+        linear_replayssm_prefix_hbm_pool_budget_mb=128,
+    )
+    args._mamba_cache_chunk_size = 64
+    with envs.SGLANG_ENABLE_UNIFIED_RADIX_TREE.override(True):
+        args._handle_linear_attn_backend()
+
+    invalid = _prefix_runtime_server_args(
+        linear_replayssm_prefix_seed_only=True,
+        linear_replayssm_prefix_static_policy="planner_v2",
+    )
+    with (
+        pytest.raises(ValueError, match="cannot enable ReplaySSM Factor"),
+        envs.SGLANG_ENABLE_UNIFIED_RADIX_TREE.override(True),
+    ):
+        invalid._handle_linear_attn_backend()
+
+
 def test_prefix_runtime_server_args_validate_physical_hbm_budget():
     args = _prefix_runtime_server_args(
         linear_replayssm_prefix_hbm_pool_budget_mb=128,
