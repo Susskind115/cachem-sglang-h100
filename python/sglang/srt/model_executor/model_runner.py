@@ -1939,6 +1939,13 @@ class ModelRunner:
         )
 
         try:
+            batch_state_load = getattr(
+                runtime, "try_execute_hbm_state_load_batch", None
+            )
+            if batch_state_load is not None and batch_state_load(requests):
+                for request in requests:
+                    request.execution.release()
+                return
             for request in requests:
                 adapter = ReplaySSMModelRecomputeAdapter(
                     request=request,

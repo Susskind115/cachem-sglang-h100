@@ -103,6 +103,28 @@ def test_complete_state_replica_restores_temporal_and_conv_after_cache_eviction(
     assert pool.available_size() == 1
 
 
+def test_state_replica_batch_restore_matches_independent_sources():
+    pool = _state_pool(capacity=2)
+    expected_temporal = [pool.active_temporal[:, slot].clone() for slot in (0, 1)]
+    expected_conv = [pool.active_conv[0][:, slot].clone() for slot in (0, 1)]
+    refs = [pool.capture(slot) for slot in (0, 1)]
+    assert all(ref is not None for ref in refs)
+    pool.active_temporal[:, 2:4].zero_()
+    pool.active_conv[0][:, 2:4].zero_()
+
+    pool.restore_many(refs, active_slots=(2, 3))
+
+    for index, destination in enumerate((2, 3)):
+        torch.testing.assert_close(
+            pool.active_temporal[:, destination], expected_temporal[index]
+        )
+        torch.testing.assert_close(
+            pool.active_conv[0][:, destination], expected_conv[index]
+        )
+    with pytest.raises(ValueError, match="destinations must be unique"):
+        pool.restore_many(refs, active_slots=(2, 2))
+
+
 def test_factor_block_uses_one_ref_per_unique_page_without_copying_spans():
     allocator = ReplaySSMFactorPageAllocator(size=3)
     first = _frozen(allocator, "first", 16)

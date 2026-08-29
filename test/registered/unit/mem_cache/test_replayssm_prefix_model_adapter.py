@@ -182,6 +182,66 @@ def test_model_runner_consumes_restore_request_before_main_extend():
     assert not batch.forward_metadata_ready
 
 
+def test_model_runner_batches_exact_hbm_state_restore_requests():
+    events = []
+
+    class Execution:
+        program = _execution(target_length=8).program
+
+        def __init__(self, index):
+            self.index = index
+
+        def release(self):
+            events.append(("release", self.index))
+
+    requests = [
+        ReplaySSMModelRestoreRequest(
+            execution=Execution(index),
+            active_slot=index + 1,
+            req_pool_index=index,
+            token_ids=torch.arange(8),
+            kv_indices=100 + torch.arange(8),
+        )
+        for index in range(3)
+    ]
+
+    class Runtime:
+        def try_execute_hbm_state_load_batch(self, batch_requests):
+            events.append(
+                ("batch", tuple(request.active_slot for request in batch_requests))
+            )
+            return True
+
+    class Runner:
+        _maybe_execute_replayssm_prefix_restore = (
+            ModelRunner._maybe_execute_replayssm_prefix_restore
+        )
+
+        server_args = SimpleNamespace(pp_size=1, tp_size=1)
+        req_to_token_pool = SimpleNamespace(replayssm_prefix_runtime=Runtime())
+        attn_backend = SimpleNamespace(init_forward_metadata=lambda batch: None)
+        model = SimpleNamespace(forward=lambda *args: None)
+        model_config = SimpleNamespace(model_is_mrope=False)
+        device = "cpu"
+
+    batch = SimpleNamespace(
+        replayssm_prefix_restore_requests=requests,
+        forward_mode=ForwardMode.EXTEND,
+        forward_metadata_ready=True,
+    )
+
+    Runner()._maybe_execute_replayssm_prefix_restore(batch)
+
+    assert events == [
+        ("batch", (1, 2, 3)),
+        ("release", 0),
+        ("release", 1),
+        ("release", 2),
+    ]
+    assert batch.replayssm_prefix_restore_requests is None
+    assert not batch.forward_metadata_ready
+
+
 def test_model_runner_captures_desired_target_state_before_reconcile():
     events = []
     compatibility = _execution(target_length=8).program.compatibility

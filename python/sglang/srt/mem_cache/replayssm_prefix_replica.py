@@ -150,6 +150,30 @@ class ReplaySSMStateReplicaPool:
                 source[:, storage_index], non_blocking=True
             )
 
+    def restore_many(
+        self, refs: Iterable[ReplaySSMStateReplicaRef], *, active_slots: Iterable[int]
+    ) -> None:
+        refs = tuple(refs)
+        active_slots = tuple(int(slot) for slot in active_slots)
+        if len(refs) != len(active_slots) or not refs:
+            raise ValueError("batched State restore requires equal non-empty inputs")
+        if len(set(active_slots)) != len(active_slots):
+            raise ValueError("batched State restore destinations must be unique")
+        for ref in refs:
+            self._validate(ref, allow_orphan=True)
+        device = self.active_temporal.device
+        sources = torch.tensor(
+            [self.storage_index(ref) for ref in refs],
+            dtype=torch.long,
+            device=device,
+        )
+        destinations = torch.tensor(active_slots, dtype=torch.long, device=device)
+        self.active_temporal.index_copy_(
+            1, destinations, self.temporal.index_select(1, sources)
+        )
+        for destination, source in zip(self.active_conv, self.conv):
+            destination.index_copy_(1, destinations, source.index_select(1, sources))
+
     def acquire(self, ref: ReplaySSMStateReplicaRef) -> None:
         self._validate(ref)
         self._reader_refs[ref.slot_id] += 1
@@ -249,6 +273,7 @@ class ReplaySSMPrefixRuntimeTelemetry:
     restore_index_hits: int
     restore_executes: int
     state_loads: int
+    state_load_batches: int
     factor_blocks_folded: int
     factor_tokens_folded: int
     recompute_blocks: int
@@ -273,6 +298,15 @@ class ReplaySSMRestoreMeasurement:
     state_dram_loads: int
     factor_hbm_blocks: int
     factor_dram_blocks: int
+
+
+@dataclass(frozen=True)
+class _ReplaySSMBatchedStateLoadResult:
+    state_loads: int
+    factor_blocks: int = 0
+    factor_tokens: int = 0
+    recompute_blocks: int = 0
+    recompute_tokens: int = 0
 
 
 @dataclass
@@ -616,6 +650,7 @@ class ReplaySSMPrefixRuntime:
             "restore_index_hits": 0,
             "restore_executes": 0,
             "state_loads": 0,
+            "state_load_batches": 0,
             "factor_blocks_folded": 0,
             "factor_tokens_folded": 0,
             "recompute_blocks": 0,
@@ -999,6 +1034,64 @@ class ReplaySSMPrefixRuntime:
         self._telemetry["recompute_blocks"] += result.recompute_blocks
         self._telemetry["recompute_tokens"] += result.recompute_tokens
         return result
+
+    def try_execute_hbm_state_load_batch(self, requests) -> bool:
+        refs = []
+        executions = []
+        for request in requests:
+            execution = request.execution
+            steps = execution.program.steps
+            if (
+                len(steps) != 1
+                or steps[0].mode != ReplaySSMRestoreMode.LOAD_STATE
+                or steps[0].tier != ReplaySSMReplicaTier.HBM
+                or len(steps[0].replicas) != 1
+            ):
+                return False
+            handle = steps[0].replicas[0]
+            record = next(
+                (item for item in execution.records if item.handle == handle), None
+            )
+            if record is None or not isinstance(record.payload, ReplaySSMStateReplicaRef):
+                return False
+            refs.append(record.payload)
+            executions.append(execution)
+
+        measurement = self._begin_hbm_state_batch_measurement(executions)
+        try:
+            self._state_pool.restore_many(
+                refs,
+                active_slots=(request.active_slot for request in requests),
+            )
+        except Exception:
+            self._pending_restore_measurements.remove(measurement)
+            raise
+        result = _ReplaySSMBatchedStateLoadResult(state_loads=len(refs))
+        self._finish_restore_measurement(measurement, result)
+        self._telemetry["restore_executes"] += len(refs)
+        self._telemetry["state_loads"] += len(refs)
+        self._telemetry["state_load_batches"] += 1
+        return True
+
+    def _begin_hbm_state_batch_measurement(self, executions):
+        tensor = self._state_pool.active_temporal
+        start_event = end_event = None
+        if tensor.is_cuda:
+            start_event = torch.cuda.Event(enable_timing=True)
+            end_event = torch.cuda.Event(enable_timing=True)
+            start_event.record()
+        measurement = _PendingRestoreMeasurement(
+            predicted_ms=sum(execution.program.expected_cost for execution in executions),
+            start_event=start_event,
+            end_event=end_event,
+            wall_start=time.perf_counter(),
+            state_hbm_loads=len(executions),
+            state_dram_loads=0,
+            factor_hbm_blocks=0,
+            factor_dram_blocks=0,
+        )
+        self._pending_restore_measurements.append(measurement)
+        return measurement
 
     def _begin_restore_measurement(self, program):
         tensor = self._state_pool.active_temporal
