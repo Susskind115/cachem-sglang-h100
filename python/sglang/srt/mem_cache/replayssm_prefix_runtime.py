@@ -58,6 +58,14 @@ class ReplaySSMLogicalNodeId:
 
 
 @dataclass(frozen=True)
+class ReplaySSMPrefixStateBinding:
+    """Stable Radix identity resolved to a current physical State at restore time."""
+
+    node: ReplaySSMLogicalNodeId
+    compatibility: ReplaySSMCompatibilityKey
+
+
+@dataclass(frozen=True)
 class ReplaySSMLogicalEdgeId:
     """Canonical transition between two prefix states."""
 

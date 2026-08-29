@@ -935,6 +935,7 @@ class Req(ReqDllmMixin):
         # Exact materialized node from which a single-page sibling may share S_c.
         self.mamba_recovery_source_key: Optional[Any] = None
         self.mamba_recovery_source_prefix_len: Optional[int] = None
+        self.replayssm_prefix_state_binding: Optional[Any] = None
         # Deferred clear: newly allocated mamba slot needs zeroing on forward stream
         self.mamba_needs_clear: bool = False
         # Lazy extra buffer: skip radix cache insert when prealloc failed at
@@ -1691,6 +1692,7 @@ class Req(ReqDllmMixin):
         self.mamba_logical_materialize_cursor = None
         self.mamba_recovery_source_key = None
         self.mamba_recovery_source_prefix_len = None
+        self.replayssm_prefix_state_binding = None
         self.mamba_needs_clear = False
         self.already_computed = 0
         assert self.kv is None, "expect it is already released"

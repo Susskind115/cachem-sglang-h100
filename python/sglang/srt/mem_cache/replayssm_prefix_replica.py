@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import time
+from array import array
 from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Self
@@ -17,6 +19,7 @@ from sglang.srt.mem_cache.replayssm_prefix_runtime import (
     ReplaySSMLogicalEdgeId,
     ReplaySSMLogicalNodeId,
     ReplaySSMPrefixBlockConfig,
+    ReplaySSMPrefixStateBinding,
     ReplaySSMRealizationManager,
     ReplaySSMRealizationRequest,
     ReplaySSMRealizationResult,
@@ -794,6 +797,57 @@ class ReplaySSMPrefixRuntime:
             node=node,
             compatibility=layout.compatibility,
             active_slot=active_slot,
+        )
+
+    def capture_seed_state(
+        self,
+        *,
+        token_ids,
+        token_length: int,
+        extra_key,
+        active_slot: int,
+    ) -> ReplaySSMPrefixStateBinding | None:
+        """Capture the first exact endpoint under a local probationary SeedPlan."""
+        planner = self.online_planner
+        regular_tokens = token_length - token_length % self.block.factor_block_size
+        if planner is None or regular_tokens < self.block.factor_block_size:
+            return None
+        tokens = tuple(int(token) for token in token_ids[:token_length])
+        chain = planner.resolve_chain(tokens, regular_tokens, extra_key)
+        prefix_hash = hashlib.sha256(array("q", tokens).tobytes()).hexdigest()
+        node = ReplaySSMLogicalNodeId(chain.namespace, prefix_hash, token_length)
+        binding = ReplaySSMPrefixStateBinding(node, planner.compatibility)
+        if self.has_state_binding(binding):
+            return binding
+
+        layout = self.desired_store.get(chain.namespace, planner.compatibility)
+        if layout is None:
+            layout = ReplaySSMDesiredLayout(
+                epoch=self.allocate_plan_epoch(),
+                namespace=chain.namespace,
+                compatibility=planner.compatibility,
+                block=self.block,
+                state_replicas={node: frozenset({ReplaySSMReplicaTier.HBM})},
+                factor_replicas={},
+                endpoint_states=frozenset({node}),
+            )
+        elif node not in layout.state_replicas:
+            return None
+        self.reconcile(layout)
+        self.capture_desired_state(
+            layout=layout,
+            node=node,
+            active_slot=active_slot,
+        )
+        self.reconcile(layout)
+        return binding if self.has_state_binding(binding) else None
+
+    def has_state_binding(self, binding: ReplaySSMPrefixStateBinding) -> bool:
+        return any(
+            record.handle.kind == ReplaySSMReplicaKind.STATE
+            and record.logical_id == binding.node
+            and record.compatibility == binding.compatibility
+            for record in self._catalog.snapshot().records
         )
 
     def offer_factor_block(

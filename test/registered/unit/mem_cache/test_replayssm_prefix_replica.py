@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 import pytest
 import torch
 
@@ -392,6 +394,45 @@ def test_prefix_runtime_opportunistically_captures_desired_target_state():
         runtime.capture_desired_state(layout=layout, node=node, active_slot=1)
         is None
     )
+
+
+def test_prefix_runtime_captures_planner_owned_seed_endpoint():
+    active = _state_pool(capacity=1)
+    runtime = ReplaySSMPrefixRuntime(
+        prefix_block_size=16,
+        state_stride=64,
+        state_capacity=1,
+        factor_allocator=ReplaySSMFactorPageAllocator(size=1),
+        active_temporal=active.active_temporal,
+        active_conv=active.active_conv,
+    )
+    runtime.attach_online_planner(
+        SimpleNamespace(
+            compatibility=_compat(),
+            resolve_chain=lambda token_ids, matched, extra_key: SimpleNamespace(
+                namespace="seed-chain"
+            ),
+        )
+    )
+
+    binding = runtime.capture_seed_state(
+        token_ids=tuple(range(70)),
+        token_length=70,
+        extra_key=None,
+        active_slot=1,
+    )
+
+    assert binding is not None
+    assert binding.node.namespace == "seed-chain"
+    assert binding.node.token_length == 70
+    assert binding.compatibility == _compat()
+    assert runtime.has_state_binding(binding)
+    layout = runtime.desired_store.get("seed-chain", _compat())
+    assert layout.state_replicas == {
+        binding.node: frozenset({ReplaySSMReplicaTier.HBM})
+    }
+    assert layout.endpoint_states == frozenset({binding.node})
+    assert runtime.reconcile(layout).complete
 
 
 def test_prefix_runtime_skips_undesired_or_capacity_blocked_state_capture():

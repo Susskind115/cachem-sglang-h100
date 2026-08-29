@@ -68,6 +68,8 @@ class InsertParams:
     mamba_factor_span: Optional[Any] = None
     mamba_recovery_bundle: Optional[Any] = None
     mamba_virtual_state: Optional[Any] = None
+    mamba_prefix_state_binding: Optional[Any] = None
+    mamba_planner_managed: bool = False
 
     # SWA specific
     prev_prefix_len: int = 0

@@ -54,6 +54,7 @@ if TYPE_CHECKING:
 _REPLAYSSM_FACTOR_SPAN_KEY = "replayssm_factor_span"
 _REPLAYSSM_RECOVERY_BUNDLE_KEY = "replayssm_recovery_bundle"
 _REPLAYSSM_VIRTUAL_STATE_KEY = "replayssm_virtual_state"
+_REPLAYSSM_PREFIX_STATE_BINDING_KEY = "replayssm_prefix_state_binding"
 
 
 class MambaComponent(TreeComponent):
@@ -84,6 +85,7 @@ class MambaComponent(TreeComponent):
         if (
             cd.metadata.get(_REPLAYSSM_RECOVERY_BUNDLE_KEY) is not None
             or cd.metadata.get(_REPLAYSSM_VIRTUAL_STATE_KEY) is not None
+            or cd.metadata.get(_REPLAYSSM_PREFIX_STATE_BINDING_KEY) is not None
         ):
             return 0
         return len(cd.value) if cd.value is not None else 0
@@ -149,12 +151,23 @@ class MambaComponent(TreeComponent):
         self, match_device_only: bool = False
     ) -> Callable[[UnifiedTreeNode], bool]:
         ct = self.component_type
+
+        def has_device_state(node: UnifiedTreeNode) -> bool:
+            cd = node.component_data[ct]
+            binding = cd.metadata.get(_REPLAYSSM_PREFIX_STATE_BINDING_KEY)
+            if binding is not None:
+                runtime = getattr(
+                    self.cache.req_to_token_pool, "replayssm_prefix_runtime", None
+                )
+                return runtime is not None and runtime.has_state_binding(binding)
+            return cd.value is not None
+
         if match_device_only:
-            return lambda node: node.component_data[ct].value is not None
+            return has_device_state
 
         # HiCache: evicted + backuped (host_value present) is also a valid match
         return lambda node: (
-            node.component_data[ct].value is not None
+            has_device_state(node)
             or node.component_data[ct].host_value is not None
         )
 
@@ -208,6 +221,15 @@ class MambaComponent(TreeComponent):
         virtual_state = node.component_data[self.component_type].metadata.get(
             _REPLAYSSM_VIRTUAL_STATE_KEY
         )
+        prefix_state_binding = node.component_data[self.component_type].metadata.get(
+            _REPLAYSSM_PREFIX_STATE_BINDING_KEY
+        )
+        if prefix_state_binding is not None:
+            if req.mamba_pool_idx is None:
+                req.mamba_pool_idx = self._alloc_mamba_slot()[0]
+            req.replayssm_prefix_state_binding = prefix_state_binding
+            req.mamba_needs_clear = False
+            return result
         logical_hit = (
             recovery_bundle is not None or virtual_state is not None
         ) and get_server_args().linear_replayssm_factor_prefix_hit_mode == "logical"
@@ -287,6 +309,7 @@ class MambaComponent(TreeComponent):
             0
             if params.mamba_recovery_bundle is not None
             or params.mamba_virtual_state is not None
+            or params.mamba_prefix_state_binding is not None
             else len(params.mamba_value)
         )
         if is_new_leaf:
@@ -299,6 +322,10 @@ class MambaComponent(TreeComponent):
                 )
             if params.mamba_virtual_state is not None:
                 cd.metadata[_REPLAYSSM_VIRTUAL_STATE_KEY] = params.mamba_virtual_state
+            if params.mamba_prefix_state_binding is not None:
+                cd.metadata[_REPLAYSSM_PREFIX_STATE_BINDING_KEY] = (
+                    params.mamba_prefix_state_binding
+                )
             self.tree_core.lru_lists[self.component_type].insert_mru(node)
             self.tree_core.component_evictable_size_[self.component_type] += (
                 physical_size
@@ -315,6 +342,10 @@ class MambaComponent(TreeComponent):
                 )
             if params.mamba_virtual_state is not None:
                 cd.metadata[_REPLAYSSM_VIRTUAL_STATE_KEY] = params.mamba_virtual_state
+            if params.mamba_prefix_state_binding is not None:
+                cd.metadata[_REPLAYSSM_PREFIX_STATE_BINDING_KEY] = (
+                    params.mamba_prefix_state_binding
+                )
             # move from host LRU to device LRU
             host_lru = self.tree_core.host_lru_lists[self.component_type]
             if host_lru.in_list(node):
@@ -401,6 +432,7 @@ class MambaComponent(TreeComponent):
         parent_cd.metadata.pop(_REPLAYSSM_FACTOR_SPAN_KEY, None)
         parent_cd.metadata.pop(_REPLAYSSM_RECOVERY_BUNDLE_KEY, None)
         parent_cd.metadata.pop(_REPLAYSSM_VIRTUAL_STATE_KEY, None)
+        parent_cd.metadata.pop(_REPLAYSSM_PREFIX_STATE_BINDING_KEY, None)
         # HiCache: mamba host_value stays on child (mamba = leaf-only data)
         parent_cd.host_value = None
         parent_cd.host_lock_ref = 0
@@ -473,6 +505,9 @@ class MambaComponent(TreeComponent):
             factor_span = cd.metadata.get(_REPLAYSSM_FACTOR_SPAN_KEY)
             recovery_bundle = cd.metadata.pop(_REPLAYSSM_RECOVERY_BUNDLE_KEY, None)
             virtual_state = cd.metadata.pop(_REPLAYSSM_VIRTUAL_STATE_KEY, None)
+            prefix_state_binding = cd.metadata.pop(
+                _REPLAYSSM_PREFIX_STATE_BINDING_KEY, None
+            )
             if recovery_bundle is not None:
                 self.cache.req_to_token_pool.release_replayssm_recovery_bundle_cache(
                     recovery_bundle
@@ -481,11 +516,13 @@ class MambaComponent(TreeComponent):
                 self.cache.req_to_token_pool.release_replayssm_virtual_state_cache(
                     virtual_state
                 )
-            else:
+            elif prefix_state_binding is None:
                 device_frees[self.component_type].append(cd.value)
             physical_freed = (
                 0
-                if recovery_bundle is not None or virtual_state is not None
+                if recovery_bundle is not None
+                or virtual_state is not None
+                or prefix_state_binding is not None
                 else len(cd.value)
             )
             if getattr(self, "_evict_replayssm_factor_pages", False) and (
@@ -543,6 +580,7 @@ class MambaComponent(TreeComponent):
         cd = node.component_data[self.component_type]
         recovery_bundle = cd.metadata.get(_REPLAYSSM_RECOVERY_BUNDLE_KEY)
         virtual_state = cd.metadata.get(_REPLAYSSM_VIRTUAL_STATE_KEY)
+        prefix_state_binding = cd.metadata.get(_REPLAYSSM_PREFIX_STATE_BINDING_KEY)
         factor_span = cd.metadata.get(_REPLAYSSM_FACTOR_SPAN_KEY)
         if getattr(self, "_evict_replayssm_factor_pages", False):
             return (
@@ -550,7 +588,11 @@ class MambaComponent(TreeComponent):
                 or virtual_state is not None
                 or factor_span is not None
             )
-        if recovery_bundle is not None or virtual_state is not None:
+        if (
+            recovery_bundle is not None
+            or virtual_state is not None
+            or prefix_state_binding is not None
+        ):
             return False
         bundle_pool = self.cache.req_to_token_pool.replayssm_recovery_bundle_pool
         return bundle_pool is None or not bundle_pool.has_checkpoint_source(
@@ -737,6 +779,52 @@ class MambaComponent(TreeComponent):
                 device=self.cache.req_to_token_pool.device,
             )
             return token_ids_len
+        planner_managed = (
+            not self.cache.enable_mamba_extra_buffer
+            and getattr(
+                get_server_args(),
+                "linear_replayssm_prefix_static_policy",
+                "all_factor",
+            )
+            == "planner_v2"
+        )
+        if planner_managed:
+            insert_params.mamba_planner_managed = True
+            runtime = getattr(
+                self.cache.req_to_token_pool, "replayssm_prefix_runtime", None
+            )
+            binding = getattr(req, "replayssm_prefix_state_binding", None)
+            if binding is not None and (
+                runtime is None or not runtime.has_state_binding(binding)
+            ):
+                binding = None
+            if (
+                binding is None
+                and runtime is not None
+                and len(getattr(req, "prefix_indices", ())) == 0
+            ):
+                token_ids = (req.origin_input_ids + req.output_ids)[:token_ids_len]
+                active_slot = int(
+                    self.cache.req_to_token_pool.translate_mamba_indices(
+                        req.mamba_pool_idx.view(1)
+                    )[0].item()
+                )
+                binding = runtime.capture_seed_state(
+                    token_ids=token_ids,
+                    token_length=token_ids_len,
+                    extra_key=req.extra_key,
+                    active_slot=active_slot,
+                )
+            if binding is not None:
+                req.replayssm_prefix_state_binding = binding
+                insert_params.mamba_prefix_state_binding = binding
+                insert_params.mamba_value = torch.zeros(
+                    1,
+                    dtype=torch.int64,
+                    device=self.cache.req_to_token_pool.device,
+                )
+                return min(token_ids_len, binding.node.token_length)
+            return 0
         cache_len = token_ids_len
         # A finished ReplaySSM request may publish its active checkpoint plus
         # factor suffix under either scheduler strategy. extra_buffer's tracked
@@ -854,6 +942,10 @@ class MambaComponent(TreeComponent):
         insert_result: Optional[InsertResult] = None,
         insert_params: Optional[InsertParams] = None,
     ) -> None:
+        if insert_params is not None and insert_params.mamba_planner_managed:
+            if is_finished:
+                self.cache.req_to_token_pool.free_mamba_cache(req)
+            return
         if is_finished:
             if req.mamba_logical_cursor is not None:
                 mamba_value_inserted = (
@@ -993,6 +1085,7 @@ class MambaComponent(TreeComponent):
                 for key in (
                     _REPLAYSSM_RECOVERY_BUNDLE_KEY,
                     _REPLAYSSM_VIRTUAL_STATE_KEY,
+                    _REPLAYSSM_PREFIX_STATE_BINDING_KEY,
                 )
             ):
                 return None

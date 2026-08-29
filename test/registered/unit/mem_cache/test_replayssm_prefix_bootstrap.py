@@ -6,6 +6,7 @@ import torch
 from sglang.srt.mem_cache.allocator.mamba import ReplaySSMFactorPageAllocator
 from sglang.srt.mem_cache.replayssm_prefix_bootstrap import (
     build_replayssm_prefix_restore_requests,
+    replayssm_runtime_compatibility,
 )
 from sglang.srt.mem_cache.replayssm_prefix_replica import ReplaySSMPrefixRuntime
 from sglang.srt.mem_cache.replayssm_prefix_runtime import ReplaySSMRestoreMode
@@ -251,6 +252,77 @@ def test_planner_v2_uses_exact_native_seed_without_duplicate_restore(source_kind
     batch = SimpleNamespace(forward_mode=ForwardMode.EXTEND, reqs=[req])
 
     assert build_replayssm_prefix_restore_requests(batch, model_runner) is None
+
+
+def test_planner_owned_seed_compiles_direct_state_load():
+    temporal = torch.zeros(1, 2, 1, 1, 1)
+    conv = [torch.zeros(1, 2, 1, 3)]
+    runtime = ReplaySSMPrefixRuntime(
+        prefix_block_size=16,
+        state_stride=64,
+        state_capacity=1,
+        factor_allocator=ReplaySSMFactorPageAllocator(size=2),
+        active_temporal=temporal,
+        active_conv=conv,
+    )
+    server_args = SimpleNamespace(
+        enable_linear_replayssm_prefix_runtime=True,
+        linear_replayssm_prefix_static_policy="planner_v2",
+        linear_replayssm_planner_state_hbm_ms=0.1,
+        linear_replayssm_planner_state_dram_ms=1.0,
+        linear_replayssm_planner_factor_hbm_ms=0.2,
+        linear_replayssm_planner_factor_dram_ms=0.8,
+        linear_replayssm_planner_recompute_ms=2.0,
+        model_path="qwen3.5-9b",
+        mamba_ssm_dtype="float32",
+        tp_size=1,
+    )
+    model_config = SimpleNamespace(hf_config=SimpleNamespace(_commit_hash="r1"))
+    ps = SimpleNamespace(tp_rank=0)
+    compatibility = replayssm_runtime_compatibility(server_args, model_config, ps)
+    planner = SimpleNamespace(
+        compatibility=compatibility,
+        resolve_chain=lambda token_ids, matched, extra_key: SimpleNamespace(
+            namespace="planner-seed-chain"
+        ),
+    )
+    runtime.attach_online_planner(planner)
+    token_ids = list(range(70))
+    binding = runtime.capture_seed_state(
+        token_ids=token_ids,
+        token_length=70,
+        extra_key=None,
+        active_slot=1,
+    )
+    assert binding is not None
+    req = SimpleNamespace(
+        prefix_indices=1000 + torch.arange(70),
+        get_fill_ids=lambda: token_ids,
+        extra_key=None,
+        mamba_pool_idx=torch.tensor(1),
+        req_pool_idx=0,
+        mamba_recovery_source_key=None,
+        mamba_recovery_source_prefix_len=None,
+    )
+    model_runner = SimpleNamespace(
+        server_args=server_args,
+        model_config=model_config,
+        ps=ps,
+        req_to_token_pool=SimpleNamespace(
+            replayssm_prefix_runtime=runtime,
+            translate_mamba_indices=lambda indices: indices,
+        ),
+    )
+
+    request = build_replayssm_prefix_restore_requests(
+        SimpleNamespace(forward_mode=ForwardMode.EXTEND, reqs=[req]), model_runner
+    )[0]
+
+    assert [step.mode for step in request.execution.program.steps] == [
+        ReplaySSMRestoreMode.LOAD_STATE
+    ]
+    assert request.execution.program.target == binding.node
+    request.execution.release()
 
 
 def test_short_request_does_not_shrink_deeper_static_desired_layout():
