@@ -936,6 +936,7 @@ class Req(ReqDllmMixin):
         self.mamba_recovery_source_key: Optional[Any] = None
         self.mamba_recovery_source_prefix_len: Optional[int] = None
         self.replayssm_prefix_state_binding: Optional[Any] = None
+        self.replayssm_planner_lexical_matched_tokens: int = 0
         self.replayssm_seed_track_idx: Optional[torch.Tensor] = None
         self.replayssm_seed_track_length: Optional[int] = None
         # Deferred clear: newly allocated mamba slot needs zeroing on forward stream
@@ -1383,6 +1384,10 @@ class Req(ReqDllmMixin):
             else:
                 self.cache_protected_len = len(self.prefix_indices)
 
+            self.replayssm_planner_lexical_matched_tokens = max(
+                len(self.prefix_indices), match_result.full_kv_hit_length
+            )
+
             if self.is_dllm():
                 self._update_block_offset_for_dllm()
 
@@ -1695,6 +1700,7 @@ class Req(ReqDllmMixin):
         self.mamba_recovery_source_key = None
         self.mamba_recovery_source_prefix_len = None
         self.replayssm_prefix_state_binding = None
+        self.replayssm_planner_lexical_matched_tokens = 0
         self.replayssm_seed_track_idx = None
         self.replayssm_seed_track_length = None
         self.mamba_needs_clear = False

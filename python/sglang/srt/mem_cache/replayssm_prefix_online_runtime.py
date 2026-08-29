@@ -131,6 +131,7 @@ class ReplaySSMResolvedChain:
     namespace: str
     token_ids: tuple[int, ...]
     num_edges: int
+    registry_matched_tokens: int = 0
 
 
 @dataclass
@@ -141,12 +142,15 @@ class _ChainState:
     latest_profile: ReplaySSMWorkloadProfile | None = None
     dirty: bool = False
     last_planned_epoch: int = 0
+    observed_requests: int = 0
 
 
 @dataclass
 class ReplaySSMOnlinePlannerTelemetry:
     opportunities: int = 0
     entries: int = 0
+    physical_entries: int = 0
+    lexical_only_entries: int = 0
     epochs: int = 0
     replans: int = 0
     accepted_plans: int = 0
@@ -361,8 +365,10 @@ class ReplaySSMOnlinePlannerRuntime:
             shared = min(len(state.token_ids), len(tokens))
             if state.token_ids[:shared] == tokens[:shared]:
                 candidates.append(state)
+        registry_matched_tokens = 0
         if candidates:
             state = max(candidates, key=lambda item: len(item.token_ids))
+            registry_matched_tokens = min(len(state.token_ids), len(tokens))
             if len(tokens) > len(state.token_ids):
                 state.token_ids = tokens
                 state.estimator.extend_num_edges(regular_tokens // block_size)
@@ -387,6 +393,7 @@ class ReplaySSMOnlinePlannerRuntime:
             namespace=state.namespace,
             token_ids=state.token_ids,
             num_edges=len(state.token_ids) // block_size,
+            registry_matched_tokens=registry_matched_tokens,
         )
 
     def register_seed_plan(
@@ -425,23 +432,74 @@ class ReplaySSMOnlinePlannerRuntime:
         if previous is None or not self._same_placement(previous, plan):
             self.telemetry.bootstrap_plans_registered += 1
 
-    def observe_request(self, *, token_ids, matched_tokens: int, extra_key) -> None:
+    def observe_request(
+        self,
+        *,
+        token_ids,
+        lexical_matched_tokens: int | None = None,
+        physical_recoverable_tokens: int | None = None,
+        extra_key,
+        matched_tokens: int | None = None,
+    ) -> None:
+        infer_registry_overlap = matched_tokens is None
+        if matched_tokens is not None:
+            if (
+                lexical_matched_tokens is not None
+                or physical_recoverable_tokens is not None
+            ):
+                raise ValueError(
+                    "legacy matched_tokens cannot be mixed with typed overlap"
+                )
+            lexical_matched_tokens = matched_tokens
+            physical_recoverable_tokens = matched_tokens
+        if lexical_matched_tokens is None or physical_recoverable_tokens is None:
+            raise ValueError(
+                "planner observations require lexical and physical overlap"
+            )
+        if lexical_matched_tokens < 0 or physical_recoverable_tokens < 0:
+            raise ValueError("planner overlap lengths must be non-negative")
         self.telemetry.opportunities += 1
         self._epoch_opportunities += 1
         block_size = self.runtime.block.factor_block_size
         chain_tokens = len(token_ids) - len(token_ids) % block_size
-        regular_tokens = matched_tokens - matched_tokens % block_size
         if chain_tokens >= block_size:
             chain = self.resolve_chain(token_ids, chain_tokens, extra_key)
         else:
             chain = None
-        if chain is not None and regular_tokens >= block_size:
-            overlap_edges = min(regular_tokens // block_size, chain.num_edges)
-            self._chains[chain.namespace].estimator.observe_overlap(
-                overlap_edges
+        if chain is not None:
+            state = self._chains[chain.namespace]
+            registry_matched_tokens = (
+                chain.registry_matched_tokens
+                if infer_registry_overlap and state.observed_requests > 0
+                else 0
             )
-            self._chains[chain.namespace].dirty = True
+            state.observed_requests += 1
+            lexical_matched_tokens = max(
+                lexical_matched_tokens,
+                physical_recoverable_tokens,
+                registry_matched_tokens,
+            )
+            regular_lexical_tokens = (
+                lexical_matched_tokens - lexical_matched_tokens % block_size
+            )
+            regular_physical_tokens = (
+                physical_recoverable_tokens
+                - physical_recoverable_tokens % block_size
+            )
+        else:
+            regular_lexical_tokens = 0
+            regular_physical_tokens = 0
+        if chain is not None and regular_lexical_tokens >= block_size:
+            overlap_edges = min(
+                regular_lexical_tokens // block_size, chain.num_edges
+            )
+            state.estimator.observe_overlap(overlap_edges)
+            state.dirty = True
             self.telemetry.entries += 1
+            if regular_physical_tokens >= block_size:
+                self.telemetry.physical_entries += 1
+            if regular_lexical_tokens > regular_physical_tokens:
+                self.telemetry.lexical_only_entries += 1
         if self._epoch_opportunities >= self.config.epoch_opportunities:
             self._finish_epoch()
 

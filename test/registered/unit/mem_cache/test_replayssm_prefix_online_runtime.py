@@ -104,6 +104,54 @@ def test_no_hit_registers_full_chain_without_fabricating_reuse():
     assert runtime.layouts == []
 
 
+def test_registry_counts_repeat_without_fabricating_first_request_hit():
+    runtime = _Runtime()
+    service = ReplaySSMOnlinePlannerRuntime(
+        runtime=runtime,
+        compatibility=_compat(),
+        config=_config(epoch_opportunities=32),
+    )
+    tokens = _tokens(60)
+
+    for _ in range(2):
+        service.observe_request(
+            token_ids=tokens,
+            lexical_matched_tokens=0,
+            physical_recoverable_tokens=0,
+            extra_key=None,
+        )
+
+    chain = next(iter(service._chains.values()))
+    assert chain.observed_requests == 2
+    assert chain.estimator.sample_mass == 1
+    assert service.telemetry.entries == 1
+    assert service.telemetry.physical_entries == 0
+    assert service.telemetry.lexical_only_entries == 1
+
+
+def test_observation_separates_lexical_and_physical_overlap():
+    runtime = _Runtime()
+    service = ReplaySSMOnlinePlannerRuntime(
+        runtime=runtime,
+        compatibility=_compat(),
+        config=_config(epoch_opportunities=32),
+    )
+
+    service.observe_request(
+        token_ids=_tokens(65),
+        lexical_matched_tokens=48,
+        physical_recoverable_tokens=16,
+        extra_key=None,
+    )
+
+    chain = next(iter(service._chains.values()))
+    assert chain.estimator.sample_mass == 1
+    assert chain.estimator._pending[3] == 1
+    assert service.telemetry.entries == 1
+    assert service.telemetry.physical_entries == 1
+    assert service.telemetry.lexical_only_entries == 1
+
+
 def test_realized_seed_is_accounted_as_current_hbm_placement():
     runtime = _Runtime()
     service = ReplaySSMOnlinePlannerRuntime(

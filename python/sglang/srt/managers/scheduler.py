@@ -4076,12 +4076,17 @@ class Scheduler(
                 or is_health_check_generate_req(req)
             ):
                 continue
-            matched_tokens = len(req.prefix_indices)
+            physical_recoverable_tokens = len(req.prefix_indices)
+            lexical_matched_tokens = max(
+                physical_recoverable_tokens,
+                getattr(req, "replayssm_planner_lexical_matched_tokens", 0),
+            )
             observations.append(
                 (
                     req,
                     tuple(req.get_fill_ids()),
-                    matched_tokens,
+                    lexical_matched_tokens,
+                    physical_recoverable_tokens,
                     req.extra_key,
                 )
             )
@@ -4090,12 +4095,19 @@ class Scheduler(
     def _commit_replayssm_planner_observations(self, observations) -> None:
         if self.replayssm_online_planner is None:
             return
-        for req, token_ids, matched_tokens, extra_key in observations:
+        for (
+            req,
+            token_ids,
+            lexical_matched_tokens,
+            physical_recoverable_tokens,
+            extra_key,
+        ) in observations:
             if req.is_retracted or req.inflight_middle_chunks > 0:
                 continue
             self.replayssm_online_planner.observe_request(
                 token_ids=token_ids,
-                matched_tokens=matched_tokens,
+                lexical_matched_tokens=lexical_matched_tokens,
+                physical_recoverable_tokens=physical_recoverable_tokens,
                 extra_key=extra_key,
             )
             req.replayssm_planner_observed = True

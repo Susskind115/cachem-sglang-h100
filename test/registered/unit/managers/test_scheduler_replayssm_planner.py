@@ -13,7 +13,7 @@ class _Planner:
         self.observations.append(kwargs)
 
 
-def _req(rid="request", *, matched=16, inflight=0):
+def _req(rid="request", *, matched=16, lexical=None, inflight=0):
     tokens = tuple(range(64))
     return SimpleNamespace(
         rid=rid,
@@ -21,6 +21,9 @@ def _req(rid="request", *, matched=16, inflight=0):
         is_retracted=False,
         inflight_middle_chunks=inflight,
         prefix_indices=tuple(range(matched)),
+        replayssm_planner_lexical_matched_tokens=(
+            matched if lexical is None else lexical
+        ),
         get_fill_ids=lambda: tokens,
         extra_key=None,
     )
@@ -55,7 +58,8 @@ def test_scheduler_observes_completed_extend_once():
     assert scheduler.replayssm_online_planner.observations == [
         {
             "token_ids": tuple(range(64)),
-            "matched_tokens": 16,
+            "lexical_matched_tokens": 16,
+            "physical_recoverable_tokens": 16,
             "extra_key": None,
         }
     ]
@@ -90,5 +94,33 @@ def test_scheduler_counts_no_hit_opportunity_and_skips_decode_and_health():
     observations = scheduler._snapshot_replayssm_planner_observations(batch)
     scheduler._commit_replayssm_planner_observations(observations)
     assert scheduler.replayssm_online_planner.observations == [
-        {"token_ids": tuple(range(64)), "matched_tokens": 0, "extra_key": None}
+        {
+            "token_ids": tuple(range(64)),
+            "lexical_matched_tokens": 0,
+            "physical_recoverable_tokens": 0,
+            "extra_key": None,
+        }
+    ]
+
+
+def test_scheduler_preserves_lexical_overlap_beyond_physical_boundary():
+    scheduler = _scheduler()
+    req = _req(matched=16, lexical=48)
+    batch = SimpleNamespace(
+        forward_mode=ForwardMode.EXTEND,
+        reqs=[req],
+        decoding_reqs=None,
+    )
+
+    scheduler._commit_replayssm_planner_observations(
+        scheduler._snapshot_replayssm_planner_observations(batch)
+    )
+
+    assert scheduler.replayssm_online_planner.observations == [
+        {
+            "token_ids": tuple(range(64)),
+            "lexical_matched_tokens": 48,
+            "physical_recoverable_tokens": 16,
+            "extra_key": None,
+        }
     ]
