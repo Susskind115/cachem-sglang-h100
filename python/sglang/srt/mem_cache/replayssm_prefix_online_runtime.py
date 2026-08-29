@@ -342,7 +342,9 @@ class ReplaySSMOnlinePlannerRuntime:
                     ),
                     "predicted_restore_cost": (
                         None
-                        if plan is None or profile is None
+                        if plan is None
+                        or profile is None
+                        or len(plan.node_state) != len(profile.probabilities)
                         else self._evaluate_plan(profile, plan)
                     ),
                     "desired_objects": len(desired_keys),
@@ -396,6 +398,9 @@ class ReplaySSMOnlinePlannerRuntime:
             if len(tokens) > len(state.token_ids):
                 state.token_ids = tokens
                 state.estimator.extend_num_edges(regular_tokens // block_size)
+                self._extend_current_plan(
+                    state.namespace, state.estimator.num_edges
+                )
         else:
             namespace_seed = (
                 f"{self.compatibility!r}:{extra_key!r}:"
@@ -418,6 +423,20 @@ class ReplaySSMOnlinePlannerRuntime:
             token_ids=state.token_ids,
             num_edges=len(state.token_ids) // block_size,
             registry_matched_tokens=registry_matched_tokens,
+        )
+
+    def _extend_current_plan(self, namespace: str, num_edges: int) -> None:
+        plan = self._current_plans.get(namespace)
+        if plan is None or len(plan.node_state) >= num_edges + 1:
+            return
+        extension = num_edges + 1 - len(plan.node_state)
+        self._current_plans[namespace] = replace(
+            plan,
+            node_state=plan.node_state + (None,) * extension,
+            edge_mode=(
+                plan.edge_mode
+                + (ReplaySSMEdgeMode.RECOMPUTE,) * extension
+            ),
         )
 
     def register_seed_plan(

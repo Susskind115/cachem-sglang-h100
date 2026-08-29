@@ -5,6 +5,10 @@ from sglang.srt.mem_cache.replayssm_prefix_online_runtime import (
     ReplaySSMOnlinePlannerRuntime,
     ReplaySSMOnlinePlannerRuntimeConfig,
 )
+from sglang.srt.mem_cache.replayssm_prefix_planner import (
+    ReplaySSMEdgeMode,
+    ReplaySSMStateTier,
+)
 from sglang.srt.mem_cache.replayssm_prefix_runtime import (
     ReplaySSMCompatibilityKey,
     ReplaySSMDesiredLayoutStore,
@@ -495,6 +499,31 @@ def test_chain_registry_splits_divergent_lineages_and_extends_compatible_one():
     divergent = base[:16] + _tokens(900)[:16]
     branch = service.resolve_chain(divergent, 32, None)
     assert branch.namespace != first.namespace
+
+
+def test_chain_extension_preserves_seed_placement_and_adds_recompute_tail():
+    runtime = _Runtime()
+    service = ReplaySSMOnlinePlannerRuntime(
+        runtime=runtime,
+        compatibility=_compat(),
+        config=_config(hbm_budget_bytes=64, hbm_state_budget_bytes=64),
+    )
+    tokens = _tokens(550)
+    initial = service.resolve_chain(tokens[:32], 32, None)
+    service.register_seed_plan(
+        chain=initial,
+        node=ReplaySSMLogicalNodeId(initial.namespace, "seed", 32),
+    )
+
+    extended = service.resolve_chain(tokens, 64, None)
+
+    plan = service._current_plans[extended.namespace]
+    assert len(plan.node_state) == 5
+    assert plan.node_state[2] == ReplaySSMStateTier.HBM
+    assert plan.edge_mode[3:] == (
+        ReplaySSMEdgeMode.RECOMPUTE,
+        ReplaySSMEdgeMode.RECOMPUTE,
+    )
 
 
 def test_completed_restore_samples_update_only_next_epoch_cost_snapshot():
