@@ -46,6 +46,8 @@ class _Runtime:
     def snapshot(self):
         return SimpleNamespace(records=())
 
+    state_capacity = 0
+
 
 def _config(**overrides):
     values = {
@@ -193,6 +195,43 @@ def test_typed_observations_preview_each_entry_and_replan_at_sample_threshold():
     assert service.telemetry.last_epoch_trigger == "sample"
     assert service.telemetry.replans == 1
     assert chain.latest_profile.hit_intensity == 4 / 5
+
+
+def test_full_state_pool_triggers_pressure_replan_after_two_logical_samples():
+    runtime = _Runtime()
+    service = ReplaySSMOnlinePlannerRuntime(
+        runtime=runtime,
+        compatibility=_compat(),
+        config=_config(
+            epoch_opportunities=32,
+            min_sample_mass=8,
+            hbm_budget_bytes=64,
+            hbm_state_budget_bytes=64,
+            hbm_factor_budget_bytes=0,
+        ),
+    )
+    service._hbm_state_pool_full = lambda: True
+    tokens = _tokens(69)
+    service.observe_request(
+        token_ids=tokens,
+        lexical_matched_tokens=0,
+        physical_recoverable_tokens=0,
+        extra_key=None,
+    )
+    for _ in range(2):
+        service.observe_request(
+            token_ids=tokens,
+            lexical_matched_tokens=0,
+            physical_recoverable_tokens=0,
+            extra_key=None,
+        )
+
+    assert service.telemetry.opportunities == 3
+    assert service.telemetry.epochs == 1
+    assert service.telemetry.pressure_triggered_epochs == 1
+    assert service.telemetry.last_epoch_trigger == "pressure"
+    assert service.telemetry.replans == 1
+    assert service.telemetry.accepted_plans == 1
 
 
 def test_realized_seed_is_accounted_as_current_hbm_placement():

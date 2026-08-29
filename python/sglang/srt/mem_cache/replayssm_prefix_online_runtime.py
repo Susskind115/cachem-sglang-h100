@@ -38,6 +38,7 @@ from sglang.srt.mem_cache.replayssm_prefix_runtime import (
     ReplaySSMLogicalEdgeId,
     ReplaySSMLogicalNodeId,
     ReplaySSMReplicaKind,
+    ReplaySSMReplicaTier,
 )
 
 
@@ -86,6 +87,7 @@ class ReplaySSMOnlinePlannerRuntimeConfig:
     replan_soft_deadline_ms: float = 20.0
     replan_hard_deadline_ms: float = 50.0
     sample_replan_thresholds: tuple[int, ...] = (1, 2, 4, 8)
+    pressure_min_sample_mass: float = 2.0
 
     def __post_init__(self) -> None:
         if self.epoch_opportunities < 1:
@@ -134,6 +136,11 @@ class ReplaySSMOnlinePlannerRuntimeConfig:
             raise ValueError(
                 "sample replan thresholds must be positive and strictly increasing"
             )
+        if (
+            not math.isfinite(self.pressure_min_sample_mass)
+            or self.pressure_min_sample_mass < 1
+        ):
+            raise ValueError("pressure sample mass must be finite and positive")
 
 
 @dataclass(frozen=True)
@@ -154,6 +161,7 @@ class _ChainState:
     last_planned_epoch: int = 0
     observed_requests: int = 0
     lexical_entries: int = 0
+    pressure_triggered: bool = False
 
 
 @dataclass
@@ -165,6 +173,7 @@ class ReplaySSMOnlinePlannerTelemetry:
     profile_updates: int = 0
     epochs: int = 0
     sample_triggered_epochs: int = 0
+    pressure_triggered_epochs: int = 0
     last_epoch_trigger: str = "none"
     replans: int = 0
     fast_cold_reclaims: int = 0
@@ -522,6 +531,17 @@ class ReplaySSMOnlinePlannerRuntime:
                 self.telemetry.lexical_only_entries += 1
             if (
                 infer_registry_overlap
+                and not state.pressure_triggered
+                and regular_lexical_tokens > regular_physical_tokens
+                and state.estimator.sample_mass
+                >= self.config.pressure_min_sample_mass
+                and self._hbm_state_pool_full()
+            ):
+                state.pressure_triggered = True
+                self._finish_epoch(trigger="pressure")
+                return
+            if (
+                infer_registry_overlap
                 and state.lexical_entries in self.config.sample_replan_thresholds
                 and state.estimator.sample_mass >= self.config.min_sample_mass
             ):
@@ -538,6 +558,8 @@ class ReplaySSMOnlinePlannerRuntime:
         self.telemetry.last_epoch_trigger = trigger
         if trigger == "sample":
             self.telemetry.sample_triggered_epochs += 1
+        elif trigger == "pressure":
+            self.telemetry.pressure_triggered_epochs += 1
         self._calibrate_cost_snapshot()
         opportunities = self._epoch_opportunities
         self._epoch_opportunities = 0
@@ -550,7 +572,15 @@ class ReplaySSMOnlinePlannerRuntime:
             plan = self._current_plans.get(namespace)
             if plan is not None and self._has_persistent_objects(plan):
                 resident.append((namespace, state, profile))
-            if state.dirty and state.estimator.sample_mass >= self.config.min_sample_mass:
+            eligible_sample_mass = (
+                min(
+                    self.config.min_sample_mass,
+                    self.config.pressure_min_sample_mass,
+                )
+                if trigger == "pressure"
+                else self.config.min_sample_mass
+            )
+            if state.dirty and state.estimator.sample_mass >= eligible_sample_mass:
                 dirty_eligible.append((namespace, state, profile))
             state.dirty = False
         resident_names = {namespace for namespace, _state, _profile in resident}
@@ -600,6 +630,17 @@ class ReplaySSMOnlinePlannerRuntime:
             self._reclaim_cold_residents(active)
             return
         self._replan(active)
+
+    def _hbm_state_pool_full(self) -> bool:
+        capacity = self.runtime.state_capacity
+        if capacity < 1:
+            return False
+        resident = sum(
+            record.handle.kind == ReplaySSMReplicaKind.STATE
+            and record.handle.tier == ReplaySSMReplicaTier.HBM
+            for record in self.runtime.snapshot().records
+        )
+        return resident >= capacity
 
     def _reclaim_cold_residents(self, active) -> None:
         replan_start = time.perf_counter()
