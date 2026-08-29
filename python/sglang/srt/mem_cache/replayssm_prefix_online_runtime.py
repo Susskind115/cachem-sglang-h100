@@ -153,6 +153,7 @@ class ReplaySSMOnlinePlannerTelemetry:
     rejected_plans: int = 0
     unchanged_plans: int = 0
     layouts_published: int = 0
+    bootstrap_plans_registered: int = 0
     last_lambda_hbm: float = 0.0
     last_lambda_dram: float = 0.0
     last_hbm_bytes: int = 0
@@ -387,6 +388,42 @@ class ReplaySSMOnlinePlannerRuntime:
             token_ids=state.token_ids,
             num_edges=len(state.token_ids) // block_size,
         )
+
+    def register_seed_plan(
+        self, *, chain: ReplaySSMResolvedChain, node: ReplaySSMLogicalNodeId
+    ) -> None:
+        """Account for one realized probationary State in global planning."""
+        state = self._chains.get(chain.namespace)
+        if state is None or node.namespace != chain.namespace:
+            raise ValueError("seed State must belong to a tracked planner chain")
+        block_size = self.runtime.block.factor_block_size
+        if node.token_length % block_size:
+            raise ValueError("seed State must end on a Factor boundary")
+        boundary = node.token_length // block_size
+        num_edges = state.estimator.num_edges
+        if not 0 < boundary <= num_edges:
+            raise ValueError("seed State boundary is outside the planner chain")
+
+        node_state = [None] * (num_edges + 1)
+        edge_mode = [None] + [ReplaySSMEdgeMode.RECOMPUTE] * num_edges
+        node_state[boundary] = ReplaySSMStateTier.HBM
+        edge_mode[boundary] = None
+        previous = self._current_plans.get(chain.namespace)
+        plan = ReplaySSMDesiredPlan(
+            generation=0,
+            node_state=tuple(node_state),
+            edge_mode=tuple(edge_mode),
+            segments=(),
+            predicted_restore_cost=0.0,
+            priced_objective=0.0,
+            usage=self._costs.state_hbm_usage,
+            lambda_hbm=0.0,
+            lambda_dram=0.0,
+            workload_confidence=0.0,
+        )
+        self._current_plans[chain.namespace] = plan
+        if previous is None or not self._same_placement(previous, plan):
+            self.telemetry.bootstrap_plans_registered += 1
 
     def observe_request(self, *, token_ids, matched_tokens: int, extra_key) -> None:
         self.telemetry.opportunities += 1

@@ -8,6 +8,7 @@ from sglang.srt.mem_cache.replayssm_prefix_online_runtime import (
 from sglang.srt.mem_cache.replayssm_prefix_runtime import (
     ReplaySSMCompatibilityKey,
     ReplaySSMDesiredLayoutStore,
+    ReplaySSMLogicalNodeId,
     ReplaySSMPrefixBlockConfig,
     ReplaySSMReplicaTier,
 )
@@ -101,6 +102,26 @@ def test_no_hit_registers_full_chain_without_fabricating_reuse():
     assert service.telemetry.entries == 0
     assert service.telemetry.replans == 0
     assert runtime.layouts == []
+
+
+def test_realized_seed_is_accounted_as_current_hbm_placement():
+    runtime = _Runtime()
+    service = ReplaySSMOnlinePlannerRuntime(
+        runtime=runtime,
+        compatibility=_compat(),
+        config=_config(hbm_budget_bytes=64, hbm_state_budget_bytes=64),
+    )
+    tokens = _tokens(75)
+    chain = service.resolve_chain(tokens, len(tokens), None)
+    node = ReplaySSMLogicalNodeId(chain.namespace, "seed", len(tokens))
+
+    service.register_seed_plan(chain=chain, node=node)
+
+    plan = service._current_plans[chain.namespace]
+    assert plan.node_state[-1].value == "hbm"
+    assert plan.edge_mode[-1] is None
+    assert plan.usage.hbm_state_bytes == 64
+    assert service.telemetry.bootstrap_plans_registered == 1
 
 
 def test_hot_and_cold_chains_with_same_conditional_depth_get_different_layouts():

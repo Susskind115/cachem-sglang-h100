@@ -856,6 +856,9 @@ class ReplaySSMPrefixRuntime:
         node = ReplaySSMLogicalNodeId(chain.namespace, prefix_hash, token_length)
         binding = ReplaySSMPrefixStateBinding(node, planner.compatibility)
         if self.has_state_binding(binding):
+            register_seed = getattr(planner, "register_seed_plan", None)
+            if register_seed is not None:
+                register_seed(chain=chain, node=node)
             return binding
 
         layout = self.desired_store.get(chain.namespace, planner.compatibility)
@@ -893,7 +896,12 @@ class ReplaySSMPrefixRuntime:
             active_slot=active_slot,
         )
         self.reconcile(layout)
-        return binding if self.has_state_binding(binding) else None
+        if not self.has_state_binding(binding):
+            return None
+        register_seed = getattr(planner, "register_seed_plan", None)
+        if register_seed is not None:
+            register_seed(chain=chain, node=node)
+        return binding
 
     def has_state_binding(self, binding: ReplaySSMPrefixStateBinding) -> bool:
         return any(
