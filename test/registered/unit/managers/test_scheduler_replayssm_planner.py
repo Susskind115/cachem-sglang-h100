@@ -1,5 +1,6 @@
 from types import SimpleNamespace
 
+from sglang.srt.managers.schedule_batch import replayssm_planner_seed_boundary
 from sglang.srt.managers.scheduler import Scheduler
 from sglang.srt.model_executor.forward_batch_info import ForwardMode
 
@@ -29,6 +30,13 @@ def _scheduler():
     scheduler = Scheduler.__new__(Scheduler)
     scheduler.replayssm_online_planner = _Planner()
     return scheduler
+
+
+def test_planner_seed_boundary_is_strictly_before_prompt_end():
+    assert replayssm_planner_seed_boundary(410, 64) == 384
+    assert replayssm_planner_seed_boundary(256, 64) == 192
+    assert replayssm_planner_seed_boundary(257, 64) == 256
+    assert replayssm_planner_seed_boundary(63, 64) is None
 
 
 def test_scheduler_observes_completed_extend_once():

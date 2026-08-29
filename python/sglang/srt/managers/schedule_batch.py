@@ -936,6 +936,8 @@ class Req(ReqDllmMixin):
         self.mamba_recovery_source_key: Optional[Any] = None
         self.mamba_recovery_source_prefix_len: Optional[int] = None
         self.replayssm_prefix_state_binding: Optional[Any] = None
+        self.replayssm_seed_track_idx: Optional[torch.Tensor] = None
+        self.replayssm_seed_track_length: Optional[int] = None
         # Deferred clear: newly allocated mamba slot needs zeroing on forward stream
         self.mamba_needs_clear: bool = False
         # Lazy extra buffer: skip radix cache insert when prealloc failed at
@@ -1693,6 +1695,8 @@ class Req(ReqDllmMixin):
         self.mamba_recovery_source_key = None
         self.mamba_recovery_source_prefix_len = None
         self.replayssm_prefix_state_binding = None
+        self.replayssm_seed_track_idx = None
+        self.replayssm_seed_track_length = None
         self.mamba_needs_clear = False
         self.already_computed = 0
         assert self.kv is None, "expect it is already released"
@@ -1845,6 +1849,16 @@ class _MambaRadixCacheV2TrackEntry(NamedTuple):
     track_mask: bool
     track_index: int
     track_seqlen: int
+
+
+def replayssm_planner_seed_boundary(
+    sequence_length: int, state_stride: int
+) -> Optional[int]:
+    """Deepest aligned State that leaves at least one token to replay."""
+    if sequence_length < 1 or state_stride < 1:
+        return None
+    boundary = (sequence_length - 1) // state_stride * state_stride
+    return boundary if boundary >= state_stride else None
 
 
 def mamba_lazy_spec_in_window(
@@ -2417,6 +2431,10 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
         mamba_track_mask_cpu = []
         mamba_track_indices_cpu = []
         mamba_track_seqlens_cpu = []
+        planner_seed_tracking = (
+            not server_args.enable_mamba_extra_buffer()
+            and server_args.linear_replayssm_prefix_static_policy == "planner_v2"
+        )
 
         for i, (req, seq_len, pre_len) in enumerate(zip(reqs, seq_lens, prefix_lens)):
             assert seq_len - pre_len == req.extend_range.length
@@ -2488,6 +2506,13 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
 
             if server_args.enable_mamba_extra_buffer():
                 track_entry = self._mamba_radix_cache_v2_req_prepare_for_extend(req)
+                mamba_track_mask_cpu.append(track_entry.track_mask)
+                mamba_track_indices_cpu.append(track_entry.track_index)
+                mamba_track_seqlens_cpu.append(track_entry.track_seqlen)
+            elif planner_seed_tracking:
+                track_entry = self._replayssm_planner_seed_prepare_for_extend(
+                    req, seq_len=seq_len, prefix_len=pre_len
+                )
                 mamba_track_mask_cpu.append(track_entry.track_mask)
                 mamba_track_indices_cpu.append(track_entry.track_index)
                 mamba_track_seqlens_cpu.append(track_entry.track_seqlen)
@@ -2591,7 +2616,7 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
         self.extend_logprob_start_lens = extend_logprob_start_lens
         self.extend_input_logprob_token_ids = extend_input_logprob_token_ids
 
-        if server_args.enable_mamba_extra_buffer():
+        if server_args.enable_mamba_extra_buffer() or planner_seed_tracking:
             self.mamba_track_indices = torch.tensor(
                 mamba_track_indices_cpu,
                 dtype=torch.int64,
@@ -2710,6 +2735,34 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
             track_mask=mask,
             track_index=track_index,
             track_seqlen=mamba_track_seqlen,
+        )
+
+    def _replayssm_planner_seed_prepare_for_extend(
+        self, req: Req, *, seq_len: int, prefix_len: int
+    ) -> _MambaRadixCacheV2TrackEntry:
+        server_args = get_server_args()
+        state_stride = (
+            server_args.linear_replayssm_prefix_state_stride
+            or server_args.mamba_cache_chunk_size
+        )
+        boundary = replayssm_planner_seed_boundary(seq_len, state_stride)
+        active_index = 0 if req.mamba_pool_idx is None else int(req.mamba_pool_idx.item())
+        if (
+            req.replayssm_prefix_state_binding is not None
+            or boundary is None
+            or boundary <= prefix_len
+        ):
+            return _MambaRadixCacheV2TrackEntry(False, active_index, seq_len)
+        track_index = self.req_to_token_pool.alloc_replayssm_seed_track_slot(req)
+        if track_index is None:
+            return _MambaRadixCacheV2TrackEntry(False, active_index, seq_len)
+        req.replayssm_seed_track_length = boundary
+        # An aligned non-final boundary must select the intermediate h checkpoint,
+        # not the request's final recurrent State.
+        return _MambaRadixCacheV2TrackEntry(
+            True,
+            int(track_index.item()),
+            boundary + 1,
         )
 
     def _collect_deferred_mamba_cow_and_clear(self, reqs):

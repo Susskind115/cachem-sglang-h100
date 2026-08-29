@@ -2039,6 +2039,24 @@ class HybridReqToTokenPool(ReqToTokenPool):
         if self.mamba_pool.replayssm_is_flush is not None:
             self.mamba_pool.replayssm_is_flush[slots] = 0
 
+    def alloc_replayssm_seed_track_slot(self, req: Req) -> Optional[torch.Tensor]:
+        if req.replayssm_seed_track_idx is not None:
+            return req.replayssm_seed_track_idx
+        slots = self.mamba_allocator.alloc(1)
+        if slots is None:
+            return None
+        self._reset_replayssm_checkpoint_slots(slots)
+        req.replayssm_seed_track_idx = slots[0]
+        return req.replayssm_seed_track_idx
+
+    def release_replayssm_seed_track_slot(self, req: Req) -> None:
+        slot = req.replayssm_seed_track_idx
+        if slot is None:
+            return
+        self.mamba_allocator.free(slot.view(1))
+        req.replayssm_seed_track_idx = None
+        req.replayssm_seed_track_length = None
+
     def set_mamba_ping_pong_slot(self, req: Req, idx: int, value):
         """Update a ping-pong slot value and sync the device-side mapping.
 
@@ -2090,6 +2108,7 @@ class HybridReqToTokenPool(ReqToTokenPool):
         self.free_mamba_ping_pong_buffer(
             req, mamba_ping_pong_track_buffer_to_keep
         )
+        self.release_replayssm_seed_track_slot(req)
 
     def free_mamba_ping_pong_buffer(
         self, req: Req, buffer_to_keep: Optional[int] = None
@@ -2124,6 +2143,7 @@ class HybridReqToTokenPool(ReqToTokenPool):
         # allocates tracking slots during request admission. Keep direct abort and
         # cleanup paths leak-free even if no physical state was ever materialized.
         self.free_mamba_ping_pong_buffer(req)
+        self.release_replayssm_seed_track_slot(req)
         if self.replayssm_factor_page_allocator is not None:
             req_idx = int(req.req_pool_idx)
             page = self._replayssm_factor_page_by_req[req_idx]

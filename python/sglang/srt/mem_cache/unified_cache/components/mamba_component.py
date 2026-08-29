@@ -798,19 +798,29 @@ class MambaComponent(TreeComponent):
                 runtime is None or not runtime.has_state_binding(binding)
             ):
                 binding = None
-            if binding is None and runtime is not None:
+            track_index = getattr(req, "replayssm_seed_track_idx", None)
+            track_length = getattr(req, "replayssm_seed_track_length", None)
+            if (
+                binding is None
+                and runtime is not None
+                and track_index is not None
+                and track_length is not None
+            ):
                 token_ids = (req.origin_input_ids + req.output_ids)[:token_ids_len]
-                active_slot = int(
-                    self.cache.req_to_token_pool.translate_mamba_indices(
-                        req.mamba_pool_idx.view(1)
-                    )[0].item()
-                )
-                binding = runtime.capture_seed_state(
-                    token_ids=token_ids,
-                    token_length=token_ids_len,
-                    extra_key=req.extra_key,
-                    active_slot=active_slot,
-                )
+                try:
+                    active_slot = int(
+                        self.cache.req_to_token_pool.translate_mamba_indices(
+                            track_index.view(1)
+                        )[0].item()
+                    )
+                    binding = runtime.capture_seed_state(
+                        token_ids=token_ids,
+                        token_length=track_length,
+                        extra_key=req.extra_key,
+                        active_slot=active_slot,
+                    )
+                finally:
+                    self.cache.req_to_token_pool.release_replayssm_seed_track_slot(req)
             if binding is not None:
                 req.replayssm_prefix_state_binding = binding
                 insert_params.mamba_prefix_state_binding = binding
@@ -939,6 +949,7 @@ class MambaComponent(TreeComponent):
         insert_params: Optional[InsertParams] = None,
     ) -> None:
         if insert_params is not None and insert_params.mamba_planner_managed:
+            self.cache.req_to_token_pool.release_replayssm_seed_track_slot(req)
             if is_finished:
                 self.cache.req_to_token_pool.free_mamba_cache(req)
             return

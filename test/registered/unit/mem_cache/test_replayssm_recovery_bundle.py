@@ -91,7 +91,7 @@ def test_planner_seed_prepare_binds_logical_state_without_native_slot_copy():
         @staticmethod
         def capture_seed_state(**kwargs):
             assert kwargs["token_length"] == 64
-            assert kwargs["active_slot"] == 1
+            assert kwargs["active_slot"] == 2
             return binding
 
         @staticmethod
@@ -103,6 +103,9 @@ def test_planner_seed_prepare_binds_logical_state_without_native_slot_copy():
         translate_mamba_indices=lambda indices: indices,
         device=torch.device("cpu"),
         free_mamba_cache=lambda req: freed.append(req.mamba_pool_idx.item()),
+        release_replayssm_seed_track_slot=lambda req: setattr(
+            req, "replayssm_seed_track_idx", None
+        ),
     )
     component = object.__new__(MambaComponent)
     component.cache = SimpleNamespace(
@@ -111,17 +114,19 @@ def test_planner_seed_prepare_binds_logical_state_without_native_slot_copy():
     )
     req = SimpleNamespace(
         prefix_indices=tuple(range(32)),
-        origin_input_ids=list(range(64)),
+        origin_input_ids=list(range(70)),
         output_ids=[],
         extra_key=None,
         mamba_pool_idx=torch.tensor(1),
         mamba_logical_cursor=None,
+        replayssm_seed_track_idx=torch.tensor(2),
+        replayssm_seed_track_length=64,
     )
     params = InsertParams()
     args = SimpleNamespace(linear_replayssm_prefix_static_policy="planner_v2")
 
     with mock.patch.object(mamba_component, "get_server_args", return_value=args):
-        cache_len = component.prepare_for_caching_req(req, params, 64, True)
+        cache_len = component.prepare_for_caching_req(req, params, 70, True)
 
     assert cache_len == 64
     assert params.mamba_prefix_state_binding == binding
