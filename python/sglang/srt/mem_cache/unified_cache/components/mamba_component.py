@@ -800,13 +800,17 @@ class MambaComponent(TreeComponent):
                 binding = None
             track_index = getattr(req, "replayssm_seed_track_idx", None)
             track_length = getattr(req, "replayssm_seed_track_length", None)
+            should_advance_seed = (
+                track_length is not None
+                and (binding is None or track_length > binding.node.token_length)
+            )
             if (
-                binding is None
+                should_advance_seed
                 and runtime is not None
                 and track_index is not None
-                and track_length is not None
             ):
                 token_ids = (req.origin_input_ids + req.output_ids)[:token_ids_len]
+                previous_binding = binding
                 try:
                     active_slot = int(
                         self.cache.req_to_token_pool.translate_mamba_indices(
@@ -819,6 +823,13 @@ class MambaComponent(TreeComponent):
                         extra_key=req.extra_key,
                         active_slot=active_slot,
                     )
+                    if binding is None:
+                        binding = (
+                            previous_binding
+                            if previous_binding is not None
+                            and runtime.has_state_binding(previous_binding)
+                            else None
+                        )
                 finally:
                     self.cache.req_to_token_pool.release_replayssm_seed_track_slot(req)
             if binding is not None:

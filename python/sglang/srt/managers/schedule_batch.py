@@ -2747,9 +2747,11 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
         )
         boundary = replayssm_planner_seed_boundary(seq_len, state_stride)
         active_index = 0 if req.mamba_pool_idx is None else int(req.mamba_pool_idx.item())
+        binding = req.replayssm_prefix_state_binding
+        binding_length = -1 if binding is None else binding.node.token_length
         if (
-            req.replayssm_prefix_state_binding is not None
-            or boundary is None
+            boundary is None
+            or boundary <= binding_length
             or boundary <= prefix_len
         ):
             return _MambaRadixCacheV2TrackEntry(False, active_index, seq_len)

@@ -434,6 +434,18 @@ def test_prefix_runtime_captures_planner_owned_seed_endpoint():
     assert layout.endpoint_states == frozenset({binding.node})
     assert runtime.reconcile(layout).complete
 
+    advanced = runtime.capture_seed_state(
+        token_ids=tuple(range(130)),
+        token_length=128,
+        extra_key=None,
+        active_slot=1,
+    )
+    assert advanced is not None
+    assert advanced.node.token_length == 128
+    assert runtime.has_state_binding(advanced)
+    assert not runtime.has_state_binding(binding)
+    assert len(runtime.snapshot().records) == 1
+
 
 def test_prefix_runtime_skips_undesired_or_capacity_blocked_state_capture():
     active = _state_pool(capacity=1)

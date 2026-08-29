@@ -832,7 +832,22 @@ class ReplaySSMPrefixRuntime:
                 endpoint_states=frozenset({node}),
             )
         elif node not in layout.state_replicas:
-            return None
+            seed_only = (
+                not layout.factor_replicas
+                and len(layout.state_replicas) == 1
+                and layout.endpoint_states == frozenset(layout.state_replicas)
+            )
+            if not seed_only:
+                return None
+            layout = ReplaySSMDesiredLayout(
+                epoch=self.allocate_plan_epoch(),
+                namespace=chain.namespace,
+                compatibility=planner.compatibility,
+                block=self.block,
+                state_replicas={node: frozenset({ReplaySSMReplicaTier.HBM})},
+                factor_replicas={},
+                endpoint_states=frozenset({node}),
+            )
         self.reconcile(layout)
         self.capture_desired_state(
             layout=layout,
