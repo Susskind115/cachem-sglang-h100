@@ -1757,7 +1757,10 @@ class HybridReqToTokenPool(ReqToTokenPool):
                     self._alloc_ping_pong_buffer(req)
                 mamba_ping_pong_track_buffers.append(req.mamba_ping_pong_track_buffer)
 
-        if self.replayssm_factor_page_allocator is not None and new_reqs:
+        if (
+            self.req_index_to_replayssm_factor_page_mapping is not None
+            and new_reqs
+        ):
             owners = [("request", req.rid) for req in new_reqs]
             pages = self.replayssm_factor_page_allocator.alloc_for_owners(owners)
             assert pages is not None, (
@@ -2167,7 +2170,7 @@ class HybridReqToTokenPool(ReqToTokenPool):
         # cleanup paths leak-free even if no physical state was ever materialized.
         self.free_mamba_ping_pong_buffer(req)
         self.release_replayssm_seed_track_slot(req)
-        if self.replayssm_factor_page_allocator is not None:
+        if self.req_index_to_replayssm_factor_page_mapping is not None:
             req_idx = int(req.req_pool_idx)
             page = self._replayssm_factor_page_by_req[req_idx]
             if page != -1:
@@ -2196,6 +2199,7 @@ class HybridReqToTokenPool(ReqToTokenPool):
                 self.replayssm_virtual_state_store.clear()
                 self.replayssm_recovery_bundle_pool.clear()
             self.replayssm_factor_page_allocator.clear()
+        if self.req_index_to_replayssm_factor_page_mapping is not None:
             self.req_index_to_replayssm_factor_page_mapping.zero_()
             self._replayssm_factor_page_by_req[:] = [-1] * len(
                 self._replayssm_factor_page_by_req
