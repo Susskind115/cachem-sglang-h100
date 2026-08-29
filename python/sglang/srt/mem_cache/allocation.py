@@ -283,7 +283,11 @@ def alloc_req_slots(
                 mamba_num = max(0, mamba_state_needed - mamba_available_size)
                 tree_cache.evict(EvictParams(num_tokens=0, mamba_num=mamba_num))
         factor_allocator = req_to_token_pool.replayssm_factor_page_allocator
-        if factor_allocator is not None:
+        if (
+            factor_allocator is not None
+            and req_to_token_pool.req_index_to_replayssm_factor_page_mapping
+            is not None
+        ):
             # Dynamic factor pages have an independent capacity. Bundle-backed
             # endpoints do not consume full state slots, so state pressure no
             # longer guarantees factor pressure; reclaim through the same mamba

@@ -5,6 +5,7 @@ import torch
 
 from sglang.srt.configs.mamba_utils import Mamba2CacheParams, Mamba2StateShape
 from sglang.srt.environ import envs
+from sglang.srt.mem_cache.allocation import alloc_req_slots
 from sglang.srt.mem_cache.allocator.mamba import ReplaySSMFactorPageAllocator
 from sglang.srt.mem_cache.memory_pool import HybridReqToTokenPool
 from sglang.srt.mem_cache.replayssm_prefix_physical_budget import (
@@ -786,6 +787,21 @@ def test_prefix_runtime_server_args_accept_seed_only_planner():
         envs.SGLANG_ENABLE_UNIFIED_RADIX_TREE.override(True),
     ):
         invalid._handle_linear_attn_backend()
+
+
+def test_seed_only_admission_ignores_catalog_factor_allocator():
+    pool = HybridReqToTokenPool.__new__(HybridReqToTokenPool)
+    pool.mamba_allocator = SimpleNamespace(
+        schedulable_available_size=lambda: 128
+    )
+    pool.enable_mamba_extra_buffer_lazy = False
+    pool.replayssm_factor_page_allocator = ReplaySSMFactorPageAllocator(size=1)
+    pool.req_index_to_replayssm_factor_page_mapping = None
+    pool.alloc = lambda reqs: list(range(len(reqs)))
+    reqs = [SimpleNamespace(mamba_logical_cursor=None) for _ in range(6)]
+    tree = SimpleNamespace(supports_mamba=lambda: True)
+
+    assert alloc_req_slots(pool, reqs, tree) == list(range(6))
 
 
 def test_prefix_runtime_server_args_validate_physical_hbm_budget():
