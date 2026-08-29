@@ -798,11 +798,7 @@ class MambaComponent(TreeComponent):
                 runtime is None or not runtime.has_state_binding(binding)
             ):
                 binding = None
-            if (
-                binding is None
-                and runtime is not None
-                and len(getattr(req, "prefix_indices", ())) == 0
-            ):
+            if binding is None and runtime is not None:
                 token_ids = (req.origin_input_ids + req.output_ids)[:token_ids_len]
                 active_slot = int(
                     self.cache.req_to_token_pool.translate_mamba_indices(

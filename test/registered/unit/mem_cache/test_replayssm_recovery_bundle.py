@@ -110,7 +110,7 @@ def test_planner_seed_prepare_binds_logical_state_without_native_slot_copy():
         enable_mamba_extra_buffer=False,
     )
     req = SimpleNamespace(
-        prefix_indices=(),
+        prefix_indices=tuple(range(32)),
         origin_input_ids=list(range(64)),
         output_ids=[],
         extra_key=None,
