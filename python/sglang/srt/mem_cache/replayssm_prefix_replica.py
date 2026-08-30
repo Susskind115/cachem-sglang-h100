@@ -1138,6 +1138,58 @@ class ReplaySSMPrefixRuntime:
             return None
         return edge
 
+    def match_desired_segmented_factor_capture(
+        self,
+        *,
+        binding: ReplaySSMPrefixStateBinding,
+        token_ids,
+        prefix_length: int,
+        sequence_length: int,
+    ) -> ReplaySSMLogicalEdgeId | None:
+        """Match one pending Factor crossed by a long extend from a bound State."""
+        if (
+            binding.compatibility is None
+            or prefix_length != binding.node.token_length
+            or sequence_length <= prefix_length
+            or sequence_length > len(token_ids)
+        ):
+            return None
+        layout = self.desired_store.get(binding.node.namespace, binding.compatibility)
+        if layout is None or layout.block != self.block:
+            return None
+        realized = {
+            (record.logical_id, record.compatibility)
+            for record in self._catalog.snapshot().records
+            if record.handle.kind == ReplaySSMReplicaKind.FACTOR
+        }
+        candidates = []
+        for edge, tiers in layout.factor_replicas.items():
+            if (
+                not tiers
+                or edge.parent != binding.node
+                or edge.child.token_length > sequence_length
+                or edge.token_length > self.block.factor_block_size
+                or (edge, binding.compatibility) in realized
+            ):
+                continue
+            if (
+                edge.token_length < self.block.factor_block_size
+                and edge not in layout.endpoint_factors
+            ):
+                continue
+            prefix_hash = hashlib.sha256(
+                array(
+                    "q",
+                    (
+                        int(token)
+                        for token in token_ids[: edge.child.token_length]
+                    ),
+                ).tobytes()
+            ).hexdigest()
+            if prefix_hash == edge.child.prefix_hash:
+                candidates.append(edge)
+        return min(candidates, key=lambda edge: edge.child.token_length, default=None)
+
     def offer_factor_block(
         self,
         *,

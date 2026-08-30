@@ -479,6 +479,7 @@ class ForwardBatch(ForwardBatchDeepSeekMHAMixin):
     # overwrite it. This mode is eager-only and never enters a captured graph.
     replayssm_prefix_recompute: bool = False
     replayssm_prefix_restore_requests: Optional[List[Any]] = None
+    replayssm_segmented_factor_capture_requests: Optional[List[Any]] = None
 
     # For input embeddings
     input_embeds: Optional[torch.Tensor] = None
@@ -820,13 +821,18 @@ class ForwardBatch(ForwardBatchDeepSeekMHAMixin):
         mamba_factor_capture_update_state = False
         server_args = model_runner.server_args
         replayssm_prefix_restore_requests = None
+        replayssm_segmented_factor_capture_requests = None
         if server_args.enable_linear_replayssm_prefix_runtime:
             from sglang.srt.mem_cache.replayssm_prefix_bootstrap import (
                 build_replayssm_prefix_restore_requests,
+                build_replayssm_segmented_factor_capture_requests,
             )
 
             replayssm_prefix_restore_requests = build_replayssm_prefix_restore_requests(
                 batch, model_runner
+            )
+            replayssm_segmented_factor_capture_requests = (
+                build_replayssm_segmented_factor_capture_requests(batch, model_runner)
             )
         if (
             server_args.enable_linear_replayssm_shared_checkpoint_prefix_cache
@@ -925,6 +931,9 @@ class ForwardBatch(ForwardBatchDeepSeekMHAMixin):
                 None,
             )
             or replayssm_prefix_restore_requests,
+            replayssm_segmented_factor_capture_requests=(
+                replayssm_segmented_factor_capture_requests
+            ),
             encoder_lens=batch.encoder_lens,
             encoder_out_cache_loc=batch.encoder_out_cache_loc,
             input_embeds=batch.input_embeds,

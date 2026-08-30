@@ -44,6 +44,19 @@ class ReplaySSMModelRestoreRequest:
             raise ValueError("restore payload does not cover the program target")
 
 
+@dataclass(frozen=True)
+class ReplaySSMSegmentedFactorCaptureRequest:
+    restore: ReplaySSMModelRestoreRequest
+    edge: ReplaySSMLogicalEdgeId
+
+    def __post_init__(self) -> None:
+        if self.restore.execution.program.target != self.edge.parent:
+            raise ValueError("segmented Factor capture must restore its parent State")
+        layout = self.restore.desired_layout
+        if layout is None or self.edge not in layout.factor_replicas:
+            raise ValueError("segmented Factor capture edge is not desired")
+
+
 class ReplaySSMModelRecomputeAdapter(ReplaySSMRecomputeAdapter):
     """Replay one token run through the model without overwriting attention KV."""
 
@@ -84,6 +97,18 @@ class ReplaySSMModelRecomputeAdapter(ReplaySSMRecomputeAdapter):
             cursor = edge.child
         if cursor.token_length < end.token_length:
             self._run_forward(cursor, end)
+
+    def capture_factor(
+        self, edge: ReplaySSMLogicalEdgeId, *, active_slot: int
+    ) -> None:
+        if active_slot != self.request.active_slot:
+            raise ValueError("Factor capture active State slot changed")
+        if self.request.execution.program.target != edge.parent:
+            raise ValueError("Factor capture does not start at the restored State")
+        layout = self.request.desired_layout
+        if layout is None or edge not in layout.factor_replicas:
+            raise ValueError("Factor capture edge is not present in the desired layout")
+        self._recompute_with_capture(edge.parent, edge.child)
 
     def _run_forward(
         self,

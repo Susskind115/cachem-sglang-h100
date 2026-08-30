@@ -8,6 +8,7 @@ from sglang.srt.mem_cache.allocator.mamba import ReplaySSMFactorPageAllocator
 from sglang.srt.mem_cache.replayssm_prefix_model_adapter import (
     ReplaySSMModelRecomputeAdapter,
     ReplaySSMModelRestoreRequest,
+    ReplaySSMSegmentedFactorCaptureRequest,
 )
 from sglang.srt.mem_cache.replayssm_prefix_replica import ReplaySSMPrefixRuntime
 from sglang.srt.mem_cache.replayssm_prefix_runtime import (
@@ -274,6 +275,80 @@ def test_model_runner_batches_exact_hbm_state_restore_requests():
         ("release", 2),
     ]
     assert batch.replayssm_prefix_restore_requests is None
+    assert not batch.forward_metadata_ready
+
+
+def test_model_runner_captures_segmented_factor_after_main_extend(monkeypatch):
+    events = []
+    parent = _node(8)
+    child = _node(12)
+    edge = ReplaySSMLogicalEdgeId(parent, child)
+    compatibility = _execution(target_length=8).program.compatibility
+    layout = ReplaySSMDesiredLayout(
+        epoch=2,
+        namespace="model-replay",
+        compatibility=compatibility,
+        block=ReplaySSMPrefixBlockConfig(4),
+        state_replicas={parent: frozenset({ReplaySSMReplicaTier.HBM})},
+        factor_replicas={edge: frozenset({ReplaySSMReplicaTier.HBM})},
+    )
+
+    class Execution:
+        program = _execution(target_length=8).program
+
+        def release(self):
+            events.append("release")
+
+    restore = ReplaySSMModelRestoreRequest(
+        execution=Execution(),
+        active_slot=2,
+        req_pool_index=0,
+        token_ids=torch.arange(12),
+        kv_indices=100 + torch.arange(12),
+        desired_layout=layout,
+    )
+    capture = ReplaySSMSegmentedFactorCaptureRequest(restore=restore, edge=edge)
+
+    class Runtime:
+        def execute_restore(self, execution, *, active_slot, recompute, dot_dtype):
+            events.append(("restore", active_slot))
+
+        def reconcile(self, desired):
+            events.append(("reconcile", desired.epoch))
+
+    class Runner:
+        _maybe_execute_replayssm_segmented_factor_capture = (
+            ModelRunner._maybe_execute_replayssm_segmented_factor_capture
+        )
+
+        server_args = SimpleNamespace(pp_size=1, tp_size=1)
+        req_to_token_pool = SimpleNamespace(replayssm_prefix_runtime=Runtime())
+        attn_backend = SimpleNamespace(init_forward_metadata=lambda batch: None)
+        model = SimpleNamespace(forward=lambda *args: None)
+        model_config = SimpleNamespace(model_is_mrope=False)
+        device = "cpu"
+
+    monkeypatch.setattr(
+        ReplaySSMModelRecomputeAdapter,
+        "capture_factor",
+        lambda self, candidate, *, active_slot: events.append(
+            ("capture", candidate, active_slot)
+        ),
+    )
+    batch = SimpleNamespace(
+        replayssm_segmented_factor_capture_requests=[capture],
+        forward_metadata_ready=True,
+    )
+
+    Runner()._maybe_execute_replayssm_segmented_factor_capture(batch)
+
+    assert events == [
+        ("restore", 2),
+        ("capture", edge, 2),
+        ("reconcile", 2),
+        "release",
+    ]
+    assert batch.replayssm_segmented_factor_capture_requests is None
     assert not batch.forward_metadata_ready
 
 

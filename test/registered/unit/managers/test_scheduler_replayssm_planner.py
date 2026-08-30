@@ -120,6 +120,61 @@ def test_planner_tracks_aligned_lexical_branch_before_default_endpoint_seed():
     assert req.replayssm_seed_track_length == 64
 
 
+def test_planner_reserves_scratch_for_factor_crossed_inside_long_extend():
+    binding = SimpleNamespace(node=SimpleNamespace(token_length=64))
+    edge = object()
+    calls = []
+    runtime = SimpleNamespace(
+        match_desired_state_capture=lambda **kwargs: None,
+        match_desired_segmented_factor_capture=lambda **kwargs: calls.append(kwargs)
+        or edge,
+    )
+    batch = ScheduleBatch.__new__(ScheduleBatch)
+
+    def alloc_scratch(req):
+        req.replayssm_seed_track_idx = torch.tensor(11)
+        return req.replayssm_seed_track_idx
+
+    batch.req_to_token_pool = SimpleNamespace(
+        replayssm_prefix_runtime=runtime,
+        alloc_replayssm_seed_track_slot=alloc_scratch,
+    )
+    req = SimpleNamespace(
+        mamba_pool_idx=torch.tensor(3),
+        replayssm_prefix_state_binding=binding,
+        replayssm_planner_lexical_matched_tokens=64,
+        replayssm_seed_track_idx=None,
+        replayssm_seed_track_length=None,
+        replayssm_segmented_factor_capture_edge=None,
+        get_fill_ids=lambda: tuple(range(130)),
+        extra_key=None,
+    )
+    args = SimpleNamespace(
+        linear_replayssm_prefix_state_stride=64,
+        linear_replayssm_prefix_block_size=16,
+        mamba_cache_chunk_size=256,
+    )
+
+    with mock.patch.object(schedule_batch, "get_server_args", return_value=args):
+        entry = batch._replayssm_planner_seed_prepare_for_extend(
+            req, seq_len=130, prefix_len=64
+        )
+
+    assert not entry.track_mask
+    assert entry.track_index == 3
+    assert req.replayssm_seed_track_idx.item() == 11
+    assert req.replayssm_seed_track_length is None
+    assert req.replayssm_segmented_factor_capture_edge is edge
+    assert calls == [
+        {
+            "binding": binding,
+            "token_ids": tuple(range(130)),
+            "prefix_length": 64,
+            "sequence_length": 130,
+        }
+    ]
+
+
 def test_scheduler_observes_completed_extend_once():
     scheduler = _scheduler()
     req = _req()

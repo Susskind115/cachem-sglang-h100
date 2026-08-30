@@ -923,6 +923,20 @@ class MambaComponent(TreeComponent):
                                 binding = logical_binding
                     req.replayssm_factor_capture_edge = None
                     req.replayssm_factor_capture_length = None
+                segmented_edge = getattr(
+                    req, "replayssm_segmented_factor_capture_edge", None
+                )
+                if (
+                    runtime is not None
+                    and segmented_edge is not None
+                    and segmented_edge.parent == binding.node
+                ):
+                    logical_binding = type(binding)(
+                        segmented_edge.child, binding.compatibility
+                    )
+                    if runtime.has_state_binding(logical_binding):
+                        binding = logical_binding
+                    req.replayssm_segmented_factor_capture_edge = None
                 req.replayssm_prefix_state_binding = binding
                 insert_params.mamba_prefix_state_binding = binding
                 insert_params.mamba_value = torch.zeros(

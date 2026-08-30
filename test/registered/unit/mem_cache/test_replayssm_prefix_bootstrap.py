@@ -8,6 +8,7 @@ import torch
 from sglang.srt.mem_cache.allocator.mamba import ReplaySSMFactorPageAllocator
 from sglang.srt.mem_cache.replayssm_prefix_bootstrap import (
     build_replayssm_prefix_restore_requests,
+    build_replayssm_segmented_factor_capture_requests,
     replayssm_runtime_compatibility,
 )
 from sglang.srt.mem_cache.replayssm_prefix_replica import ReplaySSMPrefixRuntime
@@ -425,6 +426,19 @@ def test_planner_state_restore_marks_exact_desired_factor_for_natural_capture():
     assert req.replayssm_factor_capture_edge == edge
     assert req.replayssm_factor_capture_length == 16
     request.execution.release()
+
+    req.replayssm_segmented_factor_capture_edge = edge
+    req.replayssm_seed_track_idx = torch.tensor(1)
+    model_runner.req_to_token_pool.req_to_token = torch.arange(80).view(1, -1)
+    captures = build_replayssm_segmented_factor_capture_requests(
+        SimpleNamespace(forward_mode=ForwardMode.EXTEND, reqs=[req]), model_runner
+    )
+    assert len(captures) == 1
+    assert captures[0].edge == edge
+    assert captures[0].restore.active_slot == 1
+    assert captures[0].restore.execution.program.target == binding.node
+    assert captures[0].restore.kv_indices.tolist() == list(range(80))
+    captures[0].restore.execution.release()
 
 
 def test_short_request_does_not_shrink_deeper_static_desired_layout():

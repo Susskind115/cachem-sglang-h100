@@ -1907,6 +1907,7 @@ class ModelRunner:
                     forward_batch, pp_proxy_tensors=pp_proxy_tensors
                 )
 
+            self._maybe_execute_replayssm_segmented_factor_capture(forward_batch)
             self._finalize_mamba_factor_continuation(forward_batch)
 
             if (
@@ -1977,6 +1978,54 @@ class ModelRunner:
                     request.execution.release()
         finally:
             forward_batch.replayssm_prefix_restore_requests = None
+            forward_batch.forward_metadata_ready = False
+
+    def _maybe_execute_replayssm_segmented_factor_capture(
+        self, forward_batch: ForwardBatch
+    ) -> None:
+        requests = forward_batch.replayssm_segmented_factor_capture_requests
+        if not requests:
+            return
+        runtime = getattr(self.req_to_token_pool, "replayssm_prefix_runtime", None)
+        if runtime is None:
+            raise RuntimeError("segmented Factor capture runtime is not initialized")
+        if self.server_args.pp_size != 1 or self.server_args.tp_size != 1:
+            raise RuntimeError("segmented Factor capture requires single-GPU execution")
+        from sglang.srt.mem_cache.replayssm_prefix_model_adapter import (
+            ReplaySSMModelRecomputeAdapter,
+        )
+
+        try:
+            for capture in requests:
+                request = capture.restore
+                adapter = ReplaySSMModelRecomputeAdapter(
+                    request=request,
+                    device=self.device,
+                    init_forward_metadata=self.attn_backend.init_forward_metadata,
+                    run_model=lambda replay_batch: self.model.forward(
+                        replay_batch.input_ids,
+                        replay_batch.positions,
+                        replay_batch,
+                    ),
+                    model_is_mrope=self.model_config.model_is_mrope,
+                    req_to_token_pool=self.req_to_token_pool,
+                    prefix_runtime=runtime,
+                )
+                try:
+                    runtime.execute_restore(
+                        request.execution,
+                        active_slot=request.active_slot,
+                        recompute=adapter,
+                        dot_dtype=torch.float32,
+                    )
+                    adapter.capture_factor(
+                        capture.edge, active_slot=request.active_slot
+                    )
+                    runtime.reconcile(request.desired_layout)
+                finally:
+                    request.execution.release()
+        finally:
+            forward_batch.replayssm_segmented_factor_capture_requests = None
             forward_batch.forward_metadata_ready = False
 
     def _preprocess_logits(

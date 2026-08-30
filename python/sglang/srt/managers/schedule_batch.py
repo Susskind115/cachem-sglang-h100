@@ -942,6 +942,7 @@ class Req(ReqDllmMixin):
         self.replayssm_seed_track_endpoint: bool = True
         self.replayssm_factor_capture_edge: Optional[Any] = None
         self.replayssm_factor_capture_length: Optional[int] = None
+        self.replayssm_segmented_factor_capture_edge: Optional[Any] = None
         # Deferred clear: newly allocated mamba slot needs zeroing on forward stream
         self.mamba_needs_clear: bool = False
         # Lazy extra buffer: skip radix cache insert when prealloc failed at
@@ -1709,6 +1710,7 @@ class Req(ReqDllmMixin):
         self.replayssm_seed_track_endpoint = True
         self.replayssm_factor_capture_edge = None
         self.replayssm_factor_capture_length = None
+        self.replayssm_segmented_factor_capture_edge = None
         self.mamba_needs_clear = False
         self.already_computed = 0
         assert self.kv is None, "expect it is already released"
@@ -2771,6 +2773,32 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
         )
         boundary = desired_boundary
         endpoint = False
+        active_index = (
+            0 if req.mamba_pool_idx is None else int(req.mamba_pool_idx.item())
+        )
+        binding = req.replayssm_prefix_state_binding
+        match_segmented = getattr(
+            runtime, "match_desired_segmented_factor_capture", None
+        )
+        factor_edge = (
+            None
+            if boundary is not None
+            or binding is None
+            or match_segmented is None
+            or seq_len - prefix_len
+            <= server_args.linear_replayssm_prefix_block_size
+            else match_segmented(
+                binding=binding,
+                token_ids=req.get_fill_ids(),
+                prefix_length=prefix_len,
+                sequence_length=seq_len,
+            )
+        )
+        if factor_edge is not None:
+            scratch = self.req_to_token_pool.alloc_replayssm_seed_track_slot(req)
+            if scratch is not None:
+                req.replayssm_segmented_factor_capture_edge = factor_edge
+                return _MambaRadixCacheV2TrackEntry(False, active_index, seq_len)
         if boundary is None:
             lexical_tokens = min(
                 int(req.replayssm_planner_lexical_matched_tokens), seq_len - 1
@@ -2781,10 +2809,6 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
         if boundary is None:
             boundary = replayssm_planner_seed_boundary(seq_len, state_stride)
             endpoint = True
-        active_index = (
-            0 if req.mamba_pool_idx is None else int(req.mamba_pool_idx.item())
-        )
-        binding = req.replayssm_prefix_state_binding
         binding_length = -1 if binding is None else binding.node.token_length
         if boundary is None or boundary <= binding_length or boundary <= prefix_len:
             return _MambaRadixCacheV2TrackEntry(False, active_index, seq_len)

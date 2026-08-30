@@ -11,6 +11,7 @@ import torch
 
 from sglang.srt.mem_cache.replayssm_prefix_model_adapter import (
     ReplaySSMModelRestoreRequest,
+    ReplaySSMSegmentedFactorCaptureRequest,
 )
 from sglang.srt.mem_cache.replayssm_prefix_runtime import (
     ReplaySSMCompatibilityKey,
@@ -246,5 +247,55 @@ def build_replayssm_prefix_restore_requests(batch, model_runner):
                 kv_indices=req.prefix_indices[:target_length].detach().clone(),
                 desired_layout=layout,
             )
+        )
+    return requests or None
+
+
+def build_replayssm_segmented_factor_capture_requests(batch, model_runner):
+    runtime = getattr(
+        model_runner.req_to_token_pool, "replayssm_prefix_runtime", None
+    )
+    if runtime is None or not batch.forward_mode.is_extend():
+        return None
+    costs = _restore_costs(model_runner, "planner_v2")
+    requests = []
+    for req in batch.reqs:
+        edge = getattr(req, "replayssm_segmented_factor_capture_edge", None)
+        scratch = getattr(req, "replayssm_seed_track_idx", None)
+        binding = getattr(req, "replayssm_prefix_state_binding", None)
+        if edge is None or scratch is None or binding is None:
+            continue
+        layout = runtime.desired_store.get(edge.parent.namespace, binding.compatibility)
+        execution = runtime.compile_state_binding_restore(binding, costs=costs)
+        if (
+            layout is None
+            or execution is None
+            or execution.program.target != edge.parent
+            or edge not in layout.factor_replicas
+        ):
+            if execution is not None:
+                execution.release()
+            req.replayssm_segmented_factor_capture_edge = None
+            continue
+        token_ids = tuple(int(token) for token in req.get_fill_ids())
+        req_index = int(req.req_pool_idx)
+        kv_indices = model_runner.req_to_token_pool.req_to_token[
+            req_index, : len(token_ids)
+        ].detach().clone()
+        active_slot = int(
+            model_runner.req_to_token_pool.translate_mamba_indices(
+                scratch.view(1)
+            )[0].item()
+        )
+        restore = ReplaySSMModelRestoreRequest(
+            execution=execution,
+            active_slot=active_slot,
+            req_pool_index=req_index,
+            token_ids=torch.tensor(token_ids, dtype=torch.int64),
+            kv_indices=kv_indices,
+            desired_layout=layout,
+        )
+        requests.append(
+            ReplaySSMSegmentedFactorCaptureRequest(restore=restore, edge=edge)
         )
     return requests or None

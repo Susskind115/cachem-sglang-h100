@@ -737,6 +737,54 @@ def test_prefix_runtime_matches_only_pending_desired_factor_on_exact_token_path(
     execution.release()
 
 
+def test_prefix_runtime_matches_pending_factor_crossed_inside_long_extend():
+    active = _state_pool(capacity=1)
+    allocator = ReplaySSMFactorPageAllocator(size=2)
+    runtime = ReplaySSMPrefixRuntime(
+        prefix_block_size=16,
+        state_stride=64,
+        state_capacity=1,
+        factor_allocator=allocator,
+        active_temporal=active.active_temporal,
+        active_conv=active.active_conv,
+    )
+    token_ids = list(range(112))
+    parent = _hashed_node("segmented-capture", token_ids, 64)
+    child = _hashed_node("segmented-capture", token_ids, 80)
+    edge = ReplaySSMLogicalEdgeId(parent, child)
+    assert runtime.capture_state(
+        node=parent, compatibility=_compat(), active_slot=1
+    ) is not None
+    layout = ReplaySSMDesiredLayout(
+        epoch=1,
+        namespace=parent.namespace,
+        compatibility=_compat(),
+        block=ReplaySSMPrefixBlockConfig(16, state_stride=64),
+        state_replicas={parent: frozenset({ReplaySSMReplicaTier.HBM})},
+        factor_replicas={edge: frozenset({ReplaySSMReplicaTier.HBM})},
+    )
+    assert runtime.reconcile(layout).pending
+
+    assert (
+        runtime.match_desired_segmented_factor_capture(
+            binding=ReplaySSMPrefixStateBinding(parent, _compat()),
+            token_ids=token_ids,
+            prefix_length=64,
+            sequence_length=112,
+        )
+        == edge
+    )
+    wrong_path = token_ids.copy()
+    wrong_path[79] = 999
+    assert (
+        runtime.match_desired_segmented_factor_capture(
+            binding=ReplaySSMPrefixStateBinding(parent, _compat()),
+            token_ids=wrong_path,
+            prefix_length=64,
+            sequence_length=112,
+        )
+        is None
+    )
 def test_prefix_runtime_skips_undesired_or_capacity_blocked_state_capture():
     active = _state_pool(capacity=1)
     runtime = ReplaySSMPrefixRuntime(
