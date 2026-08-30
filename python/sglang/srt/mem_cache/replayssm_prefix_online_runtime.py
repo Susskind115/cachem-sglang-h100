@@ -204,6 +204,7 @@ class ReplaySSMOnlinePlannerTelemetry:
     radix_retirement_attempts: int = 0
     radix_state_bindings_retired: int = 0
     radix_retirement_deferrals: int = 0
+    shared_state_retirement_rejections: int = 0
     immature_resident_deferrals: int = 0
     last_acceptance_reason: str = "none"
     calibration_samples: int = 0
@@ -1043,7 +1044,23 @@ class ReplaySSMOnlinePlannerRuntime:
         return True
 
     def _authorize_candidate_transition(self, active, candidate_plans) -> bool:
-        bindings = self._candidate_radix_state_bindings(active, candidate_plans)
+        requested_bindings = self._candidate_radix_state_bindings(
+            active, candidate_plans
+        )
+        filter_retirable = getattr(
+            self.runtime, "filter_planner_retirable_state_bindings", None
+        )
+        bindings = (
+            requested_bindings
+            if filter_retirable is None
+            else tuple(filter_retirable(requested_bindings))
+        )
+        if set(bindings) != set(requested_bindings):
+            self.telemetry.shared_state_retirement_rejections += 1
+            self.telemetry.last_acceptance_reason = (
+                "shared_state_retirement_protected"
+            )
+            return False
         allowed_state_nodes = {binding.node for binding in bindings}
         if any(
             (previous := self._current_plans.get(namespace)) is not None

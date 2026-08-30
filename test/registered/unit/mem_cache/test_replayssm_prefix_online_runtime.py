@@ -434,6 +434,44 @@ def test_online_transition_authorizes_realized_state_retirement_through_radix():
     assert service.telemetry.radix_retirement_deferrals == 0
 
 
+def test_online_transition_does_not_retire_shared_branch_state():
+    runtime = _Runtime()
+    runtime.radix_retirement_supported = True
+    service = ReplaySSMOnlinePlannerRuntime(
+        runtime=runtime,
+        compatibility=_compat(),
+        config=_config(hbm_budget_bytes=64, hbm_state_budget_bytes=64),
+    )
+    tokens = _tokens(79)
+    chain = service.resolve_chain(tokens, len(tokens), None)
+    state = service._chains[chain.namespace]
+    nodes, _edges = service._logical_chain(state)
+    service.register_seed_plan(chain=chain, node=nodes[-1])
+    current = service._current_plans[chain.namespace]
+    moved_states = list(current.node_state)
+    moved_states[-1] = None
+    moved_states[1] = ReplaySSMStateTier.HBM
+    candidate = replace(current, node_state=tuple(moved_states))
+    runtime.records = (
+        SimpleNamespace(
+            handle=SimpleNamespace(
+                kind=ReplaySSMReplicaKind.STATE,
+                tier=ReplaySSMReplicaTier.HBM,
+            ),
+            logical_id=nodes[-1],
+            compatibility=_compat(),
+        ),
+    )
+    runtime.filter_planner_retirable_state_bindings = lambda bindings: ()
+    active = ((chain.namespace, state, SimpleNamespace()),)
+
+    assert not service._authorize_candidate_transition(active, (candidate,))
+    assert runtime.radix_retirement_calls == []
+    assert runtime.records
+    assert service.telemetry.shared_state_retirement_rejections == 1
+    assert service.telemetry.last_acceptance_reason == "shared_state_retirement_protected"
+
+
 def test_hot_and_cold_chains_with_same_conditional_depth_get_different_layouts():
     runtime = _Runtime()
     service = ReplaySSMOnlinePlannerRuntime(

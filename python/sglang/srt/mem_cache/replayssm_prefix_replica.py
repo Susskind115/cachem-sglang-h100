@@ -644,6 +644,9 @@ class ReplaySSMPrefixRuntime:
         self._executor = None
         self.online_planner = None
         self._radix_binding_owner: ReplaySSMRadixBindingOwner | None = None
+        self._state_binding_is_endpoint: dict[
+            ReplaySSMPrefixStateBinding, bool
+        ] = {}
         self._next_plan_epoch = 1
         self._access_clock = 0
         self._last_access: dict[object, int] = {}
@@ -799,7 +802,16 @@ class ReplaySSMPrefixRuntime:
                 ReplaySSMReplicaUpdate(retires=handles),
                 expected_epoch=self._catalog.epoch,
             )
+        for binding in bindings:
+            self._state_binding_is_endpoint.pop(binding, None)
         return result
+
+    def filter_planner_retirable_state_bindings(self, bindings):
+        return tuple(
+            binding
+            for binding in bindings
+            if self._state_binding_is_endpoint.get(binding, False)
+        )
 
     def allocate_plan_epoch(self) -> int:
         epoch = self._next_plan_epoch
@@ -837,6 +849,9 @@ class ReplaySSMPrefixRuntime:
             self._hbm_adapter.offer_state(
                 node=node, compatibility=compatibility, payload=payload
             )
+            self._state_binding_is_endpoint[
+                ReplaySSMPrefixStateBinding(node, compatibility)
+            ] = False
             self._telemetry["state_captures"] += 1
         return payload
 
@@ -852,6 +867,8 @@ class ReplaySSMPrefixRuntime:
             self._hbm_adapter.offer_state(
                 node=node, compatibility=compatibility, payload=payload
             )
+            binding = ReplaySSMPrefixStateBinding(node, compatibility)
+            self._state_binding_is_endpoint.setdefault(binding, True)
             self._telemetry["endpoint_state_captures"] += 1
         return payload
 
@@ -1584,5 +1601,6 @@ class ReplaySSMPrefixRuntime:
         self._restore_index_epoch = -1
         self._restore_indexes.clear()
         self._pending_restore_measurements.clear()
+        self._state_binding_is_endpoint.clear()
         for key in self._telemetry:
             self._telemetry[key] = 0

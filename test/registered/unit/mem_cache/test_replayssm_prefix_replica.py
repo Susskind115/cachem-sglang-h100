@@ -466,6 +466,34 @@ def test_radix_owned_state_retirement_detaches_before_releasing_physical_slot():
     assert runtime._state_pool.available_size() == 1
 
 
+def test_only_endpoint_state_bindings_are_planner_retirement_candidates():
+    active = _state_pool(capacity=2)
+    runtime = ReplaySSMPrefixRuntime(
+        prefix_block_size=16,
+        state_stride=64,
+        state_capacity=2,
+        factor_allocator=ReplaySSMFactorPageAllocator(size=1),
+        active_temporal=active.active_temporal,
+        active_conv=active.active_conv,
+    )
+    shared = _node(64)
+    endpoint = _node(128)
+    assert runtime.capture_state(
+        node=shared, compatibility=_compat(), active_slot=1
+    ) is not None
+    assert runtime.capture_endpoint_state(
+        node=endpoint, compatibility=_compat(), active_slot=2
+    ) is not None
+    bindings = (
+        ReplaySSMPrefixStateBinding(shared, _compat()),
+        ReplaySSMPrefixStateBinding(endpoint, _compat()),
+    )
+
+    assert runtime.filter_planner_retirable_state_bindings(bindings) == (
+        bindings[1],
+    )
+
+
 def test_prefix_runtime_captures_planner_owned_seed_endpoint():
     active = _state_pool(capacity=1)
     runtime = ReplaySSMPrefixRuntime(
