@@ -61,6 +61,7 @@ class TritonGDNKernel(LinearAttnKernelBase):
         factor_k: torch.Tensor,
         factor_g: torch.Tensor,
         factor_page_indices: torch.Tensor,
+        update_state: bool = False,
     ) -> torch.Tensor:
         return fused_sigmoid_gating_delta_rule_update(
             A_log=A_log,
@@ -77,7 +78,7 @@ class TritonGDNKernel(LinearAttnKernelBase):
             softplus_beta=1.0,
             softplus_threshold=20.0,
             is_kda=False,
-            disable_state_update=True,
+            disable_state_update=not update_state,
             cache_factor=True,
             factor_d=factor_d,
             factor_k=factor_k,
@@ -177,9 +178,7 @@ class TritonGDNKernel(LinearAttnKernelBase):
         replayssm_force_flush = kwargs.get("replayssm_force_flush")
         replayssm_factor_page_indices = kwargs.get("replayssm_factor_page_indices")
         replayssm_logical_state = kwargs.get("replayssm_logical_state")
-        replayssm_logical_state_indices = kwargs.get(
-            "replayssm_logical_state_indices"
-        )
+        replayssm_logical_state_indices = kwargs.get("replayssm_logical_state_indices")
         replayssm_logical_mask = kwargs.get("replayssm_logical_mask")
         if (
             replayssm_d is not None

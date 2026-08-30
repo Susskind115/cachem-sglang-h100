@@ -11,11 +11,16 @@ from sglang.srt.mem_cache.base_prefix_cache import (
     MatchResult,
 )
 from sglang.srt.mem_cache.allocator.mamba import ReplaySSMFactorPageAllocator
+from sglang.srt.mem_cache.memory_pool import HybridReqToTokenPool
 from sglang.srt.mem_cache.replayssm_prefix_runtime import (
     ReplaySSMCompatibilityKey,
+    ReplaySSMDesiredLayout,
+    ReplaySSMLogicalEdgeId,
     ReplaySSMLogicalNodeId,
     ReplaySSMPrefixStateBinding,
+    ReplaySSMReplicaTier,
 )
+from sglang.srt.mem_cache.replayssm_prefix_replica import ReplaySSMPrefixRuntime
 from sglang.srt.mem_cache.replayssm_recovery_bundle import (
     ReplaySSMLogicalStatePool,
     ReplaySSMRecoveryBundlePool,
@@ -145,6 +150,115 @@ def test_planner_seed_prepare_binds_logical_state_without_native_slot_copy():
         insert_params=params,
     )
     assert freed == [1]
+
+
+def test_planner_capture_publishes_factor_while_radix_keeps_state_binding():
+    allocator = ReplaySSMFactorPageAllocator(size=2)
+    temporal = torch.zeros(1, 3, 1, 1, 1)
+    conv = [torch.zeros(1, 3, 1, 3)]
+    runtime = ReplaySSMPrefixRuntime(
+        prefix_block_size=16,
+        state_stride=64,
+        state_capacity=1,
+        factor_allocator=allocator,
+        active_temporal=temporal,
+        active_conv=conv,
+    )
+    binding = _prefix_state_binding()
+    runtime.capture_endpoint_state(
+        node=binding.node, compatibility=binding.compatibility, active_slot=1
+    )
+    child = ReplaySSMLogicalNodeId("seed-chain", "prefix-80", 80)
+    edge = ReplaySSMLogicalEdgeId(binding.node, child)
+    layout = ReplaySSMDesiredLayout(
+        epoch=1,
+        namespace="seed-chain",
+        compatibility=binding.compatibility,
+        block=runtime.block,
+        state_replicas={binding.node: frozenset({ReplaySSMReplicaTier.HBM})},
+        factor_replicas={edge: frozenset({ReplaySSMReplicaTier.HBM})},
+    )
+    runtime.reconcile(layout)
+    mutable = allocator.alloc(1, owner=("request", "capture"))
+    assert mutable is not None
+    span = allocator.freeze(mutable[0], owner=("request", "capture"), length=16)
+    req_pool = SimpleNamespace(
+        replayssm_prefix_runtime=runtime,
+        translate_mamba_indices=lambda indices: indices,
+        device=torch.device("cpu"),
+        freeze_replayssm_factor_page=lambda req, valid_length: span,
+        release_replayssm_seed_track_slot=lambda req: None,
+    )
+    component = object.__new__(MambaComponent)
+    component.cache = SimpleNamespace(
+        req_to_token_pool=req_pool,
+        enable_mamba_extra_buffer=False,
+    )
+    req = SimpleNamespace(
+        origin_input_ids=list(range(80)),
+        output_ids=[],
+        extra_key=None,
+        mamba_pool_idx=torch.tensor(1),
+        mamba_logical_cursor=None,
+        replayssm_prefix_state_binding=binding,
+        replayssm_seed_track_idx=None,
+        replayssm_seed_track_length=None,
+        replayssm_factor_capture_edge=edge,
+        replayssm_factor_capture_length=16,
+    )
+    params = InsertParams()
+    args = SimpleNamespace(linear_replayssm_prefix_static_policy="planner_v2")
+
+    with mock.patch.object(mamba_component, "get_server_args", return_value=args):
+        cache_len = component.prepare_for_caching_req(req, params, 80, True)
+
+    assert cache_len == 80
+    assert params.mamba_prefix_state_binding.node == edge.child
+    assert runtime.has_state_binding(params.mamba_prefix_state_binding)
+    assert req.replayssm_factor_capture_edge is None
+    assert runtime.telemetry().factor_block_offers == 1
+    assert runtime.telemetry().factor_replicas_hbm == 1
+
+
+def test_factor_page_rotation_is_transactional():
+    allocator = ReplaySSMFactorPageAllocator(size=2)
+    owner = ("request", "rotate")
+    old_page = allocator.alloc(1, owner=owner)[0]
+    pool = object.__new__(HybridReqToTokenPool)
+    pool.replayssm_factor_page_allocator = allocator
+    pool._replayssm_factor_page_by_req = [old_page]
+    pool._replayssm_factor_owner_by_req = [owner]
+    pool.req_index_to_replayssm_factor_page_mapping = torch.tensor(
+        [old_page], dtype=torch.int32
+    )
+    req = SimpleNamespace(req_pool_idx=0)
+
+    span = pool.rotate_replayssm_factor_page(req, valid_length=16)
+
+    assert span is not None and span.page_id == old_page
+    new_page = pool._replayssm_factor_page_by_req[0]
+    assert new_page != old_page
+    assert pool.req_index_to_replayssm_factor_page_mapping.tolist() == [new_page]
+    assert allocator.usage_counts() == {"free": 0, "mutable": 1, "frozen": 1}
+
+
+def test_factor_page_rotation_keeps_old_mapping_when_replacement_is_unavailable():
+    allocator = ReplaySSMFactorPageAllocator(size=1)
+    owner = ("request", "no-space")
+    old_page = allocator.alloc(1, owner=owner)[0]
+    pool = object.__new__(HybridReqToTokenPool)
+    pool.replayssm_factor_page_allocator = allocator
+    pool._replayssm_factor_page_by_req = [old_page]
+    pool._replayssm_factor_owner_by_req = [owner]
+    pool.req_index_to_replayssm_factor_page_mapping = torch.tensor(
+        [old_page], dtype=torch.int32
+    )
+    req = SimpleNamespace(req_pool_idx=0)
+
+    assert pool.rotate_replayssm_factor_page(req, valid_length=16) is None
+    assert pool._replayssm_factor_page_by_req == [old_page]
+    assert pool.req_index_to_replayssm_factor_page_mapping.tolist() == [old_page]
+    assert allocator.usage_counts() == {"free": 0, "mutable": 1, "frozen": 0}
 
 
 def test_planner_seed_match_allocates_restore_slot_without_native_cow():

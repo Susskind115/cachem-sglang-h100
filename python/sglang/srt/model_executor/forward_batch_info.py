@@ -473,6 +473,8 @@ class ForwardBatch(ForwardBatchDeepSeekMHAMixin):
     # Non-None keeps an exact matched checkpoint immutable while the equal-length
     # short extend publishes an endpoint-private factor page.
     mamba_factor_capture_tokens: Optional[int] = None
+    # Planner capture records Factors while advancing the ordinary active State.
+    mamba_factor_capture_update_state: bool = False
     # Internal exact-prefix recompute reads existing attention KV but must not
     # overwrite it. This mode is eager-only and never enters a captured graph.
     replayssm_prefix_recompute: bool = False
@@ -815,6 +817,7 @@ class ForwardBatch(ForwardBatchDeepSeekMHAMixin):
         seq_lens_cpu = batch.seq_lens_cpu
 
         mamba_factor_capture_tokens = None
+        mamba_factor_capture_update_state = False
         server_args = model_runner.server_args
         replayssm_prefix_restore_requests = None
         if server_args.enable_linear_replayssm_prefix_runtime:
@@ -822,8 +825,8 @@ class ForwardBatch(ForwardBatchDeepSeekMHAMixin):
                 build_replayssm_prefix_restore_requests,
             )
 
-            replayssm_prefix_restore_requests = (
-                build_replayssm_prefix_restore_requests(batch, model_runner)
+            replayssm_prefix_restore_requests = build_replayssm_prefix_restore_requests(
+                batch, model_runner
             )
         if (
             server_args.enable_linear_replayssm_shared_checkpoint_prefix_cache
@@ -846,6 +849,32 @@ class ForwardBatch(ForwardBatchDeepSeekMHAMixin):
                 )
             ):
                 mamba_factor_capture_tokens = capture_len
+        planner_capture_lens = [
+            getattr(req, "replayssm_factor_capture_length", None) for req in batch.reqs
+        ]
+        if planner_capture_lens and all(
+            length is not None for length in planner_capture_lens
+        ):
+            capture_len = planner_capture_lens[0]
+            if (
+                len(set(planner_capture_lens)) == 1
+                and 0 < capture_len <= server_args.linear_replayssm_cache_len
+                and getattr(server_args, "linear_attn_prefill_backend", None)
+                == "triton"
+                and batch.forward_mode.is_extend()
+                and not batch.forward_mode.is_target_verify()
+                and not batch.forward_mode.is_draft_extend_v2()
+            ):
+                mamba_factor_capture_tokens = capture_len
+                mamba_factor_capture_update_state = True
+            else:
+                for req in batch.reqs:
+                    req.replayssm_factor_capture_edge = None
+                    req.replayssm_factor_capture_length = None
+        elif any(length is not None for length in planner_capture_lens):
+            for req in batch.reqs:
+                req.replayssm_factor_capture_edge = None
+                req.replayssm_factor_capture_length = None
 
         # TODO(seq-lens-removal): the whole ScheduleBatch seq_lens family
         # (incl. seq_lens_sum) is slated for removal in favor of kv-committed
@@ -889,6 +918,7 @@ class ForwardBatch(ForwardBatchDeepSeekMHAMixin):
                 batch.mamba_logical_materialize_state_indices
             ),
             mamba_factor_capture_tokens=mamba_factor_capture_tokens,
+            mamba_factor_capture_update_state=mamba_factor_capture_update_state,
             replayssm_prefix_restore_requests=getattr(
                 batch,
                 "replayssm_prefix_restore_requests",

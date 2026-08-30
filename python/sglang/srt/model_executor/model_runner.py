@@ -1585,9 +1585,8 @@ class ModelRunner:
         if forward_batch.mamba_logical_cursors is not None:
             logical_pool = pool.replayssm_logical_state_pool
             logical_rows_cpu = forward_batch.mamba_logical_row_indices_cpu
-            if (
-                logical_rows_cpu is None
-                or len(logical_rows_cpu) != len(forward_batch.mamba_logical_cursors)
+            if logical_rows_cpu is None or len(logical_rows_cpu) != len(
+                forward_batch.mamba_logical_cursors
             ):
                 raise RuntimeError(
                     "logical ReplaySSM row indices must match logical cursors"
@@ -1729,9 +1728,8 @@ class ModelRunner:
         pool = self.req_to_token_pool
         assert isinstance(pool, HybridReqToTokenPool)
         logical_rows_cpu = forward_batch.mamba_logical_row_indices_cpu
-        if (
-            logical_rows_cpu is None
-            or len(logical_rows_cpu) != len(forward_batch.mamba_logical_cursors)
+        if logical_rows_cpu is None or len(logical_rows_cpu) != len(
+            forward_batch.mamba_logical_cursors
         ):
             raise RuntimeError("logical ReplaySSM row indices must match cursors")
         forward_batch.mamba_logical_row_indices = torch.tensor(
@@ -1880,6 +1878,7 @@ class ModelRunner:
             elif (
                 forward_batch.forward_mode.is_extend(include_draft_extend_v2=True)
                 and forward_batch.mamba_factor_continuation_tokens is None
+                and forward_batch.mamba_factor_capture_tokens is None
                 and not isinstance(self.prefill_cuda_graph_runner, EagerRunner)
                 and self.prefill_cuda_graph_runner is not None
                 and self.prefill_cuda_graph_runner.can_run_graph(forward_batch)

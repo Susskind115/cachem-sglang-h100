@@ -1412,21 +1412,22 @@ class HybridReqToTokenPool(ReqToTokenPool):
                 )
             else:
                 block_pages = (
-                    linear_replayssm_prefix_block_size
-                    // linear_replayssm_cache_len
+                    linear_replayssm_prefix_block_size // linear_replayssm_cache_len
                 )
-                self.replayssm_prefix_physical_budget = partition_replayssm_prefix_budget(
-                    requested_bytes=linear_replayssm_prefix_hbm_pool_budget_bytes,
-                    state_ratio=linear_replayssm_prefix_hbm_state_ratio,
-                    object_bytes=object_bytes,
-                    active_factor_reserve_pages=mamba_size,
-                    staging_factor_reserve_pages=(
-                        2 * block_pages if enable_linear_replayssm_prefix_dram else 0
-                    ),
+                self.replayssm_prefix_physical_budget = (
+                    partition_replayssm_prefix_budget(
+                        requested_bytes=linear_replayssm_prefix_hbm_pool_budget_bytes,
+                        state_ratio=linear_replayssm_prefix_hbm_state_ratio,
+                        object_bytes=object_bytes,
+                        active_factor_reserve_pages=mamba_size,
+                        staging_factor_reserve_pages=(
+                            2 * block_pages
+                            if enable_linear_replayssm_prefix_dram
+                            else 0
+                        ),
+                    )
                 )
-            prefix_state_capacity = (
-                self.replayssm_prefix_physical_budget.state_capacity
-            )
+            prefix_state_capacity = self.replayssm_prefix_physical_budget.state_capacity
             if not linear_replayssm_prefix_seed_only:
                 linear_replayssm_factor_pool_size = (
                     self.replayssm_prefix_physical_budget.total_factor_pool_pages
@@ -1581,9 +1582,7 @@ class HybridReqToTokenPool(ReqToTokenPool):
                 not enable_linear_replayssm_shared_checkpoint_prefix_cache
                 and not linear_replayssm_prefix_seed_only
             ):
-                raise ValueError(
-                    "ReplaySSM prefix runtime requires shared checkpoints"
-                )
+                raise ValueError("ReplaySSM prefix runtime requires shared checkpoints")
             if self.replayssm_factor_page_allocator is None:
                 if not linear_replayssm_prefix_seed_only:
                     raise ValueError(
@@ -1604,9 +1603,7 @@ class HybridReqToTokenPool(ReqToTokenPool):
                 else linear_replayssm_prefix_state_stride
             )
             if state_stride % linear_replayssm_prefix_block_size:
-                raise ValueError(
-                    "ReplaySSM State stride must align with Factor blocks"
-                )
+                raise ValueError("ReplaySSM State stride must align with Factor blocks")
             from sglang.srt.mem_cache.replayssm_prefix_replica import (
                 ReplaySSMPrefixRuntime,
             )
@@ -1623,14 +1620,10 @@ class HybridReqToTokenPool(ReqToTokenPool):
                 factor_g=self.mamba_pool.mamba_cache.replayssm_g,
                 conv_inputs=self.mamba_pool.mamba_cache.replayssm_conv_inputs,
                 dram_state_capacity=(
-                    dram_state_capacity
-                    if enable_linear_replayssm_prefix_dram
-                    else 0
+                    dram_state_capacity if enable_linear_replayssm_prefix_dram else 0
                 ),
                 dram_factor_capacity=(
-                    dram_factor_capacity
-                    if enable_linear_replayssm_prefix_dram
-                    else 0
+                    dram_factor_capacity if enable_linear_replayssm_prefix_dram else 0
                 ),
                 enable_dram_factor_pipeline=(
                     enable_linear_replayssm_prefix_dram_factor_pipeline
@@ -1757,10 +1750,7 @@ class HybridReqToTokenPool(ReqToTokenPool):
                     self._alloc_ping_pong_buffer(req)
                 mamba_ping_pong_track_buffers.append(req.mamba_ping_pong_track_buffer)
 
-        if (
-            self.req_index_to_replayssm_factor_page_mapping is not None
-            and new_reqs
-        ):
+        if self.req_index_to_replayssm_factor_page_mapping is not None and new_reqs:
             owners = [("request", req.rid) for req in new_reqs]
             pages = self.replayssm_factor_page_allocator.alloc_for_owners(owners)
             assert pages is not None, (
@@ -1834,6 +1824,34 @@ class HybridReqToTokenPool(ReqToTokenPool):
         self._replayssm_factor_page_by_req[req_idx] = -1
         self._replayssm_factor_owner_by_req[req_idx] = None
         self.req_index_to_replayssm_factor_page_mapping[req_idx] = 0
+        return span
+
+    def rotate_replayssm_factor_page(
+        self, req: Req, *, valid_length: int, offset: int = 0
+    ) -> Optional[ReplaySSMFactorSpan]:
+        """Freeze the current page only after reserving its mutable replacement."""
+        allocator = self.replayssm_factor_page_allocator
+        if allocator is None:
+            return None
+        req_idx = int(req.req_pool_idx)
+        old_page = self._replayssm_factor_page_by_req[req_idx]
+        owner = self._replayssm_factor_owner_by_req[req_idx]
+        if old_page == -1 or owner is None:
+            return None
+        replacement = allocator.alloc(1, owner=owner)
+        if replacement is None:
+            return None
+        try:
+            span = allocator.freeze(
+                old_page, owner=owner, offset=offset, length=valid_length
+            )
+        except Exception:
+            allocator.free(replacement)
+            raise
+        new_page = replacement[0]
+        self._replayssm_factor_page_by_req[req_idx] = new_page
+        self._replayssm_factor_owner_by_req[req_idx] = owner
+        self.req_index_to_replayssm_factor_page_mapping[req_idx] = new_page
         return span
 
     def acquire_replayssm_factor_span(self, span: ReplaySSMFactorSpan) -> None:
@@ -2131,9 +2149,7 @@ class HybridReqToTokenPool(ReqToTokenPool):
         self.mamba_allocator.free(mamba_index.unsqueeze(0))
         req.mamba_pool_idx = None
 
-        self.free_mamba_ping_pong_buffer(
-            req, mamba_ping_pong_track_buffer_to_keep
-        )
+        self.free_mamba_ping_pong_buffer(req, mamba_ping_pong_track_buffer_to_keep)
         self.release_replayssm_seed_track_slot(req)
 
     def free_mamba_ping_pong_buffer(

@@ -939,6 +939,8 @@ class Req(ReqDllmMixin):
         self.replayssm_planner_lexical_matched_tokens: int = 0
         self.replayssm_seed_track_idx: Optional[torch.Tensor] = None
         self.replayssm_seed_track_length: Optional[int] = None
+        self.replayssm_factor_capture_edge: Optional[Any] = None
+        self.replayssm_factor_capture_length: Optional[int] = None
         # Deferred clear: newly allocated mamba slot needs zeroing on forward stream
         self.mamba_needs_clear: bool = False
         # Lazy extra buffer: skip radix cache insert when prealloc failed at
@@ -1703,6 +1705,8 @@ class Req(ReqDllmMixin):
         self.replayssm_planner_lexical_matched_tokens = 0
         self.replayssm_seed_track_idx = None
         self.replayssm_seed_track_length = None
+        self.replayssm_factor_capture_edge = None
+        self.replayssm_factor_capture_length = None
         self.mamba_needs_clear = False
         self.already_computed = 0
         assert self.kv is None, "expect it is already released"
@@ -2327,9 +2331,9 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
         else:
             self.encoder_out_cache_loc = torch.cat(encoder_out_cache_loc)
 
-        assert (
-            len(self.out_cache_loc) == self.extend_num_tokens
-        ), f"Expected {len(self.out_cache_loc)}, got {self.extend_num_tokens}"
+        assert len(self.out_cache_loc) == self.extend_num_tokens, (
+            f"Expected {len(self.out_cache_loc)}, got {self.extend_num_tokens}"
+        )
 
         if self.extend_input_logprob_token_ids is not None:
             new_token_ids_parts = []
@@ -2752,14 +2756,12 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
             or server_args.mamba_cache_chunk_size
         )
         boundary = replayssm_planner_seed_boundary(seq_len, state_stride)
-        active_index = 0 if req.mamba_pool_idx is None else int(req.mamba_pool_idx.item())
+        active_index = (
+            0 if req.mamba_pool_idx is None else int(req.mamba_pool_idx.item())
+        )
         binding = req.replayssm_prefix_state_binding
         binding_length = -1 if binding is None else binding.node.token_length
-        if (
-            boundary is None
-            or boundary <= binding_length
-            or boundary <= prefix_len
-        ):
+        if boundary is None or boundary <= binding_length or boundary <= prefix_len:
             return _MambaRadixCacheV2TrackEntry(False, active_index, seq_len)
         track_index = self.req_to_token_pool.alloc_replayssm_seed_track_slot(req)
         if track_index is None:
@@ -2931,9 +2933,7 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
                         snapshot.last_auto_reserved_state_slots,
                         snapshot.last_auto_materialized,
                     )
-        track_interval = (
-            get_exec().mamba.mamba_track_interval if extra_buffer else None
-        )
+        track_interval = get_exec().mamba.mamba_track_interval if extra_buffer else None
         globally_supported = (
             equal_short_extend
             and not pool.mamba_pool.replayssm_is_kda
@@ -2947,9 +2947,7 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
             crosses_decode_track_boundary = (
                 track_interval is not None
                 and tokens == 1
-                and (
-                    logical_pool.logical_seq_len(req.mamba_logical_cursor) + tokens
-                )
+                and (logical_pool.logical_seq_len(req.mamba_logical_cursor) + tokens)
                 % track_interval
                 == 0
             )

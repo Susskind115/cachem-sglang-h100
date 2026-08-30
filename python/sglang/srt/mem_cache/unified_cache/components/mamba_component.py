@@ -167,8 +167,7 @@ class MambaComponent(TreeComponent):
 
         # HiCache: evicted + backuped (host_value present) is also a valid match
         return lambda node: (
-            has_device_state(node)
-            or node.component_data[ct].host_value is not None
+            has_device_state(node) or node.component_data[ct].host_value is not None
         )
 
     def finalize_match_result_in_tree_core(
@@ -800,15 +799,10 @@ class MambaComponent(TreeComponent):
                 binding = None
             track_index = getattr(req, "replayssm_seed_track_idx", None)
             track_length = getattr(req, "replayssm_seed_track_length", None)
-            should_advance_seed = (
-                track_length is not None
-                and (binding is None or track_length > binding.node.token_length)
+            should_advance_seed = track_length is not None and (
+                binding is None or track_length > binding.node.token_length
             )
-            if (
-                should_advance_seed
-                and runtime is not None
-                and track_index is not None
-            ):
+            if should_advance_seed and runtime is not None and track_index is not None:
                 token_ids = (req.origin_input_ids + req.output_ids)[:token_ids_len]
                 previous_binding = binding
                 try:
@@ -833,6 +827,47 @@ class MambaComponent(TreeComponent):
                 finally:
                     self.cache.req_to_token_pool.release_replayssm_seed_track_slot(req)
             if binding is not None:
+                capture_edge = getattr(req, "replayssm_factor_capture_edge", None)
+                capture_length = getattr(req, "replayssm_factor_capture_length", None)
+                if (
+                    runtime is not None
+                    and capture_edge is not None
+                    and capture_length is not None
+                ):
+                    layout = runtime.desired_store.get(
+                        capture_edge.parent.namespace, binding.compatibility
+                    )
+                    if (
+                        layout is not None
+                        and capture_edge in layout.factor_replicas
+                        and capture_edge.parent == binding.node
+                    ):
+                        pool = self.cache.req_to_token_pool
+                        span = (
+                            pool.freeze_replayssm_factor_page(
+                                req, valid_length=capture_length
+                            )
+                            if is_finished
+                            else pool.rotate_replayssm_factor_page(
+                                req, valid_length=capture_length
+                            )
+                        )
+                        if span is not None:
+                            runtime.offer_factor_block(
+                                edge=capture_edge,
+                                compatibility=binding.compatibility,
+                                spans=(span,),
+                                adopt_cache_refs=True,
+                                endpoint=capture_edge in layout.endpoint_factors,
+                            )
+                            runtime.reconcile(layout)
+                            logical_binding = type(binding)(
+                                capture_edge.child, binding.compatibility
+                            )
+                            if runtime.has_state_binding(logical_binding):
+                                binding = logical_binding
+                    req.replayssm_factor_capture_edge = None
+                    req.replayssm_factor_capture_length = None
                 req.replayssm_prefix_state_binding = binding
                 insert_params.mamba_prefix_state_binding = binding
                 insert_params.mamba_value = torch.zeros(

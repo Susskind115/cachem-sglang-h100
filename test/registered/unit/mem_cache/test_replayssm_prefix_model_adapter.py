@@ -2,6 +2,8 @@ from types import SimpleNamespace
 
 import pytest
 import torch
+from sglang.srt.layers.attention.linear.kernels import gdn_triton
+from sglang.srt.layers.attention.linear.kernels.gdn_triton import TritonGDNKernel
 from sglang.srt.mem_cache.allocator.mamba import ReplaySSMFactorPageAllocator
 from sglang.srt.mem_cache.replayssm_prefix_model_adapter import (
     ReplaySSMModelRecomputeAdapter,
@@ -42,6 +44,39 @@ def _execution(target_length=12):
         expected_cost=0,
     )
     return SimpleNamespace(program=program)
+
+
+def test_triton_factor_capture_can_advance_state_while_recording_factor(monkeypatch):
+    calls = []
+    marker = object()
+
+    def capture(**kwargs):
+        calls.append(kwargs)
+        return marker
+
+    monkeypatch.setattr(gdn_triton, "fused_sigmoid_gating_delta_rule_update", capture)
+    tensor = torch.zeros(1)
+    result = TritonGDNKernel().factor_capture_extend(
+        tensor,
+        tensor,
+        tensor,
+        tensor,
+        tensor,
+        A_log=tensor,
+        dt_bias=tensor,
+        ssm_states=tensor,
+        cache_indices=tensor,
+        query_start_loc=tensor,
+        factor_d=tensor,
+        factor_k=tensor,
+        factor_g=tensor,
+        factor_page_indices=tensor,
+        update_state=True,
+    )
+
+    assert result is marker
+    assert calls[0]["cache_factor"]
+    assert not calls[0]["disable_state_update"]
 
 
 def test_model_recompute_adapter_builds_no_write_block_forward():

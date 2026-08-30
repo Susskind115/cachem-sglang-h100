@@ -1,3 +1,5 @@
+import hashlib
+from array import array
 from types import SimpleNamespace
 
 import pytest
@@ -23,6 +25,7 @@ from sglang.srt.mem_cache.replayssm_prefix_runtime import (
     ReplaySSMLogicalEdgeId,
     ReplaySSMLogicalNodeId,
     ReplaySSMPrefixBlockConfig,
+    ReplaySSMPrefixStateBinding,
     ReplaySSMRealizationManager,
     ReplaySSMReplicaCatalog,
     ReplaySSMReplicaKind,
@@ -53,6 +56,11 @@ def _edge(start, end):
     return ReplaySSMLogicalEdgeId(_node(start), _node(end))
 
 
+def _hashed_node(namespace, token_ids, length):
+    prefix_hash = hashlib.sha256(array("q", token_ids[:length]).tobytes()).hexdigest()
+    return ReplaySSMLogicalNodeId(namespace, prefix_hash, length)
+
+
 def _state_pool(capacity=2):
     temporal = torch.randn(2, 4, 3, 5, 5)
     conv = [torch.randn(2, 4, 9, 3)]
@@ -77,10 +85,7 @@ def test_state_replica_storage_has_no_unbudgeted_sentinel_tensor():
     pool = _state_pool(capacity=2)
     one_state_bytes = pool.active_temporal[:, 0].numel() * (
         pool.active_temporal.element_size()
-    ) + sum(
-        tensor[:, 0].numel() * tensor.element_size()
-        for tensor in pool.active_conv
-    )
+    ) + sum(tensor[:, 0].numel() * tensor.element_size() for tensor in pool.active_conv)
     assert pool.storage_bytes() == 2 * one_state_bytes
 
 
@@ -302,9 +307,7 @@ def test_hybrid_request_pool_allocates_prefix_runtime_only_when_enabled():
     assert budget.persistent_factor_pages == 2
     assert budget.prefix_reserved_bytes == requested
     assert partitioned.replayssm_prefix_runtime.state_capacity == 1
-    assert (
-        partitioned.replayssm_prefix_runtime.persistent_factor_page_capacity == 2
-    )
+    assert partitioned.replayssm_prefix_runtime.persistent_factor_page_capacity == 2
     assert partitioned.replayssm_factor_page_allocator.size == 6
 
     partitioned_with_staging = HybridReqToTokenPool(
@@ -346,8 +349,7 @@ def test_hybrid_request_pool_allocates_prefix_runtime_only_when_enabled():
     assert runtime.dram_factor_capacity == 7
     assert runtime._dram_state_pool.storage_bytes() == dram_budget.state_reserved_bytes
     assert (
-        runtime._dram_factor_pool.storage_bytes()
-        == dram_budget.factor_reserved_bytes
+        runtime._dram_factor_pool.storage_bytes() == dram_budget.factor_reserved_bytes
     )
 
 
@@ -414,8 +416,7 @@ def test_prefix_runtime_opportunistically_captures_desired_target_state():
     assert runtime.snapshot().records[0].logical_id == node
 
     assert (
-        runtime.capture_desired_state(layout=layout, node=node, active_slot=1)
-        is None
+        runtime.capture_desired_state(layout=layout, node=node, active_slot=1) is None
     )
 
 
@@ -470,6 +471,87 @@ def test_prefix_runtime_captures_planner_owned_seed_endpoint():
     assert len(runtime.snapshot().records) == 1
 
 
+def test_prefix_runtime_matches_only_pending_desired_factor_on_exact_token_path():
+    active = _state_pool(capacity=1)
+    allocator = ReplaySSMFactorPageAllocator(size=2)
+    runtime = ReplaySSMPrefixRuntime(
+        prefix_block_size=16,
+        state_stride=64,
+        state_capacity=1,
+        factor_allocator=allocator,
+        active_temporal=active.active_temporal,
+        active_conv=active.active_conv,
+    )
+    token_ids = list(range(80))
+    parent = _hashed_node("capture-chain", token_ids, 64)
+    child = _hashed_node("capture-chain", token_ids, 80)
+    edge = ReplaySSMLogicalEdgeId(parent, child)
+    binding = ReplaySSMPrefixStateBinding(parent, _compat())
+    assert runtime.capture_state(node=parent, compatibility=_compat(), active_slot=1)
+    layout = ReplaySSMDesiredLayout(
+        epoch=1,
+        namespace="capture-chain",
+        compatibility=_compat(),
+        block=ReplaySSMPrefixBlockConfig(16, state_stride=64),
+        state_replicas={parent: frozenset({ReplaySSMReplicaTier.HBM})},
+        factor_replicas={edge: frozenset({ReplaySSMReplicaTier.HBM})},
+    )
+    assert runtime.reconcile(layout).pending
+
+    assert (
+        runtime.match_desired_factor_capture(
+            binding=binding, token_ids=token_ids, target_length=80
+        )
+        == edge
+    )
+    wrong_path = token_ids.copy()
+    wrong_path[79] = 999
+    assert (
+        runtime.match_desired_factor_capture(
+            binding=binding, token_ids=wrong_path, target_length=80
+        )
+        is None
+    )
+    assert (
+        runtime.match_desired_factor_capture(
+            binding=binding, token_ids=token_ids, target_length=79
+        )
+        is None
+    )
+
+    span = _frozen(allocator, "captured", 16)
+    runtime.offer_factor_block(
+        edge=edge,
+        compatibility=_compat(),
+        spans=(span,),
+        adopt_cache_refs=True,
+    )
+    assert runtime.reconcile(layout).complete
+    assert any(
+        record.handle.kind == ReplaySSMReplicaKind.FACTOR and record.logical_id == edge
+        for record in runtime.snapshot().records
+    )
+    assert (
+        runtime.match_desired_factor_capture(
+            binding=binding, token_ids=token_ids, target_length=80
+        )
+        is None
+    )
+    child_binding = ReplaySSMPrefixStateBinding(child, _compat())
+    assert runtime.has_state_binding(child_binding)
+    execution = runtime.compile_state_binding_restore(
+        child_binding,
+        costs=ReplaySSMRestoreCosts(0.1, 1.0, 0.2, 0.8, 2.0),
+    )
+    assert execution is not None
+    assert [step.mode for step in execution.program.steps] == [
+        ReplaySSMRestoreMode.LOAD_STATE,
+        ReplaySSMRestoreMode.FOLD_FACTORS,
+    ]
+    assert execution.program.target == child
+    execution.release()
+
+
 def test_prefix_runtime_skips_undesired_or_capacity_blocked_state_capture():
     active = _state_pool(capacity=1)
     runtime = ReplaySSMPrefixRuntime(
@@ -491,12 +573,9 @@ def test_prefix_runtime_skips_undesired_or_capacity_blocked_state_capture():
         factor_replicas={},
     )
     assert (
-        runtime.capture_desired_state(layout=layout, node=other, active_slot=1)
-        is None
+        runtime.capture_desired_state(layout=layout, node=other, active_slot=1) is None
     )
-    occupied = runtime.capture_state(
-        node=other, compatibility=_compat(), active_slot=1
-    )
+    occupied = runtime.capture_state(node=other, compatibility=_compat(), active_slot=1)
     assert occupied is not None
     assert (
         runtime.capture_desired_state(layout=layout, node=desired, active_slot=1)
@@ -801,9 +880,7 @@ def test_prefix_runtime_server_args_accept_seed_only_planner():
 
 def test_seed_only_admission_ignores_catalog_factor_allocator():
     pool = HybridReqToTokenPool.__new__(HybridReqToTokenPool)
-    pool.mamba_allocator = SimpleNamespace(
-        schedulable_available_size=lambda: 128
-    )
+    pool.mamba_allocator = SimpleNamespace(schedulable_available_size=lambda: 128)
     pool.enable_mamba_extra_buffer_lazy = False
     pool.replayssm_factor_page_allocator = ReplaySSMFactorPageAllocator(size=1)
     pool.req_index_to_replayssm_factor_page_mapping = None

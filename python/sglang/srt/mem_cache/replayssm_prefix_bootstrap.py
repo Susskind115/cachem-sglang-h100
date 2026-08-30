@@ -60,9 +60,7 @@ def _cap_physical_hbm_layout(layout, runtime, tier):
         if factor_page_bytes == 0
         else max(1, runtime.factor_block_bytes // factor_page_bytes)
     )
-    factor_capacity = (
-        runtime.persistent_factor_page_capacity // factor_block_pages
-    )
+    factor_capacity = runtime.persistent_factor_page_capacity // factor_block_pages
     states = dict(tuple(layout.state_replicas.items())[: runtime.state_capacity])
     factors = dict(tuple(layout.factor_replicas.items())[:factor_capacity])
     return replace(
@@ -105,19 +103,20 @@ def build_replayssm_prefix_restore_requests(batch, model_runner):
     )
     requests = []
     for req in batch.reqs:
+        req.replayssm_factor_capture_edge = None
+        req.replayssm_factor_capture_length = None
         target_length = len(req.prefix_indices)
         if target_length == 0:
             continue
-        token_ids = list(req.get_fill_ids()[:target_length])
+        fill_ids = list(req.get_fill_ids())
+        token_ids = fill_ids[:target_length]
         policy_name = getattr(
             model_runner.server_args,
             "linear_replayssm_prefix_static_policy",
             ReplaySSMStaticPolicy.ALL_FACTOR.value,
         )
         native_source_key = getattr(req, "mamba_recovery_source_key", None)
-        native_source_length = getattr(
-            req, "mamba_recovery_source_prefix_len", None
-        )
+        native_source_length = getattr(req, "mamba_recovery_source_prefix_len", None)
         if (
             policy_name == "planner_v2"
             and isinstance(native_source_key, tuple)
@@ -136,6 +135,24 @@ def build_replayssm_prefix_restore_requests(batch, model_runner):
         ):
             execution = runtime.compile_state_binding_restore(binding, costs=costs)
             if execution is not None:
+                extend_range = getattr(req, "extend_range", None)
+                capture_length = 0 if extend_range is None else int(extend_range.length)
+                capture_target = target_length + capture_length
+                if (
+                    0 < capture_length <= runtime.block.factor_block_size
+                    and capture_target <= len(fill_ids)
+                ):
+                    capture_edge = runtime.match_desired_factor_capture(
+                        binding=binding,
+                        token_ids=fill_ids,
+                        target_length=capture_target,
+                    )
+                    if (
+                        capture_edge is not None
+                        and capture_edge.token_length == capture_length
+                    ):
+                        req.replayssm_factor_capture_edge = capture_edge
+                        req.replayssm_factor_capture_length = capture_length
                 active_slot = int(
                     model_runner.req_to_token_pool.translate_mamba_indices(
                         req.mamba_pool_idx.view(1)

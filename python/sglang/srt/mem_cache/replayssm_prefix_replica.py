@@ -646,6 +646,8 @@ class ReplaySSMPrefixRuntime:
         self._last_access: dict[object, int] = {}
         self._restore_index_epoch = -1
         self._restore_indexes: dict[tuple, ReplaySSMRestoreIndex] = {}
+        self._binding_path_epoch = -1
+        self._binding_paths: dict[tuple, object] = {}
         self._pending_restore_measurements: list[_PendingRestoreMeasurement] = []
         self._telemetry = {
             "state_captures": 0,
@@ -911,12 +913,136 @@ class ReplaySSMPrefixRuntime:
         return binding
 
     def has_state_binding(self, binding: ReplaySSMPrefixStateBinding) -> bool:
-        return any(
-            record.handle.kind == ReplaySSMReplicaKind.STATE
-            and record.logical_id == binding.node
+        snapshot = self._catalog.snapshot()
+        if any(
+            snapshot.find(
+                ReplaySSMReplicaKind.STATE,
+                binding.node,
+                tier,
+                binding.compatibility,
+            )
+            is not None
+            for tier in ReplaySSMReplicaTier
+        ):
+            return True
+        return self._get_binding_restore_path(snapshot, binding, None) is not None
+
+    def _get_binding_restore_path(self, snapshot, binding, costs):
+        if snapshot.epoch != self._binding_path_epoch:
+            self._binding_paths.clear()
+            self._binding_path_epoch = snapshot.epoch
+        key = binding, costs
+        if key not in self._binding_paths:
+            self._binding_paths[key] = self._binding_restore_path(
+                snapshot, binding=binding, costs=costs
+            )
+        return self._binding_paths[key]
+
+    @staticmethod
+    def _binding_restore_path(snapshot, *, binding, costs):
+        records = tuple(
+            record
+            for record in snapshot.records
+            if record.compatibility == binding.compatibility
+        )
+        memo = {}
+        visiting = set()
+
+        def state_cost(record):
+            if costs is not None:
+                return costs.state(record.handle.tier)
+            return 0.0 if record.handle.tier == ReplaySSMReplicaTier.HBM else 1.0
+
+        def factor_cost(record):
+            if costs is not None:
+                return costs.factor(record.handle.tier)
+            return 0.0 if record.handle.tier == ReplaySSMReplicaTier.HBM else 1.0
+
+        def resolve(node):
+            if node in memo:
+                return memo[node]
+            if node in visiting:
+                return None
+            visiting.add(node)
+            candidates = []
+            for record in records:
+                if (
+                    record.handle.kind == ReplaySSMReplicaKind.STATE
+                    and record.logical_id == node
+                ):
+                    candidates.append((state_cost(record), record, ()))
+            for record in records:
+                edge = record.logical_id
+                if (
+                    record.handle.kind != ReplaySSMReplicaKind.FACTOR
+                    or edge.child != node
+                ):
+                    continue
+                parent = resolve(edge.parent)
+                if parent is None:
+                    continue
+                parent_cost, state_record, factor_records = parent
+                candidates.append(
+                    (
+                        parent_cost + factor_cost(record),
+                        state_record,
+                        factor_records + (record,),
+                    )
+                )
+            visiting.remove(node)
+            result = min(
+                candidates,
+                key=lambda item: (
+                    item[0],
+                    len(item[2]),
+                    tuple(record.handle.tier.value for record in item[2]),
+                ),
+                default=None,
+            )
+            memo[node] = result
+            return result
+
+        return resolve(binding.node)
+
+    def match_desired_factor_capture(
+        self,
+        *,
+        binding: ReplaySSMPrefixStateBinding,
+        token_ids,
+        target_length: int,
+    ) -> ReplaySSMLogicalEdgeId | None:
+        """Match one exact natural-forward span to a pending desired Factor."""
+        if binding.compatibility is None or target_length <= binding.node.token_length:
+            return None
+        layout = self.desired_store.get(binding.node.namespace, binding.compatibility)
+        if layout is None or layout.block != self.block:
+            return None
+        if target_length > len(token_ids):
+            return None
+        prefix_hash = hashlib.sha256(
+            array("q", (int(token) for token in token_ids[:target_length])).tobytes()
+        ).hexdigest()
+        child = ReplaySSMLogicalNodeId(
+            binding.node.namespace, prefix_hash, target_length
+        )
+        edge = ReplaySSMLogicalEdgeId(binding.node, child)
+        if edge not in layout.factor_replicas:
+            return None
+        if edge.token_length > self.block.factor_block_size:
+            return None
+        if (
+            edge.token_length < self.block.factor_block_size
+            and edge not in layout.endpoint_factors
+        ):
+            return None
+        if any(
+            record.handle.kind == ReplaySSMReplicaKind.FACTOR
+            and record.logical_id == edge
             and record.compatibility == binding.compatibility
             for record in self._catalog.snapshot().records
-        )
+        ):
+            return None
+        return edge
 
     def offer_factor_block(
         self,
@@ -1008,46 +1134,45 @@ class ReplaySSMPrefixRuntime:
         costs: ReplaySSMRestoreCosts,
     ) -> ReplaySSMPrefixRestoreExecution | None:
         snapshot = self._catalog.snapshot()
-        record = snapshot.find(
-            ReplaySSMReplicaKind.STATE,
-            binding.node,
-            ReplaySSMReplicaTier.HBM,
-            binding.compatibility,
-        )
-        if record is None:
-            record = snapshot.find(
-                ReplaySSMReplicaKind.STATE,
-                binding.node,
-                ReplaySSMReplicaTier.DRAM,
-                binding.compatibility,
-            )
-        if record is None:
+        path = self._get_binding_restore_path(snapshot, binding, costs)
+        if path is None:
             return None
-        tier = record.handle.tier
+        expected_cost, state_record, factor_records = path
+        steps = [
+            ReplaySSMRestoreStep(
+                mode=ReplaySSMRestoreMode.LOAD_STATE,
+                start=state_record.logical_id,
+                end=state_record.logical_id,
+                tier=state_record.handle.tier,
+                replicas=(state_record.handle,),
+            )
+        ]
+        steps.extend(
+            ReplaySSMRestoreStep(
+                mode=ReplaySSMRestoreMode.FOLD_FACTORS,
+                start=record.logical_id.parent,
+                end=record.logical_id.child,
+                tier=record.handle.tier,
+                replicas=(record.handle,),
+                edges=(record.logical_id,),
+            )
+            for record in factor_records
+        )
+        handles = tuple(handle for step in steps for handle in step.replicas)
         program = ReplaySSMRestoreProgram(
             catalog_epoch=snapshot.epoch,
             compatibility=binding.compatibility,
             target=binding.node,
-            steps=(
-                ReplaySSMRestoreStep(
-                    mode=ReplaySSMRestoreMode.LOAD_STATE,
-                    start=binding.node,
-                    end=binding.node,
-                    tier=tier,
-                    replicas=(record.handle,),
-                ),
-            ),
-            expected_cost=(
-                costs.state_hbm
-                if tier == ReplaySSMReplicaTier.HBM
-                else costs.state_dram
-            ),
+            steps=tuple(steps),
+            expected_cost=expected_cost,
         )
-        lease = self._catalog.acquire_many((record.handle,))
-        self._access_clock += 1
-        self._last_access[record.handle] = self._access_clock
+        lease = self._catalog.acquire_many(handles)
+        for handle in handles:
+            self._access_clock += 1
+            self._last_access[handle] = self._access_clock
         self._telemetry["restore_compiles"] += 1
-        self._telemetry["direct_state_restore_compiles"] += 1
+        if not factor_records:
+            self._telemetry["direct_state_restore_compiles"] += 1
         return ReplaySSMPrefixRestoreExecution(program=program, lease=lease)
 
     def discard_unrealized_offers(self) -> None:
@@ -1119,7 +1244,9 @@ class ReplaySSMPrefixRuntime:
             record = next(
                 (item for item in execution.records if item.handle == handle), None
             )
-            if record is None or not isinstance(record.payload, ReplaySSMStateReplicaRef):
+            if record is None or not isinstance(
+                record.payload, ReplaySSMStateReplicaRef
+            ):
                 return False
             refs.append(record.payload)
             executions.append(execution)
@@ -1148,7 +1275,9 @@ class ReplaySSMPrefixRuntime:
             end_event = torch.cuda.Event(enable_timing=True)
             start_event.record()
         measurement = _PendingRestoreMeasurement(
-            predicted_ms=sum(execution.program.expected_cost for execution in executions),
+            predicted_ms=sum(
+                execution.program.expected_cost for execution in executions
+            ),
             start_event=start_event,
             end_event=end_event,
             wall_start=time.perf_counter(),

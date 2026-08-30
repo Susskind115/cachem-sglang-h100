@@ -1,3 +1,5 @@
+import hashlib
+from array import array
 from types import SimpleNamespace
 
 import pytest
@@ -9,7 +11,13 @@ from sglang.srt.mem_cache.replayssm_prefix_bootstrap import (
     replayssm_runtime_compatibility,
 )
 from sglang.srt.mem_cache.replayssm_prefix_replica import ReplaySSMPrefixRuntime
-from sglang.srt.mem_cache.replayssm_prefix_runtime import ReplaySSMRestoreMode
+from sglang.srt.mem_cache.replayssm_prefix_runtime import (
+    ReplaySSMDesiredLayout,
+    ReplaySSMLogicalEdgeId,
+    ReplaySSMLogicalNodeId,
+    ReplaySSMReplicaTier,
+    ReplaySSMRestoreMode,
+)
 from sglang.srt.model_executor.forward_batch_info import ForwardMode
 
 
@@ -330,6 +338,95 @@ def test_planner_owned_seed_compiles_direct_state_load():
     request.execution.release()
 
 
+def test_planner_state_restore_marks_exact_desired_factor_for_natural_capture():
+    temporal = torch.zeros(1, 2, 1, 1, 1)
+    conv = [torch.zeros(1, 2, 1, 3)]
+    runtime = ReplaySSMPrefixRuntime(
+        prefix_block_size=16,
+        state_stride=64,
+        state_capacity=1,
+        factor_allocator=ReplaySSMFactorPageAllocator(size=2),
+        active_temporal=temporal,
+        active_conv=conv,
+    )
+    server_args = SimpleNamespace(
+        enable_linear_replayssm_prefix_runtime=True,
+        linear_replayssm_prefix_static_policy="planner_v2",
+        linear_replayssm_planner_state_hbm_ms=0.1,
+        linear_replayssm_planner_state_dram_ms=1.0,
+        linear_replayssm_planner_factor_hbm_ms=0.2,
+        linear_replayssm_planner_factor_dram_ms=0.8,
+        linear_replayssm_planner_recompute_ms=2.0,
+        model_path="qwen3.5-9b",
+        mamba_ssm_dtype="float32",
+        tp_size=1,
+    )
+    model_config = SimpleNamespace(hf_config=SimpleNamespace(_commit_hash="r1"))
+    ps = SimpleNamespace(tp_rank=0)
+    compatibility = replayssm_runtime_compatibility(server_args, model_config, ps)
+    planner = SimpleNamespace(
+        compatibility=compatibility,
+        resolve_chain=lambda token_ids, matched, extra_key: SimpleNamespace(
+            namespace="planner-capture-chain"
+        ),
+    )
+    runtime.attach_online_planner(planner)
+    token_ids = list(range(80))
+    binding = runtime.capture_seed_state(
+        token_ids=token_ids,
+        token_length=64,
+        extra_key=None,
+        active_slot=1,
+    )
+    assert binding is not None
+    child = ReplaySSMLogicalNodeId(
+        binding.node.namespace,
+        hashlib.sha256(array("q", token_ids).tobytes()).hexdigest(),
+        80,
+    )
+    edge = ReplaySSMLogicalEdgeId(binding.node, child)
+    layout = ReplaySSMDesiredLayout(
+        epoch=runtime.allocate_plan_epoch(),
+        namespace=binding.node.namespace,
+        compatibility=compatibility,
+        block=runtime.block,
+        state_replicas={binding.node: frozenset({ReplaySSMReplicaTier.HBM})},
+        factor_replicas={edge: frozenset({ReplaySSMReplicaTier.HBM})},
+    )
+    runtime.reconcile(layout)
+    req = SimpleNamespace(
+        prefix_indices=1000 + torch.arange(64),
+        extend_range=SimpleNamespace(length=16),
+        get_fill_ids=lambda: token_ids,
+        extra_key=None,
+        mamba_pool_idx=torch.tensor(1),
+        req_pool_idx=0,
+        mamba_recovery_source_key=None,
+        mamba_recovery_source_prefix_len=None,
+        replayssm_prefix_state_binding=binding,
+        replayssm_factor_capture_edge=None,
+        replayssm_factor_capture_length=None,
+    )
+    model_runner = SimpleNamespace(
+        server_args=server_args,
+        model_config=model_config,
+        ps=ps,
+        req_to_token_pool=SimpleNamespace(
+            replayssm_prefix_runtime=runtime,
+            translate_mamba_indices=lambda indices: indices,
+        ),
+    )
+
+    request = build_replayssm_prefix_restore_requests(
+        SimpleNamespace(forward_mode=ForwardMode.EXTEND, reqs=[req]), model_runner
+    )[0]
+
+    assert request.execution.program.target == binding.node
+    assert req.replayssm_factor_capture_edge == edge
+    assert req.replayssm_factor_capture_length == 16
+    request.execution.release()
+
+
 def test_short_request_does_not_shrink_deeper_static_desired_layout():
     temporal = torch.zeros(1, 2, 1, 1, 1)
     conv = [torch.zeros(1, 2, 1, 3)]
@@ -376,14 +473,18 @@ def test_short_request_does_not_shrink_deeper_static_desired_layout():
     deep.execution.release()
     short = build_request(32)
     assert short.desired_layout is deep_layout
-    assert max(
-        edge.child.token_length for edge in short.desired_layout.factor_replicas
-    ) == 64
+    assert (
+        max(edge.child.token_length for edge in short.desired_layout.factor_replicas)
+        == 64
+    )
     short.execution.release()
 
     unrelated = build_request(32, list(range(100, 164)))
     assert unrelated.desired_layout.namespace != deep_layout.namespace
-    assert max(
-        edge.child.token_length for edge in unrelated.desired_layout.factor_replicas
-    ) == 32
+    assert (
+        max(
+            edge.child.token_length for edge in unrelated.desired_layout.factor_replicas
+        )
+        == 32
+    )
     unrelated.execution.release()

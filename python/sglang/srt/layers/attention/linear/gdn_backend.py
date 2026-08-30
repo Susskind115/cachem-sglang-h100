@@ -107,9 +107,7 @@ def _capture_replayssm_conv_decode(
     if logical_mask is not None:
         if logical_conv_states is None or logical_conv_indices is None:
             raise ValueError("logical conv capture requires state and indices")
-        logical_source_base = logical_conv_states[
-            logical_conv_indices.to(torch.long)
-        ]
+        logical_source_base = logical_conv_states[logical_conv_indices.to(torch.long)]
         source_base = torch.where(
             logical_mask[:, None, None], logical_source_base, source_base
         )
@@ -490,7 +488,9 @@ class GDNAttnBackend(MambaAttnBackendBase):
             valid_slots = slots[slots >= 0]
             if valid_slots.numel() > 0:
                 self.req_to_token_pool.mamba_pool.replayssm_write_pos[valid_slots] = (
-                    capture_tokens
+                    0
+                    if forward_batch.mamba_factor_capture_update_state
+                    else capture_tokens
                 )
         continuation_tokens = forward_batch.mamba_factor_continuation_tokens
         if continuation_tokens is not None:
@@ -674,14 +674,10 @@ class GDNAttnBackend(MambaAttnBackendBase):
                 query_start_loc=metadata.query_start_loc,
                 replayssm_write_pos=metadata.replayssm_write_pos,
                 replayssm_force_flush=metadata.replayssm_force_flush,
-                replayssm_factor_page_indices=(
-                    metadata.replayssm_factor_page_indices
-                ),
+                replayssm_factor_page_indices=(metadata.replayssm_factor_page_indices),
                 logical_conv_states=logical_pool.conv[0][layer_index],
                 logical_ssm_states=logical_pool.bundle_pool.temporal[layer_index],
-                logical_conv_cache_indices=(
-                    metadata.replayssm_logical_conv_indices
-                ),
+                logical_conv_cache_indices=(metadata.replayssm_logical_conv_indices),
                 logical_state_cache_indices=(
                     metadata.replayssm_logical_checkpoint_indices
                 ),
@@ -727,9 +723,7 @@ class GDNAttnBackend(MambaAttnBackendBase):
                 query_start_loc=metadata.query_start_loc,
                 replayssm_write_pos=metadata.replayssm_write_pos,
                 replayssm_force_flush=metadata.replayssm_force_flush,
-                replayssm_factor_page_indices=(
-                    metadata.replayssm_factor_page_indices
-                ),
+                replayssm_factor_page_indices=(metadata.replayssm_factor_page_indices),
             )
             if not logical:
                 self._track_mamba_state_decode(
@@ -770,9 +764,7 @@ class GDNAttnBackend(MambaAttnBackendBase):
             replayssm_force_flush=torch.zeros_like(
                 forward_batch.mamba_logical_factor_lengths
             ),
-            replayssm_factor_page_indices=(
-                forward_batch.mamba_logical_factor_pages
-            ),
+            replayssm_factor_page_indices=(forward_batch.mamba_logical_factor_pages),
         )
 
         physical_query_start = torch.arange(
@@ -830,9 +822,7 @@ class GDNAttnBackend(MambaAttnBackendBase):
         for length in extend_lens:
             starts.append(starts[-1] + length)
         token_indices = [
-            token
-            for row in rows
-            for token in range(starts[row], starts[row + 1])
+            token for row in rows for token in range(starts[row], starts[row + 1])
         ]
         subset_starts = [0]
         for row in rows:
@@ -842,9 +832,7 @@ class GDNAttnBackend(MambaAttnBackendBase):
             torch.tensor(subset_starts, dtype=torch.int32, device=device),
         )
 
-    def _build_mixed_extend_plan(
-        self, forward_batch: ForwardBatch
-    ) -> _MixedExtendPlan:
+    def _build_mixed_extend_plan(self, forward_batch: ForwardBatch) -> _MixedExtendPlan:
         logical_rows_cpu = forward_batch.mamba_logical_row_indices_cpu
         if logical_rows_cpu is None:
             raise RuntimeError("mixed logical ReplaySSM extend requires logical rows")
@@ -856,9 +844,7 @@ class GDNAttnBackend(MambaAttnBackendBase):
 
         logical_row_set = set(logical_rows_cpu)
         physical_rows_cpu = [
-            row
-            for row in range(forward_batch.batch_size)
-            if row not in logical_row_set
+            row for row in range(forward_batch.batch_size) if row not in logical_row_set
         ]
         device = forward_batch.extend_seq_lens.device
         logical_tokens, logical_query_start = self._packed_sequence_subset(
@@ -895,9 +881,7 @@ class GDNAttnBackend(MambaAttnBackendBase):
             subset_metadata.mamba_track_mask_indices = None
             subset_metadata.conv_states_mask_indices = None
             if logical:
-                subset_batch.mamba_logical_row_indices_cpu = list(
-                    range(len(rows_cpu))
-                )
+                subset_batch.mamba_logical_row_indices_cpu = list(range(len(rows_cpu)))
                 subset_batch.mamba_logical_row_indices = torch.arange(
                     len(rows_cpu), dtype=torch.long, device=device
                 )
@@ -954,8 +938,8 @@ class GDNAttnBackend(MambaAttnBackendBase):
                     and subset_batch.mamba_track_mask.any()
                 )
                 if subset_metadata.has_mamba_track_mask:
-                    subset_metadata.track_conv_indices = (
-                        self._init_track_conv_indices(query_start_loc, subset_batch)
+                    subset_metadata.track_conv_indices = self._init_track_conv_indices(
+                        query_start_loc, subset_batch
                     )
                     (
                         subset_metadata.track_ssm_h_src,
@@ -1292,6 +1276,7 @@ class GDNAttnBackend(MambaAttnBackendBase):
                 factor_k=mamba_cache_params.replayssm_k,
                 factor_g=mamba_cache_params.replayssm_g,
                 factor_page_indices=(forward_metadata.replayssm_factor_page_indices),
+                update_state=forward_batch.mamba_factor_capture_update_state,
             )
             if needs_state_gather:
                 conv_states[conv_cache_indices] = conv_states_contig
