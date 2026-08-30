@@ -260,6 +260,61 @@ def test_realized_seed_is_accounted_as_current_hbm_placement():
     assert service.telemetry.bootstrap_plans_registered == 1
 
 
+def test_immature_probationary_resident_defers_global_replan():
+    runtime = _Runtime()
+    service = ReplaySSMOnlinePlannerRuntime(
+        runtime=runtime,
+        compatibility=_compat(),
+        config=_config(
+            epoch_opportunities=2,
+            min_sample_mass=4,
+            hbm_budget_bytes=64,
+            hbm_state_budget_bytes=64,
+        ),
+    )
+    tokens = _tokens(76)
+    chain = service.resolve_chain(tokens, len(tokens), None)
+    state = service._chains[chain.namespace]
+    node = service._logical_chain(state)[0][-1]
+    service.register_seed_plan(chain=chain, node=node)
+
+    for _ in range(2):
+        service.observe_request(token_ids=tokens, matched_tokens=16, extra_key=None)
+
+    assert service.telemetry.epochs == 1
+    assert service.telemetry.replans == 0
+    assert service.telemetry.immature_resident_deferrals == 1
+    assert service.telemetry.last_acceptance_reason == "insufficient_resident_samples"
+
+
+def test_probationary_resident_deferral_is_bounded():
+    runtime = _Runtime()
+    service = ReplaySSMOnlinePlannerRuntime(
+        runtime=runtime,
+        compatibility=_compat(),
+        config=_config(
+            epoch_opportunities=2,
+            min_sample_mass=4,
+            hbm_budget_bytes=64,
+            hbm_state_budget_bytes=64,
+            resident_refresh_epochs=2,
+        ),
+    )
+    tokens = _tokens(77)
+    chain = service.resolve_chain(tokens, len(tokens), None)
+    state = service._chains[chain.namespace]
+    node = service._logical_chain(state)[0][-1]
+    service.register_seed_plan(chain=chain, node=node)
+
+    for _ in range(4):
+        service.observe_request(token_ids=tokens, matched_tokens=16, extra_key=None)
+
+    assert service.telemetry.epochs == 2
+    assert service.telemetry.immature_resident_deferrals == 1
+    assert service.telemetry.replans == 1
+    assert service.telemetry.last_acceptance_reason != "insufficient_resident_samples"
+
+
 def test_plan_transition_must_retain_current_objects_until_replacements_exist():
     state = ReplaySSMStateTier.HBM
     factor = ReplaySSMEdgeMode.FACTOR_HBM

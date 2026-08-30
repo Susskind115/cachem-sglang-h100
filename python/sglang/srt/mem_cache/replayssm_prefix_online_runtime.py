@@ -84,6 +84,7 @@ class ReplaySSMOnlinePlannerRuntimeConfig:
     global_repair_passes: int = 2
     max_price_pairs: int = 28
     resident_refresh_epochs: int = 4
+    probationary_grace_epochs: int = 1
     replan_soft_deadline_ms: float = 20.0
     replan_hard_deadline_ms: float = 50.0
     sample_replan_thresholds: tuple[int, ...] = (1, 2, 4, 8)
@@ -107,6 +108,8 @@ class ReplaySSMOnlinePlannerRuntimeConfig:
             raise ValueError("online planner typed budgets must be non-negative")
         if self.max_restore_tokens is not None and self.max_restore_tokens < 0:
             raise ValueError("maximum restore tokens must be non-negative")
+        if self.probationary_grace_epochs < 0:
+            raise ValueError("probationary grace epochs must be non-negative")
         if min(
             self.max_hot_chains,
             self.max_dirty_chains_per_epoch,
@@ -162,6 +165,7 @@ class _ChainState:
     observed_requests: int = 0
     lexical_entries: int = 0
     pressure_triggered: bool = False
+    probationary_seed_epoch: int | None = None
 
 
 @dataclass
@@ -196,6 +200,7 @@ class ReplaySSMOnlinePlannerTelemetry:
     replan_soft_overruns: int = 0
     replan_hard_rejections: int = 0
     unsafe_transition_rejections: int = 0
+    immature_resident_deferrals: int = 0
     last_acceptance_reason: str = "none"
     calibration_samples: int = 0
     mixed_calibration_samples: int = 0
@@ -473,6 +478,7 @@ class ReplaySSMOnlinePlannerRuntime:
             workload_confidence=0.0,
         )
         self._current_plans[chain.namespace] = plan
+        state.probationary_seed_epoch = self._control_epoch
         if previous is None or not self._same_placement(previous, plan):
             self.telemetry.bootstrap_plans_registered += 1
 
@@ -621,6 +627,23 @@ class ReplaySSMOnlinePlannerRuntime:
         deferred = new_dirty[len(selected_dirty) :]
         for _namespace, state, _profile in deferred:
             state.dirty = True
+        if resident and any(
+            state.probationary_seed_epoch is not None
+            and self._control_epoch - state.probationary_seed_epoch
+            <= self.config.probationary_grace_epochs
+            and profile.hit_intensity > 1e-12
+            and state.estimator.sample_mass < self.config.min_sample_mass
+            for _namespace, state, profile in resident
+        ):
+            self.telemetry.tracked_chains = len(self._chains)
+            self.telemetry.eligible_chains = len(
+                resident_names | {item[0] for item in new_dirty}
+            )
+            self.telemetry.planned_chains = 0
+            self.telemetry.deferred_dirty_chains = len(deferred)
+            self.telemetry.immature_resident_deferrals += 1
+            self.telemetry.last_acceptance_reason = "insufficient_resident_samples"
+            return
         refresh_residents = any(
             profile.hit_intensity <= 1e-12
             or self._control_epoch - state.last_planned_epoch
@@ -713,6 +736,8 @@ class ReplaySSMOnlinePlannerRuntime:
         self._last_switch_epoch = self._control_epoch
         self._has_accepted_plan = True
         self.telemetry.accepted_plans += 1
+        for _namespace, state, _profile in active:
+            state.probationary_seed_epoch = None
         self.telemetry.last_acceptance_reason = "resource_reclaim"
         self.telemetry.last_replan_ms = (
             time.perf_counter() - replan_start
@@ -844,6 +869,8 @@ class ReplaySSMOnlinePlannerRuntime:
             self.telemetry.last_acceptance_reason = "unsafe_unrealized_transition"
             return
         self.telemetry.accepted_plans += 1
+        for _namespace, state, _profile in active:
+            state.probationary_seed_epoch = None
         generation = self.runtime.allocate_plan_epoch()
         for (namespace, state, _profile), plan in zip(
             active, result.candidate.plans, strict=True
