@@ -282,6 +282,13 @@ class ReplaySSMPrefixRuntimeTelemetry:
     recompute_tokens: int
     replicas_hbm: int
     replicas_dram: int
+    state_replicas_hbm: int
+    state_replicas_dram: int
+    factor_replicas_hbm: int
+    factor_replicas_dram: int
+    factor_spans_hbm: int
+    unique_factor_pages_hbm: int
+    factor_tokens_hbm: int
     dram_factor_pipeline_sessions: int
     dram_factor_pipeline_blocks: int
     dram_factor_pipeline_fallbacks: int
@@ -1229,6 +1236,33 @@ class ReplaySSMPrefixRuntime:
 
     def telemetry(self) -> ReplaySSMPrefixRuntimeTelemetry:
         snapshot = self._catalog.snapshot()
+        state_hbm = sum(
+            record.handle.kind == ReplaySSMReplicaKind.STATE
+            and record.handle.tier == ReplaySSMReplicaTier.HBM
+            for record in snapshot.records
+        )
+        state_dram = sum(
+            record.handle.kind == ReplaySSMReplicaKind.STATE
+            and record.handle.tier == ReplaySSMReplicaTier.DRAM
+            for record in snapshot.records
+        )
+        factor_hbm_records = [
+            record
+            for record in snapshot.records
+            if record.handle.kind == ReplaySSMReplicaKind.FACTOR
+            and record.handle.tier == ReplaySSMReplicaTier.HBM
+        ]
+        factor_dram = sum(
+            record.handle.kind == ReplaySSMReplicaKind.FACTOR
+            and record.handle.tier == ReplaySSMReplicaTier.DRAM
+            for record in snapshot.records
+        )
+        factor_hbm_spans = [
+            span
+            for record in factor_hbm_records
+            if isinstance(record.payload, ReplaySSMFactorBlockRef)
+            for span in record.payload.spans
+        ]
         pipeline = (
             {"sessions": 0, "blocks": 0, "fallbacks": 0}
             if self._dram_factor_pool is None
@@ -1244,6 +1278,15 @@ class ReplaySSMPrefixRuntime:
                 record.handle.tier == ReplaySSMReplicaTier.DRAM
                 for record in snapshot.records
             ),
+            state_replicas_hbm=state_hbm,
+            state_replicas_dram=state_dram,
+            factor_replicas_hbm=len(factor_hbm_records),
+            factor_replicas_dram=factor_dram,
+            factor_spans_hbm=len(factor_hbm_spans),
+            unique_factor_pages_hbm=len(
+                {(span.page_id, span.generation) for span in factor_hbm_spans}
+            ),
+            factor_tokens_hbm=sum(span.length for span in factor_hbm_spans),
             dram_factor_pipeline_sessions=pipeline["sessions"],
             dram_factor_pipeline_blocks=pipeline["blocks"],
             dram_factor_pipeline_fallbacks=pipeline["fallbacks"],

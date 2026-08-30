@@ -531,6 +531,14 @@ def test_prefix_runtime_factor_block_survives_plan_retire_until_restore_releases
         factor_replicas={edge: frozenset({ReplaySSMReplicaTier.HBM})},
     )
     assert runtime.reconcile(desired).complete
+    resident = runtime.telemetry()
+    assert resident.state_replicas_hbm == 0
+    assert resident.state_replicas_dram == 0
+    assert resident.factor_replicas_hbm == 1
+    assert resident.factor_replicas_dram == 0
+    assert resident.factor_spans_hbm == 4
+    assert resident.unique_factor_pages_hbm == 4
+    assert resident.factor_tokens_hbm == 64
     execution = runtime.compile_restore(
         root=_node(0),
         edges=(edge,),
@@ -557,6 +565,8 @@ def test_prefix_runtime_factor_block_survives_plan_retire_until_restore_releases
     assert telemetry.factor_tokens_offered == 64
     assert telemetry.restore_compiles == 1
     assert telemetry.replicas_hbm == 0
+    assert telemetry.factor_replicas_hbm == 0
+    assert telemetry.unique_factor_pages_hbm == 0
 
 
 def test_prefix_runtime_factor_pressure_evicts_cold_replica_first():

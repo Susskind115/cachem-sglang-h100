@@ -104,6 +104,36 @@ class ReplaySSMLogicalStateHandle:
 
 
 @dataclass(frozen=True)
+class ReplaySSMVirtualStateRecord:
+    """One immutable read-only row in a virtual-state table snapshot."""
+
+    handle: ReplaySSMLogicalStateHandle
+    descriptor: ReplaySSMVirtualStateDescriptor
+    cache_refs: int
+    reader_refs: int
+
+
+@dataclass(frozen=True)
+class ReplaySSMVirtualStateTelemetry:
+    """Compact physical accounting for token-wise logical descriptors."""
+
+    logical_states: int
+    cache_refs: int
+    reader_refs: int
+    factor_span_refs: int
+    shared_factor_span_refs: int
+    unique_factor_pages: int
+    logical_factor_tokens: int
+    used_factor_slots: int
+    physical_factor_slots: int
+    factor_page_utilization: float
+    partial_span_refs: int
+    multi_span_states: int
+    endpoint_snapshot_states: int
+    base_window_states: int
+
+
+@dataclass(frozen=True)
 class ReplaySSMVirtualStateDeviceRows:
     """Fixed-width physical rows suitable for a future graph-resident table."""
 
@@ -210,6 +240,26 @@ class ReplaySSMVirtualStateTable:
 
     def available_size(self) -> int:
         return len(self._free_objects)
+
+    def snapshot(self) -> tuple[ReplaySSMVirtualStateRecord, ...]:
+        """Return immutable records for every live descriptor row."""
+        records = []
+        for object_id in range(1, self.capacity + 1):
+            descriptor = self._physical_table[object_id]
+            if descriptor is None:
+                continue
+            records.append(
+                ReplaySSMVirtualStateRecord(
+                    handle=ReplaySSMLogicalStateHandle(
+                        object_id=object_id,
+                        generation=self._generation[object_id],
+                    ),
+                    descriptor=descriptor,
+                    cache_refs=self._cache_refs[object_id],
+                    reader_refs=self._reader_refs[object_id],
+                )
+            )
+        return tuple(records)
 
     def describe_many(
         self,
@@ -442,6 +492,71 @@ class ReplaySSMVirtualStateStore:
     def clear(self) -> None:
         """Invalidate metadata during a coordinated reset of all payload pools."""
         self.table.clear()
+
+    def physical_telemetry(
+        self, *, factor_page_tokens: int
+    ) -> ReplaySSMVirtualStateTelemetry:
+        if factor_page_tokens < 1:
+            raise ValueError("Factor page token capacity must be positive")
+        records = self.table.snapshot()
+        page_intervals: dict[tuple[int, int], list[tuple[int, int]]] = {}
+        factor_span_refs = 0
+        logical_factor_tokens = 0
+        partial_span_refs = 0
+        multi_span_states = 0
+        endpoint_snapshot_states = 0
+        for record in records:
+            descriptor = record.descriptor
+            spans = descriptor.factor_spans
+            factor_span_refs += len(spans)
+            logical_factor_tokens += sum(span.length for span in spans)
+            multi_span_states += len(spans) > 1
+            endpoint_snapshot_states += (
+                descriptor.conv_recovery.kind
+                == ReplaySSMConvRecoveryKind.ENDPOINT_SNAPSHOT
+            )
+            for span in spans:
+                if span.offset < 0 or span.length < 1:
+                    raise ValueError("virtual state contains an invalid Factor span")
+                if span.offset + span.length > factor_page_tokens:
+                    raise ValueError("virtual state Factor span exceeds its page")
+                partial_span_refs += (
+                    span.offset != 0 or span.length != factor_page_tokens
+                )
+                page_intervals.setdefault((span.page_id, span.generation), []).append(
+                    (span.offset, span.offset + span.length)
+                )
+
+        used_factor_slots = 0
+        for intervals in page_intervals.values():
+            merged_end = -1
+            for start, end in sorted(intervals):
+                if start > merged_end:
+                    used_factor_slots += end - start
+                    merged_end = end
+                elif end > merged_end:
+                    used_factor_slots += end - merged_end
+                    merged_end = end
+        unique_pages = len(page_intervals)
+        physical_slots = unique_pages * factor_page_tokens
+        return ReplaySSMVirtualStateTelemetry(
+            logical_states=len(records),
+            cache_refs=sum(record.cache_refs for record in records),
+            reader_refs=sum(record.reader_refs for record in records),
+            factor_span_refs=factor_span_refs,
+            shared_factor_span_refs=factor_span_refs - unique_pages,
+            unique_factor_pages=unique_pages,
+            logical_factor_tokens=logical_factor_tokens,
+            used_factor_slots=used_factor_slots,
+            physical_factor_slots=physical_slots,
+            factor_page_utilization=(
+                0.0 if not physical_slots else used_factor_slots / physical_slots
+            ),
+            partial_span_refs=partial_span_refs,
+            multi_span_states=multi_span_states,
+            endpoint_snapshot_states=endpoint_snapshot_states,
+            base_window_states=len(records) - endpoint_snapshot_states,
+        )
 
 
 def slice_replayssm_factor_spans(

@@ -4483,6 +4483,20 @@ class Scheduler(
             ret["replayssm_prefix_runtime"] = dataclasses.asdict(
                 replayssm_runtime.telemetry()
             )
+            virtual_store = getattr(
+                self.req_to_token_pool, "replayssm_virtual_state_store", None
+            )
+            factor_d = getattr(
+                getattr(self.req_to_token_pool.mamba_pool, "mamba_cache", None),
+                "replayssm_d",
+                None,
+            )
+            if virtual_store is not None and factor_d is not None:
+                ret["replayssm_virtual_states"] = dataclasses.asdict(
+                    virtual_store.physical_telemetry(
+                        factor_page_tokens=factor_d.shape[-2]
+                    )
+                )
 
         if self.replayssm_online_planner is not None:
             ret["replayssm_planner_v2"] = (

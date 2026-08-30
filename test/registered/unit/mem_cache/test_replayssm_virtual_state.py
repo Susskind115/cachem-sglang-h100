@@ -6,6 +6,7 @@ from sglang.srt.mem_cache.replayssm_virtual_state import (
     ReplaySSMConvRecoveryDescriptor,
     ReplaySSMConvRecoveryKind,
     ReplaySSMVirtualStateDescriptor,
+    ReplaySSMVirtualStateStore,
     ReplaySSMVirtualStateTable,
     extend_replayssm_virtual_state,
     reconstruct_replayssm_conv_window,
@@ -108,6 +109,63 @@ def test_virtual_state_table_maps_stable_ids_to_fixed_device_rows():
     assert replacement.generation != handle.generation
     with pytest.raises(ValueError, match="stale"):
         table.resolve(handle)
+
+
+def test_virtual_state_snapshot_reports_unique_page_union_and_partial_spans():
+    store = ReplaySSMVirtualStateStore(
+        capacity=3,
+        max_factor_spans=2,
+        bundle_pool=None,
+        factor_allocator=None,
+    )
+    checkpoint = ReplaySSMCheckpointRef(slot_id=6, generation=4)
+    first = ReplaySSMVirtualStateDescriptor(
+        checkpoint=checkpoint,
+        factor_spans=(_span(8, 0, 7),),
+        conv_recovery=ReplaySSMConvRecoveryDescriptor(
+            kind=ReplaySSMConvRecoveryKind.BASE_WINDOW,
+            window_length=3,
+            input_spans=(_span(8, 4, 3),),
+        ),
+        pending_len=7,
+        logical_seq_len=71,
+    )
+    second = ReplaySSMVirtualStateDescriptor(
+        checkpoint=checkpoint,
+        factor_spans=(_span(8, 0, 11), _span(9, 2, 3)),
+        conv_recovery=ReplaySSMConvRecoveryDescriptor(
+            kind=ReplaySSMConvRecoveryKind.ENDPOINT_SNAPSHOT,
+            window_length=3,
+            snapshot_slot=4,
+            snapshot_generation=7,
+        ),
+        pending_len=14,
+        logical_seq_len=78,
+    )
+    first_handle = store.table.publish(first)
+    second_handle = store.table.publish(second)
+    assert first_handle is not None and second_handle is not None
+    store.table.acquire(second_handle)
+
+    snapshot = store.table.snapshot()
+    telemetry = store.physical_telemetry(factor_page_tokens=16)
+
+    assert len(snapshot) == 2
+    assert {record.handle for record in snapshot} == {first_handle, second_handle}
+    assert telemetry.logical_states == 2
+    assert telemetry.cache_refs == 2
+    assert telemetry.reader_refs == 1
+    assert telemetry.factor_span_refs == 3
+    assert telemetry.shared_factor_span_refs == 1
+    assert telemetry.unique_factor_pages == 2
+    assert telemetry.logical_factor_tokens == 21
+    assert telemetry.used_factor_slots == 14
+    assert telemetry.physical_factor_slots == 32
+    assert telemetry.factor_page_utilization == pytest.approx(14 / 32)
+    assert telemetry.partial_span_refs == 3
+    assert telemetry.multi_span_states == 1
+    assert telemetry.endpoint_snapshot_states == 1
+    assert telemetry.base_window_states == 1
 
 
 def test_factor_chain_slice_changes_only_descriptors():

@@ -265,3 +265,127 @@ def test_gdn_factor_capture_reconstructs_materialized_state():
         dot_dtype=torch.float32,
     )
     torch.testing.assert_close(recovered.squeeze(0), materialized, rtol=1e-3, atol=2e-3)
+
+
+def test_gdn_factor_capture_reconstructs_every_partial_prefix_and_offset():
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA is required")
+
+    from sglang.kernels.ops.attention.fla.fused_sigmoid_gating_recurrent import (
+        fused_sigmoid_gating_delta_rule_update,
+    )
+
+    torch.manual_seed(31)
+    tokens, heads, value_heads = 16, 1, 2
+    k_dim, v_dim, pages = 32, 16, 2
+    device = "cuda"
+    query = torch.randn(1, tokens, heads, k_dim, device=device)
+    key = torch.randn_like(query)
+    value = torch.randn(1, tokens, value_heads, v_dim, device=device)
+    a = torch.randn(tokens, value_heads, device=device)
+    b = torch.randn_like(a)
+    a_log = torch.randn(value_heads, device=device) * 0.2
+    dt_bias = torch.randn(value_heads, device=device) * 0.1
+    state_indices = torch.tensor([1], device=device, dtype=torch.int32)
+    cu_seqlens = torch.tensor([0, tokens], device=device, dtype=torch.int32)
+    checkpoint = torch.randn(2, value_heads, v_dim, k_dim, device=device)
+    materialized = checkpoint.clone()
+    captured = checkpoint.clone()
+
+    expected_output = fused_sigmoid_gating_delta_rule_update(
+        A_log=a_log,
+        a=a,
+        dt_bias=dt_bias,
+        softplus_beta=1.0,
+        softplus_threshold=20.0,
+        q=query,
+        k=key,
+        v=value,
+        b=b,
+        initial_state_source=materialized,
+        initial_state_indices=state_indices,
+        cu_seqlens=cu_seqlens,
+        use_qk_l2norm_in_kernel=True,
+    )
+    factor_d = torch.zeros(pages, value_heads, tokens, v_dim, device=device)
+    factor_k = torch.zeros(pages, heads, tokens, k_dim, device=device)
+    factor_g = torch.zeros(pages, value_heads, tokens, device=device)
+    factor_pages = torch.tensor([1], device=device, dtype=torch.int32)
+    captured_output = fused_sigmoid_gating_delta_rule_update(
+        A_log=a_log,
+        a=a,
+        dt_bias=dt_bias,
+        softplus_beta=1.0,
+        softplus_threshold=20.0,
+        q=query,
+        k=key,
+        v=value,
+        b=b,
+        initial_state_source=captured,
+        initial_state_indices=state_indices,
+        cu_seqlens=cu_seqlens,
+        use_qk_l2norm_in_kernel=True,
+        disable_state_update=True,
+        cache_factor=True,
+        factor_d=factor_d,
+        factor_k=factor_k,
+        factor_g=factor_g,
+        factor_page_indices=factor_pages,
+    )
+    torch.testing.assert_close(captured_output, expected_output, rtol=0, atol=0)
+    torch.testing.assert_close(captured, checkpoint, rtol=0, atol=0)
+
+    canonical_states = [checkpoint[1].clone()]
+    current = checkpoint[1].clone()
+    for token in range(tokens):
+        for value_head in range(value_heads):
+            key_head = value_head // (value_heads // heads)
+            decay = torch.exp(factor_g[1, value_head, token])
+            delta = factor_d[1, value_head, token]
+            normalized_key = factor_k[1, key_head, token]
+            current[value_head] = (
+                current[value_head] * decay
+                + delta[:, None] * normalized_key[None, :]
+            )
+        canonical_states.append(current.clone())
+    torch.testing.assert_close(canonical_states[-1], materialized[1], rtol=1e-4, atol=1e-4)
+
+    for length in range(1, tokens + 1):
+        recovered = checkpoint.clone().unsqueeze(0)
+        recover_replayssm_factor_suffix_all_layers(
+            checkpoint_state=recovered,
+            d_cache=factor_d.unsqueeze(0),
+            k_cache=factor_k.unsqueeze(0),
+            g_cache=factor_g.unsqueeze(0),
+            state_indices=state_indices,
+            factor_page_indices=factor_pages,
+            factor_offsets=torch.tensor([0], device=device, dtype=torch.int32),
+            factor_lengths=torch.tensor([length], device=device, dtype=torch.int32),
+            is_kda=False,
+            dot_dtype=torch.float32,
+        )
+        torch.testing.assert_close(
+            recovered[0, 1], canonical_states[length], rtol=1e-3, atol=2e-3
+        )
+
+    for offset, end in ((1, 2), (3, 7), (7, 16), (15, 16)):
+        recovered = checkpoint.clone()
+        recovered[1].copy_(canonical_states[offset])
+        recovered = recovered.unsqueeze(0)
+        recover_replayssm_factor_suffix_all_layers(
+            checkpoint_state=recovered,
+            d_cache=factor_d.unsqueeze(0),
+            k_cache=factor_k.unsqueeze(0),
+            g_cache=factor_g.unsqueeze(0),
+            state_indices=state_indices,
+            factor_page_indices=factor_pages,
+            factor_offsets=torch.tensor([offset], device=device, dtype=torch.int32),
+            factor_lengths=torch.tensor(
+                [end - offset], device=device, dtype=torch.int32
+            ),
+            is_kda=False,
+            dot_dtype=torch.float32,
+        )
+        torch.testing.assert_close(
+            recovered[0, 1], canonical_states[end], rtol=1e-3, atol=2e-3
+        )
