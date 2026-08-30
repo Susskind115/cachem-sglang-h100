@@ -14,6 +14,12 @@ import torch
 from test_unified_radix_cache_unittest import CacheConfig, UnifiedRadixCacheSuite
 
 from sglang.srt.mem_cache.unified_cache.cache_action import MambaEvictExcessPathStates
+from sglang.srt.mem_cache.replayssm_prefix_runtime import (
+    ReplaySSMCompatibilityKey,
+    ReplaySSMLogicalNodeId,
+    ReplaySSMPrefixStateBinding,
+)
+from sglang.srt.mem_cache.unified_cache.components import mamba_component
 from sglang.srt.mem_cache.unified_cache.components.mamba_component import (
     MambaComponent,
 )
@@ -84,7 +90,68 @@ def _build_unified_chain(cap, length=3):
     return component, nodes, core, cache
 
 
+def _binding(namespace: str, token_length: int) -> ReplaySSMPrefixStateBinding:
+    return ReplaySSMPrefixStateBinding(
+        ReplaySSMLogicalNodeId(namespace, f"prefix-{token_length}", token_length),
+        ReplaySSMCompatibilityKey(
+            model_id="qwen3.5-9b",
+            model_revision="r1",
+            tp_rank=0,
+            tp_size=1,
+            dtype="bf16",
+            layer_group="gdn",
+        ),
+    )
+
+
 class TestMambaPathStateCap(unittest.TestCase):
+    def test_targeted_planner_retirement_is_all_or_none_and_tombstones_bindings(self):
+        component, nodes, core, _cache = _build_unified_chain(cap=-1, length=2)
+        bindings = (_binding("first", 64), _binding("second", 128))
+        for node, binding in zip(nodes, bindings, strict=True):
+            node.component_data[ComponentType.MAMBA].metadata[
+                mamba_component._REPLAYSSM_PREFIX_STATE_BINDING_KEY
+            ] = binding
+
+        nodes[1].component_data[ComponentType.MAMBA].lock_ref = 1
+        blocked = component.detach_planner_state_bindings(bindings)
+
+        self.assertEqual(blocked.retired, ())
+        self.assertEqual(blocked.blocked, (bindings[1],))
+        self.assertTrue(
+            all(
+                node.component_data[ComponentType.MAMBA].value is not None
+                for node in nodes
+            )
+        )
+
+        nodes[1].component_data[ComponentType.MAMBA].lock_ref = 0
+        retired = component.detach_planner_state_bindings(bindings)
+
+        self.assertEqual(set(retired.retired), set(bindings))
+        self.assertEqual(retired.blocked, ())
+        self.assertEqual(retired.missing, ())
+        self.assertTrue(
+            all(
+                node.component_data[ComponentType.MAMBA].value is None
+                for node in nodes
+            )
+        )
+        self.assertTrue(
+            all(
+                mamba_component._REPLAYSSM_PREFIX_STATE_BINDING_KEY
+                not in node.component_data[ComponentType.MAMBA].metadata
+                for node in nodes
+            )
+        )
+        self.assertTrue(
+            all(
+                not core.lru_lists[ComponentType.MAMBA].in_list(node)
+                for node in nodes
+            )
+        )
+        self.assertEqual(core.cascaded, [])
+
     def test_server_arg_defaults_to_unlimited(self):
         self.assertEqual(
             ServerArgs(model_path="dummy").mamba_max_states_per_path,

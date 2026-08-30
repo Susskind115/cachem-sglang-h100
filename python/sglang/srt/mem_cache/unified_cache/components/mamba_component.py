@@ -20,6 +20,9 @@ from sglang.srt.mem_cache.hicache_storage import (
     PoolTransfer,
     PoolTransferResult,
 )
+from sglang.srt.mem_cache.replayssm_prefix_runtime import (
+    ReplaySSMRadixRetirementResult,
+)
 from sglang.srt.mem_cache.unified_cache.cache_action import (
     FreeComponentDeviceSlot,
     FreeComponentHostSlot,
@@ -77,6 +80,11 @@ class MambaComponent(TreeComponent):
         self.enable_replayssm_factor_prefix_cache = (
             get_server_args().enable_linear_replayssm_factor_prefix_cache
         )
+        prefix_runtime = getattr(
+            params.req_to_token_pool, "replayssm_prefix_runtime", None
+        )
+        if prefix_runtime is not None:
+            prefix_runtime.attach_radix_binding_owner(self)
         # HiCache state
         self._mamba_pool_host = None  # set to host mamba pool when HiCache enabled
 
@@ -89,6 +97,52 @@ class MambaComponent(TreeComponent):
         ):
             return 0
         return len(cd.value) if cd.value is not None else 0
+
+    def detach_planner_state_bindings(self, bindings):
+        bindings = tuple(dict.fromkeys(bindings))
+        if not bindings:
+            return ReplaySSMRadixRetirementResult()
+        wanted = set(bindings)
+        nodes_by_binding = defaultdict(list)
+        lru = self.tree_core.lru_lists[self.component_type]
+        for node in tuple(lru.cache.values()):
+            binding = node.component_data[self.component_type].metadata.get(
+                _REPLAYSSM_PREFIX_STATE_BINDING_KEY
+            )
+            if binding in wanted:
+                nodes_by_binding[binding].append(node)
+        missing = tuple(binding for binding in bindings if binding not in nodes_by_binding)
+        blocked = tuple(
+            binding
+            for binding in bindings
+            if any(
+                node.component_data[self.component_type].lock_ref > 0
+                or node.component_data[self.component_type].session_ref > 0
+                for node in nodes_by_binding.get(binding, ())
+            )
+        )
+        if blocked:
+            return ReplaySSMRadixRetirementResult(
+                blocked=blocked, missing=missing
+            )
+
+        device_frees = defaultdict(list)
+        host_frees = defaultdict(list)
+        for binding in bindings:
+            for node in nodes_by_binding.get(binding, ()):
+                self.tree_core._evict_component_and_detach_lru(
+                    node,
+                    self,
+                    device_frees,
+                    host_frees,
+                    target=EvictLayer.DEVICE,
+                )
+        return ReplaySSMRadixRetirementResult(
+            retired=tuple(
+                binding for binding in bindings if binding in nodes_by_binding
+            ),
+            missing=missing,
+        )
 
     def _inc_session_coverage(self, session_id: str, leaf: UnifiedTreeNode) -> None:
         cd = leaf.component_data[self.component_type]

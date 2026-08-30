@@ -26,6 +26,7 @@ from sglang.srt.mem_cache.replayssm_prefix_runtime import (
     ReplaySSMLogicalNodeId,
     ReplaySSMPrefixBlockConfig,
     ReplaySSMPrefixStateBinding,
+    ReplaySSMRadixRetirementResult,
     ReplaySSMRealizationManager,
     ReplaySSMReplicaCatalog,
     ReplaySSMReplicaKind,
@@ -418,6 +419,51 @@ def test_prefix_runtime_opportunistically_captures_desired_target_state():
     assert (
         runtime.capture_desired_state(layout=layout, node=node, active_slot=1) is None
     )
+
+
+def test_radix_owned_state_retirement_detaches_before_releasing_physical_slot():
+    active = _state_pool(capacity=1)
+    runtime = ReplaySSMPrefixRuntime(
+        prefix_block_size=16,
+        state_stride=64,
+        state_capacity=1,
+        factor_allocator=ReplaySSMFactorPageAllocator(size=1),
+        active_temporal=active.active_temporal,
+        active_conv=active.active_conv,
+    )
+    node = _node(64)
+    binding = ReplaySSMPrefixStateBinding(node, _compat())
+    layout = ReplaySSMDesiredLayout(
+        epoch=1,
+        namespace=node.namespace,
+        compatibility=_compat(),
+        block=ReplaySSMPrefixBlockConfig(16, state_stride=64),
+        state_replicas={node: frozenset({ReplaySSMReplicaTier.HBM})},
+        factor_replicas={},
+    )
+    assert runtime.capture_desired_state(
+        layout=layout, node=node, active_slot=1
+    ) is not None
+    assert runtime.reconcile(layout).complete
+    assert runtime._state_pool.available_size() == 0
+
+    class _Owner:
+        def __init__(self):
+            self.calls = []
+
+        def detach_planner_state_bindings(self, bindings):
+            bindings = tuple(bindings)
+            self.calls.append(bindings)
+            return ReplaySSMRadixRetirementResult(retired=bindings)
+
+    owner = _Owner()
+    runtime.attach_radix_binding_owner(owner)
+    result = runtime.retire_radix_state_bindings((binding,))
+
+    assert owner.calls == [(binding,)]
+    assert result.retired == (binding,)
+    assert runtime.snapshot().records == ()
+    assert runtime._state_pool.available_size() == 1
 
 
 def test_prefix_runtime_captures_planner_owned_seed_endpoint():

@@ -15,8 +15,10 @@ from sglang.srt.mem_cache.replayssm_prefix_runtime import (
     ReplaySSMDesiredLayoutStore,
     ReplaySSMLogicalNodeId,
     ReplaySSMPrefixBlockConfig,
+    ReplaySSMPrefixStateBinding,
     ReplaySSMReplicaKind,
     ReplaySSMReplicaTier,
+    ReplaySSMRadixRetirementResult,
 )
 
 
@@ -39,6 +41,9 @@ class _Runtime:
         self.desired_store = ReplaySSMDesiredLayoutStore()
         self.layouts = []
         self.epoch = 0
+        self.records = ()
+        self.radix_retirement_supported = False
+        self.radix_retirement_calls = []
 
     def allocate_plan_epoch(self):
         self.epoch += 1
@@ -50,7 +55,24 @@ class _Runtime:
         return SimpleNamespace(complete=False)
 
     def snapshot(self):
-        return SimpleNamespace(records=())
+        return SimpleNamespace(records=self.records)
+
+    def retire_radix_state_bindings(self, bindings):
+        bindings = tuple(bindings)
+        self.radix_retirement_calls.append(bindings)
+        if not self.radix_retirement_supported:
+            return ReplaySSMRadixRetirementResult(
+                blocked=bindings, supported=False
+            )
+        retired_nodes = {
+            (binding.node, binding.compatibility) for binding in bindings
+        }
+        self.records = tuple(
+            record
+            for record in self.records
+            if (record.logical_id, record.compatibility) not in retired_nodes
+        )
+        return ReplaySSMRadixRetirementResult(retired=bindings)
 
     state_capacity = 0
 
@@ -372,6 +394,46 @@ def test_online_transition_rejects_retirement_of_realized_seed_state():
     )
 
 
+def test_online_transition_authorizes_realized_state_retirement_through_radix():
+    runtime = _Runtime()
+    runtime.radix_retirement_supported = True
+    service = ReplaySSMOnlinePlannerRuntime(
+        runtime=runtime,
+        compatibility=_compat(),
+        config=_config(hbm_budget_bytes=64, hbm_state_budget_bytes=64),
+    )
+    tokens = _tokens(78)
+    chain = service.resolve_chain(tokens, len(tokens), None)
+    state = service._chains[chain.namespace]
+    nodes, _edges = service._logical_chain(state)
+    service.register_seed_plan(chain=chain, node=nodes[-1])
+    current = service._current_plans[chain.namespace]
+    moved_states = list(current.node_state)
+    moved_states[-1] = None
+    moved_states[1] = ReplaySSMStateTier.HBM
+    candidate = replace(current, node_state=tuple(moved_states))
+    runtime.records = (
+        SimpleNamespace(
+            handle=SimpleNamespace(
+                kind=ReplaySSMReplicaKind.STATE,
+                tier=ReplaySSMReplicaTier.HBM,
+            ),
+            logical_id=nodes[-1],
+            compatibility=_compat(),
+        ),
+    )
+    active = ((chain.namespace, state, SimpleNamespace()),)
+
+    assert service._authorize_candidate_transition(active, (candidate,))
+    assert runtime.radix_retirement_calls == [
+        (ReplaySSMPrefixStateBinding(nodes[-1], _compat()),)
+    ]
+    assert runtime.records == ()
+    assert service.telemetry.radix_retirement_attempts == 1
+    assert service.telemetry.radix_state_bindings_retired == 1
+    assert service.telemetry.radix_retirement_deferrals == 0
+
+
 def test_hot_and_cold_chains_with_same_conditional_depth_get_different_layouts():
     runtime = _Runtime()
     service = ReplaySSMOnlinePlannerRuntime(
@@ -578,6 +640,47 @@ def test_cold_seed_reclaim_skips_price_controller():
     assert service.telemetry.last_hbm_bytes == 0
     assert len(runtime.layouts) == 2
     assert all(not layout.state_replicas for layout in runtime.layouts)
+
+
+def test_cold_realized_seed_reclaim_routes_through_radix():
+    runtime = _Runtime()
+    runtime.radix_retirement_supported = True
+    service = ReplaySSMOnlinePlannerRuntime(
+        runtime=runtime,
+        compatibility=_compat(),
+        config=_config(
+            epoch_opportunities=1,
+            estimator_decay=0.0,
+            hbm_budget_bytes=64,
+            hbm_state_budget_bytes=64,
+            min_plan_lifetime_epochs=0,
+        ),
+    )
+    tokens = _tokens(275)
+    chain = service.resolve_chain(tokens, len(tokens), None)
+    state = service._chains[chain.namespace]
+    node = service._logical_chain(state)[0][-1]
+    service.register_seed_plan(chain=chain, node=node)
+    runtime.records = (
+        SimpleNamespace(
+            handle=SimpleNamespace(
+                kind=ReplaySSMReplicaKind.STATE,
+                tier=ReplaySSMReplicaTier.HBM,
+            ),
+            logical_id=node,
+            compatibility=_compat(),
+        ),
+    )
+
+    service.observe_request(token_ids=(), matched_tokens=0, extra_key=None)
+
+    binding = ReplaySSMPrefixStateBinding(node, _compat())
+    assert runtime.radix_retirement_calls == [(binding,)]
+    assert runtime.records == ()
+    assert service.telemetry.fast_cold_reclaims == 1
+    assert service.telemetry.accepted_plans == 1
+    assert service.telemetry.radix_state_bindings_retired == 1
+    assert runtime.layouts[-1].state_replicas == {}
 
 
 def test_first_plan_bypasses_lifetime_then_churn_is_rejected():

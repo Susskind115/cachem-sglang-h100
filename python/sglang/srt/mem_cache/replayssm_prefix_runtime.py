@@ -66,6 +66,26 @@ class ReplaySSMPrefixStateBinding:
 
 
 @dataclass(frozen=True)
+class ReplaySSMRadixRetirementResult:
+    retired: tuple[ReplaySSMPrefixStateBinding, ...] = ()
+    blocked: tuple[ReplaySSMPrefixStateBinding, ...] = ()
+    missing: tuple[ReplaySSMPrefixStateBinding, ...] = ()
+    supported: bool = True
+
+    @property
+    def complete(self) -> bool:
+        return self.supported and not self.blocked
+
+
+class ReplaySSMRadixBindingOwner(Protocol):
+    """Detach Planner-owned bindings through the Radix lifecycle machinery."""
+
+    def detach_planner_state_bindings(
+        self, bindings: Sequence[ReplaySSMPrefixStateBinding]
+    ) -> ReplaySSMRadixRetirementResult: ...
+
+
+@dataclass(frozen=True)
 class ReplaySSMLogicalEdgeId:
     """Canonical transition between two prefix states."""
 

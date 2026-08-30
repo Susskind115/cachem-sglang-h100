@@ -20,6 +20,8 @@ from sglang.srt.mem_cache.replayssm_prefix_runtime import (
     ReplaySSMLogicalNodeId,
     ReplaySSMPrefixBlockConfig,
     ReplaySSMPrefixStateBinding,
+    ReplaySSMRadixBindingOwner,
+    ReplaySSMRadixRetirementResult,
     ReplaySSMRealizationManager,
     ReplaySSMRealizationRequest,
     ReplaySSMRealizationResult,
@@ -641,6 +643,7 @@ class ReplaySSMPrefixRuntime:
         )
         self._executor = None
         self.online_planner = None
+        self._radix_binding_owner: ReplaySSMRadixBindingOwner | None = None
         self._next_plan_epoch = 1
         self._access_clock = 0
         self._last_access: dict[object, int] = {}
@@ -759,6 +762,44 @@ class ReplaySSMPrefixRuntime:
         if self.online_planner is not None and self.online_planner is not planner:
             raise RuntimeError("ReplaySSM online planner is already attached")
         self.online_planner = planner
+
+    def attach_radix_binding_owner(self, owner: ReplaySSMRadixBindingOwner) -> None:
+        if self._radix_binding_owner is not None and self._radix_binding_owner is not owner:
+            raise RuntimeError("ReplaySSM Radix binding owner is already attached")
+        self._radix_binding_owner = owner
+
+    def retire_radix_state_bindings(
+        self, bindings
+    ) -> ReplaySSMRadixRetirementResult:
+        bindings = tuple(dict.fromkeys(bindings))
+        if not bindings:
+            return ReplaySSMRadixRetirementResult()
+        owner = self._radix_binding_owner
+        if owner is None:
+            return ReplaySSMRadixRetirementResult(
+                blocked=bindings, supported=False
+            )
+        result = owner.detach_planner_state_bindings(bindings)
+        if not result.complete:
+            return result
+        accounted = set(result.retired) | set(result.missing)
+        if accounted != set(bindings):
+            raise RuntimeError("Radix retirement result did not account for every binding")
+        retired_nodes = {
+            (binding.node, binding.compatibility) for binding in bindings
+        }
+        handles = tuple(
+            record.handle
+            for record in self._catalog.snapshot().records
+            if record.handle.kind == ReplaySSMReplicaKind.STATE
+            and (record.logical_id, record.compatibility) in retired_nodes
+        )
+        if handles:
+            self._catalog.apply(
+                ReplaySSMReplicaUpdate(retires=handles),
+                expected_epoch=self._catalog.epoch,
+            )
+        return result
 
     def allocate_plan_epoch(self) -> int:
         epoch = self._next_plan_epoch

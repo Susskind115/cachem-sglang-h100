@@ -37,6 +37,7 @@ from sglang.srt.mem_cache.replayssm_prefix_runtime import (
     ReplaySSMCompatibilityKey,
     ReplaySSMLogicalEdgeId,
     ReplaySSMLogicalNodeId,
+    ReplaySSMPrefixStateBinding,
     ReplaySSMReplicaKind,
     ReplaySSMReplicaTier,
 )
@@ -200,6 +201,9 @@ class ReplaySSMOnlinePlannerTelemetry:
     replan_soft_overruns: int = 0
     replan_hard_rejections: int = 0
     unsafe_transition_rejections: int = 0
+    radix_retirement_attempts: int = 0
+    radix_state_bindings_retired: int = 0
+    radix_retirement_deferrals: int = 0
     immature_resident_deferrals: int = 0
     last_acceptance_reason: str = "none"
     calibration_samples: int = 0
@@ -714,6 +718,12 @@ class ReplaySSMOnlinePlannerRuntime:
             self._recompute_plan(profile, state.estimator.num_edges)
             for _namespace, state, profile in active
         )
+        if not self._authorize_candidate_transition(active, replacements):
+            self.telemetry.rejected_plans += 1
+            self.telemetry.last_replan_ms = (
+                time.perf_counter() - replan_start
+            ) * 1000
+            return
         generation = self.runtime.allocate_plan_epoch()
         for (namespace, state, _profile), plan in zip(
             active, replacements, strict=True
@@ -857,16 +867,8 @@ class ReplaySSMOnlinePlannerRuntime:
         if not result.acceptance.accepted:
             self.telemetry.rejected_plans += 1
             return
-        if any(
-            (previous := self._current_plans.get(namespace)) is not None
-            and self._retires_realized_objects(namespace, state, previous, plan)
-            for (namespace, state, _profile), plan in zip(
-                active, result.candidate.plans, strict=True
-            )
-        ):
+        if not self._authorize_candidate_transition(active, result.candidate.plans):
             self.telemetry.rejected_plans += 1
-            self.telemetry.unsafe_transition_rejections += 1
-            self.telemetry.last_acceptance_reason = "unsafe_unrealized_transition"
             return
         self.telemetry.accepted_plans += 1
         for _namespace, state, _profile in active:
@@ -1040,7 +1042,90 @@ class ReplaySSMOnlinePlannerRuntime:
                 return False
         return True
 
-    def _retires_realized_objects(self, namespace, state, current, candidate):
+    def _authorize_candidate_transition(self, active, candidate_plans) -> bool:
+        bindings = self._candidate_radix_state_bindings(active, candidate_plans)
+        allowed_state_nodes = {binding.node for binding in bindings}
+        if any(
+            (previous := self._current_plans.get(namespace)) is not None
+            and self._retires_realized_objects(
+                namespace,
+                state,
+                previous,
+                plan,
+                allowed_state_nodes=allowed_state_nodes,
+            )
+            for (namespace, state, _profile), plan in zip(
+                active, candidate_plans, strict=True
+            )
+        ):
+            self.telemetry.unsafe_transition_rejections += 1
+            self.telemetry.last_acceptance_reason = "unsafe_unrealized_transition"
+            return False
+        if not bindings:
+            return True
+        self.telemetry.radix_retirement_attempts += 1
+        retire = getattr(self.runtime, "retire_radix_state_bindings", None)
+        if retire is None:
+            self.telemetry.radix_retirement_deferrals += 1
+            self.telemetry.last_acceptance_reason = "radix_retirement_unsupported"
+            return False
+        result = retire(bindings)
+        if not result.complete:
+            self.telemetry.radix_retirement_deferrals += 1
+            self.telemetry.last_acceptance_reason = (
+                "radix_retirement_blocked"
+                if result.supported
+                else "radix_retirement_unsupported"
+            )
+            return False
+        self.telemetry.radix_state_bindings_retired += len(result.retired)
+        return True
+
+    def _candidate_radix_state_bindings(self, active, candidate_plans):
+        realized = {
+            (record.logical_id, record.handle.tier, record.compatibility)
+            for record in self.runtime.snapshot().records
+            if record.handle.kind == ReplaySSMReplicaKind.STATE
+        }
+        bindings = []
+        for (namespace, state, _profile), candidate in zip(
+            active, candidate_plans, strict=True
+        ):
+            current = self._current_plans.get(namespace)
+            if current is None or len(current.node_state) != len(candidate.node_state):
+                continue
+            nodes, _edges = self._logical_chain(state)
+            for index, (old, new) in enumerate(
+                zip(current.node_state, candidate.node_state, strict=True)
+            ):
+                if old is None or new is not None:
+                    continue
+                tier = ReplaySSMReplicaTier(old.value)
+                node = nodes[index]
+                if (node, tier, self.compatibility) in realized:
+                    bindings.append(
+                        ReplaySSMPrefixStateBinding(node, self.compatibility)
+                    )
+        return tuple(
+            sorted(
+                set(bindings),
+                key=lambda binding: (
+                    binding.node.namespace,
+                    binding.node.token_length,
+                    binding.node.prefix_hash,
+                ),
+            )
+        )
+
+    def _retires_realized_objects(
+        self,
+        namespace,
+        state,
+        current,
+        candidate,
+        *,
+        allowed_state_nodes=frozenset(),
+    ):
         if self._preserves_persistent_objects(current, candidate):
             return False
         records = {
@@ -1058,7 +1143,10 @@ class ReplaySSMOnlinePlannerRuntime:
             if old is None or new == old:
                 continue
             tier = ReplaySSMReplicaTier(old.value)
-            if (ReplaySSMReplicaKind.STATE, nodes[index], tier) in records:
+            if (
+                nodes[index] not in allowed_state_nodes
+                and (ReplaySSMReplicaKind.STATE, nodes[index], tier) in records
+            ):
                 return True
         if len(current.edge_mode) != len(candidate.edge_mode):
             return bool(records)
