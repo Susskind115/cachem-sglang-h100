@@ -471,6 +471,145 @@ def test_prefix_runtime_captures_planner_owned_seed_endpoint():
     assert len(runtime.snapshot().records) == 1
 
 
+def test_prefix_runtime_selects_deepest_pending_desired_state_on_token_path():
+    active = _state_pool(capacity=2)
+    runtime = ReplaySSMPrefixRuntime(
+        prefix_block_size=16,
+        state_stride=64,
+        state_capacity=2,
+        factor_allocator=ReplaySSMFactorPageAllocator(size=1),
+        active_temporal=active.active_temporal,
+        active_conv=active.active_conv,
+    )
+    token_ids = list(range(160))
+    nodes = {
+        length: _hashed_node("desired-chain", token_ids, length)
+        for length in (64, 128)
+    }
+    planner = SimpleNamespace(
+        compatibility=_compat(),
+        resolve_chain=lambda tokens, matched, extra_key: SimpleNamespace(
+            namespace="desired-chain"
+        ),
+    )
+    runtime.attach_online_planner(planner)
+    layout = ReplaySSMDesiredLayout(
+        epoch=1,
+        namespace="desired-chain",
+        compatibility=_compat(),
+        block=runtime.block,
+        state_replicas={
+            node: frozenset({ReplaySSMReplicaTier.HBM}) for node in nodes.values()
+        },
+        factor_replicas={},
+    )
+    runtime.reconcile(layout)
+
+    assert (
+        runtime.match_desired_state_capture(
+            token_ids=token_ids,
+            prefix_length=0,
+            sequence_length=150,
+            extra_key=None,
+        )
+        == 128
+    )
+    assert (
+        runtime.match_desired_state_capture(
+            token_ids=token_ids,
+            prefix_length=128,
+            sequence_length=150,
+            extra_key=None,
+        )
+        is None
+    )
+
+
+def test_desired_state_capture_does_not_replace_global_plan_with_seed_plan():
+    active = _state_pool(capacity=1)
+    runtime = ReplaySSMPrefixRuntime(
+        prefix_block_size=16,
+        state_stride=64,
+        state_capacity=1,
+        factor_allocator=ReplaySSMFactorPageAllocator(size=1),
+        active_temporal=active.active_temporal,
+        active_conv=active.active_conv,
+    )
+    token_ids = list(range(64))
+    node = _hashed_node("desired-chain", token_ids, 64)
+    registrations = []
+    planner = SimpleNamespace(
+        compatibility=_compat(),
+        resolve_chain=lambda tokens, matched, extra_key: SimpleNamespace(
+            namespace="desired-chain"
+        ),
+        register_seed_plan=lambda **kwargs: registrations.append(kwargs),
+    )
+    runtime.attach_online_planner(planner)
+    layout = ReplaySSMDesiredLayout(
+        epoch=1,
+        namespace="desired-chain",
+        compatibility=_compat(),
+        block=runtime.block,
+        state_replicas={node: frozenset({ReplaySSMReplicaTier.HBM})},
+        factor_replicas={},
+    )
+    runtime.reconcile(layout)
+
+    binding = runtime.capture_seed_state(
+        token_ids=token_ids,
+        token_length=64,
+        extra_key=None,
+        active_slot=1,
+    )
+
+    assert binding is not None and binding.node == node
+    assert registrations == []
+    assert runtime.desired_store.get("desired-chain", _compat()) == layout
+
+
+def test_shared_branch_seed_is_not_advanced_like_session_tail_endpoint():
+    active = _state_pool(capacity=2)
+    runtime = ReplaySSMPrefixRuntime(
+        prefix_block_size=16,
+        state_stride=64,
+        state_capacity=2,
+        factor_allocator=ReplaySSMFactorPageAllocator(size=1),
+        active_temporal=active.active_temporal,
+        active_conv=active.active_conv,
+    )
+    planner = SimpleNamespace(
+        compatibility=_compat(),
+        resolve_chain=lambda tokens, matched, extra_key: SimpleNamespace(
+            namespace="shared-chain"
+        ),
+        register_seed_plan=lambda **kwargs: None,
+    )
+    runtime.attach_online_planner(planner)
+
+    shared = runtime.capture_seed_state(
+        token_ids=tuple(range(64)),
+        token_length=64,
+        extra_key=None,
+        active_slot=1,
+        endpoint=False,
+    )
+    advanced = runtime.capture_seed_state(
+        token_ids=tuple(range(128)),
+        token_length=128,
+        extra_key=None,
+        active_slot=1,
+        endpoint=False,
+    )
+
+    assert shared is not None
+    assert advanced is None
+    layout = runtime.desired_store.get("shared-chain", _compat())
+    assert layout.endpoint_states == frozenset()
+    assert set(layout.state_replicas) == {shared.node}
+    assert runtime.has_state_binding(shared)
+
+
 def test_prefix_runtime_matches_only_pending_desired_factor_on_exact_token_path():
     active = _state_pool(capacity=1)
     allocator = ReplaySSMFactorPageAllocator(size=2)

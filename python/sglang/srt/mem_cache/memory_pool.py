@@ -2100,6 +2100,7 @@ class HybridReqToTokenPool(ReqToTokenPool):
         self.mamba_allocator.free(slot.view(1))
         req.replayssm_seed_track_idx = None
         req.replayssm_seed_track_length = None
+        req.replayssm_seed_track_endpoint = True
 
     def set_mamba_ping_pong_slot(self, req: Req, idx: int, value):
         """Update a ping-pong slot value and sync the device-side mapping.

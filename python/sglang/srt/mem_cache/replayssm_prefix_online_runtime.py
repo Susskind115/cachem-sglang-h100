@@ -195,6 +195,7 @@ class ReplaySSMOnlinePlannerTelemetry:
     last_replan_ms: float = 0.0
     replan_soft_overruns: int = 0
     replan_hard_rejections: int = 0
+    unsafe_transition_rejections: int = 0
     last_acceptance_reason: str = "none"
     calibration_samples: int = 0
     mixed_calibration_samples: int = 0
@@ -831,6 +832,17 @@ class ReplaySSMOnlinePlannerRuntime:
         if not result.acceptance.accepted:
             self.telemetry.rejected_plans += 1
             return
+        if any(
+            (previous := self._current_plans.get(namespace)) is not None
+            and self._retires_realized_objects(namespace, state, previous, plan)
+            for (namespace, state, _profile), plan in zip(
+                active, result.candidate.plans, strict=True
+            )
+        ):
+            self.telemetry.rejected_plans += 1
+            self.telemetry.unsafe_transition_rejections += 1
+            self.telemetry.last_acceptance_reason = "unsafe_unrealized_transition"
+            return
         self.telemetry.accepted_plans += 1
         generation = self.runtime.allocate_plan_epoch()
         for (namespace, state, _profile), plan in zip(
@@ -984,6 +996,61 @@ class ReplaySSMOnlinePlannerRuntime:
             )
             for mode in plan.edge_mode
         )
+
+    @staticmethod
+    def _preserves_persistent_objects(current, candidate):
+        if (
+            len(current.node_state) != len(candidate.node_state)
+            or len(current.edge_mode) != len(candidate.edge_mode)
+        ):
+            return False
+        for old, new in zip(current.node_state, candidate.node_state, strict=True):
+            if old is not None and new != old:
+                return False
+        factor_modes = (ReplaySSMEdgeMode.FACTOR_HBM, ReplaySSMEdgeMode.FACTOR_DRAM)
+        for old, new in zip(current.edge_mode, candidate.edge_mode, strict=True):
+            if old in factor_modes and new != old:
+                return False
+        return True
+
+    def _retires_realized_objects(self, namespace, state, current, candidate):
+        if self._preserves_persistent_objects(current, candidate):
+            return False
+        records = {
+            (record.handle.kind, record.logical_id, record.handle.tier)
+            for record in self.runtime.snapshot().records
+            if self._logical_namespace(record.logical_id) == namespace
+            and record.compatibility == self.compatibility
+        }
+        nodes, edges = self._logical_chain(state)
+        if len(current.node_state) != len(candidate.node_state):
+            return bool(records)
+        for index, (old, new) in enumerate(
+            zip(current.node_state, candidate.node_state, strict=True)
+        ):
+            if old is None or new == old:
+                continue
+            tier = ReplaySSMReplicaTier(old.value)
+            if (ReplaySSMReplicaKind.STATE, nodes[index], tier) in records:
+                return True
+        if len(current.edge_mode) != len(candidate.edge_mode):
+            return bool(records)
+        factor_tiers = {
+            ReplaySSMEdgeMode.FACTOR_HBM: ReplaySSMReplicaTier.HBM,
+            ReplaySSMEdgeMode.FACTOR_DRAM: ReplaySSMReplicaTier.DRAM,
+        }
+        for index, (old, new) in enumerate(
+            zip(current.edge_mode, candidate.edge_mode, strict=True)
+        ):
+            if old not in factor_tiers or new == old:
+                continue
+            if (
+                ReplaySSMReplicaKind.FACTOR,
+                edges[index - 1],
+                factor_tiers[old],
+            ) in records:
+                return True
+        return False
 
     @staticmethod
     def _logical_namespace(logical_id):

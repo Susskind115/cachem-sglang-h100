@@ -853,6 +853,7 @@ class ReplaySSMPrefixRuntime:
         token_length: int,
         extra_key,
         active_slot: int,
+        endpoint: bool = True,
     ) -> ReplaySSMPrefixStateBinding | None:
         """Capture the first exact endpoint under a local probationary SeedPlan."""
         planner = self.online_planner
@@ -864,13 +865,15 @@ class ReplaySSMPrefixRuntime:
         prefix_hash = hashlib.sha256(array("q", tokens).tobytes()).hexdigest()
         node = ReplaySSMLogicalNodeId(chain.namespace, prefix_hash, token_length)
         binding = ReplaySSMPrefixStateBinding(node, planner.compatibility)
+        layout = self.desired_store.get(chain.namespace, planner.compatibility)
+        planner_desired = layout is not None and node in layout.state_replicas
         if self.has_state_binding(binding):
-            register_seed = getattr(planner, "register_seed_plan", None)
-            if register_seed is not None:
-                register_seed(chain=chain, node=node)
+            if not planner_desired:
+                register_seed = getattr(planner, "register_seed_plan", None)
+                if register_seed is not None:
+                    register_seed(chain=chain, node=node)
             return binding
 
-        layout = self.desired_store.get(chain.namespace, planner.compatibility)
         if layout is None:
             layout = ReplaySSMDesiredLayout(
                 epoch=self.allocate_plan_epoch(),
@@ -879,7 +882,7 @@ class ReplaySSMPrefixRuntime:
                 block=self.block,
                 state_replicas={node: frozenset({ReplaySSMReplicaTier.HBM})},
                 factor_replicas={},
-                endpoint_states=frozenset({node}),
+                endpoint_states=(frozenset({node}) if endpoint else frozenset()),
             )
         elif node not in layout.state_replicas:
             seed_only = (
@@ -896,7 +899,7 @@ class ReplaySSMPrefixRuntime:
                 block=self.block,
                 state_replicas={node: frozenset({ReplaySSMReplicaTier.HBM})},
                 factor_replicas={},
-                endpoint_states=frozenset({node}),
+                endpoint_states=(frozenset({node}) if endpoint else frozenset()),
             )
         self.reconcile(layout)
         self.capture_desired_state(
@@ -907,10 +910,60 @@ class ReplaySSMPrefixRuntime:
         self.reconcile(layout)
         if not self.has_state_binding(binding):
             return None
-        register_seed = getattr(planner, "register_seed_plan", None)
-        if register_seed is not None:
-            register_seed(chain=chain, node=node)
+        if not planner_desired:
+            register_seed = getattr(planner, "register_seed_plan", None)
+            if register_seed is not None:
+                register_seed(chain=chain, node=node)
         return binding
+
+    def match_desired_state_capture(
+        self,
+        *,
+        token_ids,
+        prefix_length: int,
+        sequence_length: int,
+        extra_key,
+    ) -> int | None:
+        """Return the deepest missing desired State crossed by this forward."""
+        planner = self.online_planner
+        if (
+            planner is None
+            or prefix_length < 0
+            or sequence_length > len(token_ids)
+            or prefix_length >= sequence_length
+        ):
+            return None
+        regular_tokens = sequence_length - sequence_length % self.block.factor_block_size
+        if regular_tokens < self.block.factor_block_size:
+            return None
+        tokens = tuple(int(token) for token in token_ids[:sequence_length])
+        chain = planner.resolve_chain(tokens, regular_tokens, extra_key)
+        layout = self.desired_store.get(chain.namespace, planner.compatibility)
+        if layout is None:
+            return None
+        snapshot = self._catalog.snapshot()
+        candidates = []
+        for node in layout.state_replicas:
+            length = node.token_length
+            if not prefix_length < length < sequence_length:
+                continue
+            if any(
+                snapshot.find(
+                    ReplaySSMReplicaKind.STATE,
+                    node,
+                    tier,
+                    planner.compatibility,
+                )
+                is not None
+                for tier in ReplaySSMReplicaTier
+            ):
+                continue
+            prefix_hash = hashlib.sha256(
+                array("q", tokens[:length]).tobytes()
+            ).hexdigest()
+            if node.prefix_hash == prefix_hash:
+                candidates.append(length)
+        return max(candidates, default=None)
 
     def has_state_binding(self, binding: ReplaySSMPrefixStateBinding) -> bool:
         snapshot = self._catalog.snapshot()

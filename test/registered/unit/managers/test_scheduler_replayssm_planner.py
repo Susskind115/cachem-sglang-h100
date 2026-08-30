@@ -1,6 +1,13 @@
 from types import SimpleNamespace
+from unittest import mock
 
-from sglang.srt.managers.schedule_batch import replayssm_planner_seed_boundary
+import torch
+
+from sglang.srt.managers import schedule_batch
+from sglang.srt.managers.schedule_batch import (
+    ScheduleBatch,
+    replayssm_planner_seed_boundary,
+)
 from sglang.srt.managers.scheduler import Scheduler
 from sglang.srt.model_executor.forward_batch_info import ForwardMode
 
@@ -40,6 +47,77 @@ def test_planner_seed_boundary_is_strictly_before_prompt_end():
     assert replayssm_planner_seed_boundary(256, 64) == 192
     assert replayssm_planner_seed_boundary(257, 64) == 256
     assert replayssm_planner_seed_boundary(63, 64) is None
+
+
+def test_planner_tracks_pending_desired_state_before_default_seed_boundary():
+    calls = []
+    runtime = SimpleNamespace(
+        match_desired_state_capture=lambda **kwargs: calls.append(kwargs) or 64
+    )
+    batch = ScheduleBatch.__new__(ScheduleBatch)
+    batch.req_to_token_pool = SimpleNamespace(
+        replayssm_prefix_runtime=runtime,
+        alloc_replayssm_seed_track_slot=lambda req: torch.tensor(7),
+    )
+    req = SimpleNamespace(
+        mamba_pool_idx=torch.tensor(3),
+        replayssm_prefix_state_binding=None,
+        replayssm_planner_lexical_matched_tokens=0,
+        replayssm_seed_track_length=None,
+        get_fill_ids=lambda: tuple(range(130)),
+        extra_key=None,
+    )
+    args = SimpleNamespace(
+        linear_replayssm_prefix_state_stride=64,
+        mamba_cache_chunk_size=256,
+    )
+
+    with mock.patch.object(schedule_batch, "get_server_args", return_value=args):
+        entry = batch._replayssm_planner_seed_prepare_for_extend(
+            req, seq_len=130, prefix_len=0
+        )
+
+    assert entry.track_mask
+    assert entry.track_index == 7
+    assert entry.track_seqlen == 65
+    assert req.replayssm_seed_track_length == 64
+    assert calls == [
+        {
+            "token_ids": tuple(range(130)),
+            "prefix_length": 0,
+            "sequence_length": 130,
+            "extra_key": None,
+        }
+    ]
+
+
+def test_planner_tracks_aligned_lexical_branch_before_default_endpoint_seed():
+    runtime = SimpleNamespace(match_desired_state_capture=lambda **kwargs: None)
+    batch = ScheduleBatch.__new__(ScheduleBatch)
+    batch.req_to_token_pool = SimpleNamespace(
+        replayssm_prefix_runtime=runtime,
+        alloc_replayssm_seed_track_slot=lambda req: torch.tensor(9),
+    )
+    req = SimpleNamespace(
+        mamba_pool_idx=torch.tensor(3),
+        replayssm_prefix_state_binding=None,
+        replayssm_planner_lexical_matched_tokens=100,
+        replayssm_seed_track_length=None,
+        get_fill_ids=lambda: tuple(range(130)),
+        extra_key=None,
+    )
+    args = SimpleNamespace(
+        linear_replayssm_prefix_state_stride=64,
+        mamba_cache_chunk_size=256,
+    )
+
+    with mock.patch.object(schedule_batch, "get_server_args", return_value=args):
+        entry = batch._replayssm_planner_seed_prepare_for_extend(
+            req, seq_len=130, prefix_len=0
+        )
+
+    assert entry.track_seqlen == 65
+    assert req.replayssm_seed_track_length == 64
 
 
 def test_scheduler_observes_completed_extend_once():

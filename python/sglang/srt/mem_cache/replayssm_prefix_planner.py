@@ -263,11 +263,21 @@ class ReplaySSMPricedChainPlanner:
     ) -> None:
         self.costs = costs
         self.config = config
+        self._edge_decision_cache: dict[float, ReplaySSMEdgeDecision] = {}
+        self._edge_prefix_cache: dict[float, tuple[float, ...]] = {}
 
     def evaluate_edge(self, reach_mass: float) -> ReplaySSMEdgeDecision:
         if not math.isfinite(reach_mass) or reach_mass < -1e-12:
             raise ValueError("edge reach mass must be finite and non-negative")
         reach_mass = max(0.0, reach_mass)
+        cached = self._edge_decision_cache.get(reach_mass)
+        if cached is not None:
+            return cached
+        decision = self._evaluate_edge_uncached(reach_mass)
+        self._edge_decision_cache[reach_mass] = decision
+        return decision
+
+    def _evaluate_edge_uncached(self, reach_mass: float) -> ReplaySSMEdgeDecision:
         candidates = []
         for mode in self.costs.edge_modes():
             usage = self.costs.edge_usage(mode)
@@ -291,6 +301,7 @@ class ReplaySSMPricedChainPlanner:
     def solve(self, profile: ReplaySSMWorkloadProfile) -> ReplaySSMDesiredPlan:
         n = profile.num_edges
         rho = profile.survival
+        self._edge_prefix_cache.clear()
         labels = {tier: [None] * (n + 1) for tier in self.costs.state_tiers()}
 
         for q in range(1, n + 1):
@@ -325,12 +336,19 @@ class ReplaySSMPricedChainPlanner:
         left = max(0, q - self.config.search_window)
         if self.config.max_restore_distance is not None:
             left = max(left, q - 1 - self.config.max_restore_distance)
-        suffix = self._edge_suffix(q, left, profile, rho)
+        prefix = self._edge_cost_prefix(profile, rho, rho[q])
         candidates = []
-        for s in range(left, q):
+        sources = []
+        if left == 0:
+            sources.append(0)
+        stride = self.config.state_candidate_stride
+        first_state = max(stride, ((left + stride - 1) // stride) * stride)
+        sources.extend(range(first_state, q, stride))
+        for s in sources:
+            suffix = prefix[q - 1] - prefix[s]
             mass = profile.hit_intensity * (rho[s] - rho[q])
             if s == 0:
-                candidates.append((suffix[s], 0, s, _StateParent(0, None)))
+                candidates.append((suffix, 0, s, _StateParent(0, None)))
                 continue
             for priority, tier in enumerate(self.costs.state_tiers(), start=1):
                 label = labels[tier][s]
@@ -339,7 +357,7 @@ class ReplaySSMPricedChainPlanner:
                 objective = (
                     label.priced_objective
                     + mass * self.costs.state_load(tier)
-                    + suffix[s]
+                    + suffix
                 )
                 candidates.append((objective, priority, s, _StateParent(s, tier)))
         if not candidates:
@@ -349,13 +367,17 @@ class ReplaySSMPricedChainPlanner:
         )
         return objective, parent
 
-    def _edge_suffix(self, q, left, profile, rho):
-        suffix = {q - 1: 0.0}
-        for s in range(q - 2, left - 1, -1):
-            edge = s + 1
-            reach = profile.hit_intensity * (rho[edge] - rho[q])
-            suffix[s] = suffix[s + 1] + self.evaluate_edge(reach).priced_cost
-        return suffix
+    def _edge_cost_prefix(self, profile, rho, target_survival):
+        cached = self._edge_prefix_cache.get(target_survival)
+        if cached is not None:
+            return cached
+        prefix = [0.0] * (profile.num_edges + 1)
+        for edge in range(1, profile.num_edges + 1):
+            reach = max(0.0, profile.hit_intensity * (rho[edge] - target_survival))
+            prefix[edge] = prefix[edge - 1] + self.evaluate_edge(reach).priced_cost
+        result = tuple(prefix)
+        self._edge_prefix_cache[target_survival] = result
+        return result
 
     @staticmethod
     def _backtrack_anchors(sink_parent, labels):

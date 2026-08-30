@@ -939,6 +939,7 @@ class Req(ReqDllmMixin):
         self.replayssm_planner_lexical_matched_tokens: int = 0
         self.replayssm_seed_track_idx: Optional[torch.Tensor] = None
         self.replayssm_seed_track_length: Optional[int] = None
+        self.replayssm_seed_track_endpoint: bool = True
         self.replayssm_factor_capture_edge: Optional[Any] = None
         self.replayssm_factor_capture_length: Optional[int] = None
         # Deferred clear: newly allocated mamba slot needs zeroing on forward stream
@@ -1705,6 +1706,7 @@ class Req(ReqDllmMixin):
         self.replayssm_planner_lexical_matched_tokens = 0
         self.replayssm_seed_track_idx = None
         self.replayssm_seed_track_length = None
+        self.replayssm_seed_track_endpoint = True
         self.replayssm_factor_capture_edge = None
         self.replayssm_factor_capture_length = None
         self.mamba_needs_clear = False
@@ -2755,7 +2757,30 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
             server_args.linear_replayssm_prefix_state_stride
             or server_args.mamba_cache_chunk_size
         )
-        boundary = replayssm_planner_seed_boundary(seq_len, state_stride)
+        runtime = getattr(self.req_to_token_pool, "replayssm_prefix_runtime", None)
+        match_desired = getattr(runtime, "match_desired_state_capture", None)
+        desired_boundary = (
+            None
+            if match_desired is None
+            else match_desired(
+                token_ids=req.get_fill_ids(),
+                prefix_length=prefix_len,
+                sequence_length=seq_len,
+                extra_key=req.extra_key,
+            )
+        )
+        boundary = desired_boundary
+        endpoint = False
+        if boundary is None:
+            lexical_tokens = min(
+                int(req.replayssm_planner_lexical_matched_tokens), seq_len - 1
+            )
+            lexical_boundary = lexical_tokens // state_stride * state_stride
+            if lexical_boundary >= state_stride and lexical_boundary > prefix_len:
+                boundary = lexical_boundary
+        if boundary is None:
+            boundary = replayssm_planner_seed_boundary(seq_len, state_stride)
+            endpoint = True
         active_index = (
             0 if req.mamba_pool_idx is None else int(req.mamba_pool_idx.item())
         )
@@ -2767,6 +2792,7 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
         if track_index is None:
             return _MambaRadixCacheV2TrackEntry(False, active_index, seq_len)
         req.replayssm_seed_track_length = boundary
+        req.replayssm_seed_track_endpoint = endpoint
         # An aligned non-final boundary must select the intermediate h checkpoint,
         # not the request's final recurrent State.
         return _MambaRadixCacheV2TrackEntry(

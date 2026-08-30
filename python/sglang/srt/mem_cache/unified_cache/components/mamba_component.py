@@ -816,6 +816,7 @@ class MambaComponent(TreeComponent):
                         token_length=track_length,
                         extra_key=req.extra_key,
                         active_slot=active_slot,
+                        endpoint=getattr(req, "replayssm_seed_track_endpoint", True),
                     )
                     if binding is None:
                         binding = (

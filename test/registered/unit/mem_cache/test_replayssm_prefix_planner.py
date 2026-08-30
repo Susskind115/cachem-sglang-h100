@@ -106,6 +106,26 @@ def test_state_candidates_respect_independent_stride():
     assert plan.node_state[2] == ReplaySSMStateTier.HBM
 
 
+def test_sparse_long_profile_reuses_identical_edge_decisions():
+    probabilities = [0.0] * 129
+    probabilities[0] = 0.5
+    probabilities[64] = 0.25
+    probabilities[128] = 0.25
+    planner = ReplaySSMPricedChainPlanner(
+        costs=_costs(allow_state_dram=False, allow_factor_dram=False),
+        config=ReplaySSMPlannerConfig(
+            search_window=129,
+            lambda_hbm=0.01,
+            lambda_dram=0.0,
+            state_candidate_stride=4,
+        ),
+    )
+
+    planner.solve(ReplaySSMWorkloadProfile(tuple(probabilities)))
+
+    assert len(planner._edge_decision_cache) <= 16
+
+
 def test_reference_planner_matches_exhaustive_oracle_on_random_small_chains():
     rng = random.Random(20260827)
     for size in [size for size in range(1, 7) for _ in range(3)]:

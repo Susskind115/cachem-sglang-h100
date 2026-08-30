@@ -1,4 +1,5 @@
 import time
+from dataclasses import replace
 from types import SimpleNamespace
 
 from sglang.srt.mem_cache.replayssm_prefix_online_runtime import (
@@ -14,6 +15,7 @@ from sglang.srt.mem_cache.replayssm_prefix_runtime import (
     ReplaySSMDesiredLayoutStore,
     ReplaySSMLogicalNodeId,
     ReplaySSMPrefixBlockConfig,
+    ReplaySSMReplicaKind,
     ReplaySSMReplicaTier,
 )
 
@@ -256,6 +258,63 @@ def test_realized_seed_is_accounted_as_current_hbm_placement():
     assert plan.edge_mode[-1] is None
     assert plan.usage.hbm_state_bytes == 64
     assert service.telemetry.bootstrap_plans_registered == 1
+
+
+def test_plan_transition_must_retain_current_objects_until_replacements_exist():
+    state = ReplaySSMStateTier.HBM
+    factor = ReplaySSMEdgeMode.FACTOR_HBM
+    recompute = ReplaySSMEdgeMode.RECOMPUTE
+    current = SimpleNamespace(
+        node_state=(None, state, None),
+        edge_mode=(None, None, recompute),
+    )
+    moved_state = SimpleNamespace(
+        node_state=(None, None, state),
+        edge_mode=(None, recompute, None),
+    )
+    additive_factor = SimpleNamespace(
+        node_state=(None, state, None),
+        edge_mode=(None, None, factor),
+    )
+
+    assert not ReplaySSMOnlinePlannerRuntime._preserves_persistent_objects(
+        current, moved_state
+    )
+    assert ReplaySSMOnlinePlannerRuntime._preserves_persistent_objects(
+        current, additive_factor
+    )
+
+
+def test_online_transition_rejects_retirement_of_realized_seed_state():
+    runtime = _Runtime()
+    service = ReplaySSMOnlinePlannerRuntime(
+        runtime=runtime,
+        compatibility=_compat(),
+        config=_config(hbm_budget_bytes=64, hbm_state_budget_bytes=64),
+    )
+    tokens = _tokens(75)
+    chain = service.resolve_chain(tokens, len(tokens), None)
+    state = service._chains[chain.namespace]
+    node = service._logical_chain(state)[0][-1]
+    service.register_seed_plan(chain=chain, node=node)
+    current = service._current_plans[chain.namespace]
+    moved_states = list(current.node_state)
+    moved_states[-1] = None
+    moved_states[1] = ReplaySSMStateTier.HBM
+    candidate = replace(current, node_state=tuple(moved_states))
+    record = SimpleNamespace(
+        handle=SimpleNamespace(
+            kind=ReplaySSMReplicaKind.STATE,
+            tier=ReplaySSMReplicaTier.HBM,
+        ),
+        logical_id=node,
+        compatibility=_compat(),
+    )
+    runtime.snapshot = lambda: SimpleNamespace(records=(record,))
+
+    assert service._retires_realized_objects(
+        chain.namespace, state, current, candidate
+    )
 
 
 def test_hot_and_cold_chains_with_same_conditional_depth_get_different_layouts():
