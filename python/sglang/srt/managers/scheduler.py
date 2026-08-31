@@ -1118,6 +1118,7 @@ class Scheduler(
             "planner_v2",
             "planner_v3_cluster",
             "planner_v3_cluster_milp_shadow",
+            "planner_v3_cluster_milp_advisory",
         ):
             return
         runtime = getattr(self.req_to_token_pool, "replayssm_prefix_runtime", None)
@@ -1135,6 +1136,7 @@ class Scheduler(
         if policy in (
             "planner_v3_cluster",
             "planner_v3_cluster_milp_shadow",
+            "planner_v3_cluster_milp_advisory",
         ):
             from sglang.srt.mem_cache.replayssm_prefix_cluster_online_runtime import (
                 ReplaySSMClusterOnlinePlannerRuntime,
@@ -1218,9 +1220,17 @@ class Scheduler(
             self.server_args, self.model_config, self.ps
         )
         planner_extra = (
-            {"milp_shadow": policy == "planner_v3_cluster_milp_shadow"}
+            {
+                "milp_shadow": policy == "planner_v3_cluster_milp_shadow",
+                "milp_advisory": policy
+                == "planner_v3_cluster_milp_advisory",
+            }
             if policy
-            in ("planner_v3_cluster", "planner_v3_cluster_milp_shadow")
+            in (
+                "planner_v3_cluster",
+                "planner_v3_cluster_milp_shadow",
+                "planner_v3_cluster_milp_advisory",
+            )
             else {}
         )
         planner = planner_type(

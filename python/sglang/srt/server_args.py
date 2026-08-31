@@ -2668,6 +2668,7 @@ class ServerArgs:
             "planner_v2",
             "planner_v3_cluster",
             "planner_v3_cluster_milp_shadow",
+            "planner_v3_cluster_milp_advisory",
         ],
         "Temporary control placement used before Planner V2 is connected. "
         "The all-state policy places every eligible State candidate; recompute "
@@ -6532,6 +6533,7 @@ class ServerArgs:
                     "planner_v2",
                     "planner_v3_cluster",
                     "planner_v3_cluster_milp_shadow",
+                    "planner_v3_cluster_milp_advisory",
                 ):
                     raise ValueError(
                         "--linear-replayssm-prefix-seed-only requires an online Planner policy"
@@ -6594,6 +6596,7 @@ class ServerArgs:
                 "planner_v2",
                 "planner_v3_cluster",
                 "planner_v3_cluster_milp_shadow",
+                "planner_v3_cluster_milp_advisory",
             ):
                 if self.linear_replayssm_planner_epoch_requests < 1:
                     raise ValueError("Planner V2 epoch requests must be positive")

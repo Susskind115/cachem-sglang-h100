@@ -1,3 +1,5 @@
+import os
+import signal
 import time
 
 from sglang.srt.mem_cache.replayssm_prefix_cluster_planner import (
@@ -95,5 +97,35 @@ def test_worker_keeps_inflight_and_coalesces_waiting_snapshots():
         assert [result.snapshot_epoch for result in results] == [4, 6]
         assert client.telemetry.coalesced >= 1
         assert client.telemetry.submitted == 2
+    finally:
+        client.shutdown()
+
+
+def test_worker_ignores_group_sigint_and_restarts_once_after_crash():
+    client = ReplaySSMMILPWorkerClient(
+        ReplaySSMMILPWorkerConfig(
+            thread_count=2,
+            shutdown_timeout_seconds=5,
+            restart_limit=1,
+        )
+    )
+    try:
+        client.start()
+        _wait_for(client, lambda _values: client.telemetry.ready)
+        first_pid = client.telemetry.worker_pid
+        assert first_pid is not None
+        os.kill(first_pid, signal.SIGINT)
+        time.sleep(0.05)
+        assert client._process.is_alive()
+
+        client._process.terminate()
+        client._process.join(5)
+        client.submit(_snapshot(7))
+        results = _wait_for(client, lambda values: len(values) == 1)
+
+        assert results[0].snapshot_epoch == 7
+        assert client.telemetry.restarts == 1
+        assert client.telemetry.worker_pid != first_pid
+        assert client.telemetry.last_roundtrip_ms >= client.telemetry.last_solve_ms
     finally:
         client.shutdown()

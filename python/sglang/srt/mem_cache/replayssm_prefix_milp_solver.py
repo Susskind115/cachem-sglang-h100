@@ -61,7 +61,10 @@ def solve_snapshot(
     candidates_by_problem = []
     for problem_index, problem in enumerate(problems):
         states, factors = _placement_candidates(
-            problem.nodes, problem.demands, snapshot.state_stride_blocks
+            problem.nodes,
+            problem.demands,
+            snapshot.state_stride_blocks,
+            problem.current_state_prefixes,
         )
         candidates_by_problem.append((states, factors))
         for node in states:
@@ -87,7 +90,8 @@ def solve_snapshot(
                 else snapshot.factor_admission_ms
             )
             factor_vars[problem_index, edge] = add_variable(
-                ("factor", problem_index, edge), admission
+                ("factor", problem_index, edge),
+                admission + problem.nodes[edge].depth_blocks * 1e-6,
             )
         for edge in factors:
             parent = problem.nodes[edge].parent_id
@@ -318,15 +322,31 @@ def _build_problem(cluster) -> _Problem:
     )
 
 
-def _placement_candidates(nodes, demands, state_stride):
+def _placement_candidates(
+    nodes, demands, state_stride, current_state_prefixes=frozenset()
+):
     useful = set()
     for target, _demand in demands:
         useful.update(_path_after(nodes, 0, target))
-    states = tuple(
-        node
-        for node in sorted(useful)
-        if nodes[node].depth_blocks % state_stride == 0
+    useful_children = {}
+    for node in useful:
+        parent = nodes[node].parent_id
+        if parent is not None:
+            useful_children.setdefault(parent, set()).add(node)
+    states = set()
+    for target, _demand in demands:
+        states.add(_ancestor_at_aligned_depth(nodes, target, state_stride))
+    for branch, children in useful_children.items():
+        if len(children) > 1:
+            states.add(_ancestor_at_aligned_depth(nodes, branch, state_stride))
+    prefix_to_node = {node.prefix_tokens: node.node_id for node in nodes}
+    states.update(
+        prefix_to_node[prefix]
+        for prefix in current_state_prefixes
+        if prefix in prefix_to_node
     )
+    states.discard(0)
+    states = tuple(sorted(states))
     factors = tuple(
         edge
         for edge in sorted(useful)
@@ -335,6 +355,17 @@ def _placement_candidates(nodes, demands, state_stride):
         )
     )
     return states, factors
+
+
+def _ancestor_at_aligned_depth(nodes, node, stride):
+    target_depth = nodes[node].depth_blocks
+    aligned_depth = target_depth - target_depth % stride
+    current = node
+    while nodes[current].depth_blocks > aligned_depth:
+        parent = nodes[current].parent_id
+        assert parent is not None
+        current = parent
+    return current
 
 
 def _evaluate_restore(problems, candidates, snapshot):

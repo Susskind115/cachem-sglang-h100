@@ -83,6 +83,8 @@ class ReplaySSMClusterOnlineTelemetry:
     milp_last_fast_objective_ms: float = 0.0
     milp_last_candidate_objective_ms: float = 0.0
     milp_last_relative_gain: float = 0.0
+    milp_advisory_accepts: int = 0
+    milp_advisory_factors_added: int = 0
 
 
 @dataclass
@@ -108,7 +110,13 @@ class ReplaySSMClusterOnlinePlannerRuntime:
     """Jointly plan divergent block trajectories under one shared namespace."""
 
     def __init__(
-        self, *, runtime, compatibility, config, milp_shadow: bool = False
+        self,
+        *,
+        runtime,
+        compatibility,
+        config,
+        milp_shadow: bool = False,
+        milp_advisory: bool = False,
     ) -> None:
         self.runtime = runtime
         self.compatibility: ReplaySSMCompatibilityKey = compatibility
@@ -119,11 +127,14 @@ class ReplaySSMClusterOnlinePlannerRuntime:
         self._epoch_opportunities = 0
         self._control_epoch = 0
         self._last_switch_epoch = 0
+        if milp_shadow and milp_advisory:
+            raise ValueError("MILP shadow and advisory modes are mutually exclusive")
         self._milp_shadow = bool(milp_shadow)
+        self._milp_advisory = bool(milp_advisory)
         self._milp_snapshot_epoch = 0
         self._milp_cost_version = 1
         self._milp_worker = None
-        if self._milp_shadow:
+        if self._milp_shadow or self._milp_advisory:
             self._milp_worker = ReplaySSMMILPWorkerClient(
                 ReplaySSMMILPWorkerConfig(
                     thread_count=config.milp_thread_count,
@@ -573,6 +584,12 @@ class ReplaySSMClusterOnlinePlannerRuntime:
             state_load_ms=self.config.state_hbm_ms,
             factor_replay_ms=self.config.factor_hbm_ms,
             recompute_ms=self.config.recompute_ms,
+            state_admission_ms=(
+                self.config.state_hbm_ms / max(self.config.horizon_hits, 1.0)
+            ),
+            factor_admission_ms=(
+                self.config.recompute_ms / max(self.config.horizon_hits, 1.0)
+            ),
             time_limit_seconds=time_limit,
         )
         worker.submit(snapshot)
@@ -644,6 +661,112 @@ class ReplaySSMClusterOnlinePlannerRuntime:
             if fast_objective <= 0
             else max(0.0, fast_objective - candidate_objective) / fast_objective
         )
+        if (
+            self._milp_advisory
+            and self.telemetry.milp_last_relative_gain
+            >= self.config.min_relative_gain
+        ):
+            self._apply_milp_factor_advisory(
+                current_snapshots, candidate_by_namespace
+            )
+
+    def _apply_milp_factor_advisory(
+        self, current_snapshots, candidate_by_namespace
+    ) -> None:
+        max_factors = self.config.hbm_factor_budget_bytes // self.config.factor_bytes
+        current_factor_count = sum(
+            len(snapshot.current_factor_edges)
+            for snapshot in (
+                self._milp_cluster_snapshot(cluster)
+                for cluster in self._clusters.values()
+            )
+            if snapshot is not None
+        )
+        available = max(0, max_factors - current_factor_count)
+        if available == 0:
+            return
+        ranked = []
+        for snapshot in current_snapshots:
+            candidate = candidate_by_namespace[snapshot.namespace]
+            current_states = set(snapshot.current_state_prefixes)
+            current_factors = set(snapshot.current_factor_edges)
+            reachable = set(current_states)
+            changed = True
+            while changed:
+                changed = False
+                for parent, child in current_factors:
+                    if parent in reachable and child not in reachable:
+                        reachable.add(child)
+                        changed = True
+            baseline = evaluate_cluster_placement(
+                snapshot.paths,
+                state_prefixes=snapshot.current_state_prefixes,
+                factor_edges=snapshot.current_factor_edges,
+                state_load_ms=self.config.state_hbm_ms,
+                factor_replay_ms=self.config.factor_hbm_ms,
+                recompute_ms=self.config.recompute_ms,
+            )
+            for edge in set(candidate.factor_edges) - current_factors:
+                parent, _child = edge
+                if parent not in reachable:
+                    continue
+                objective = evaluate_cluster_placement(
+                    snapshot.paths,
+                    state_prefixes=snapshot.current_state_prefixes,
+                    factor_edges=tuple(current_factors | {edge}),
+                    state_load_ms=self.config.state_hbm_ms,
+                    factor_replay_ms=self.config.factor_hbm_ms,
+                    recompute_ms=self.config.recompute_ms,
+                )
+                gain = baseline - objective
+                if gain > 1e-12:
+                    ranked.append((gain, snapshot.namespace, edge))
+        selected = ranked[:]
+        selected.sort(
+            key=lambda item: (
+                -item[0],
+                item[1],
+                len(item[2][1]),
+                item[2],
+            )
+        )
+        selected = selected[:available]
+        if not selected:
+            return
+        by_namespace = {}
+        for _gain, namespace, edge in selected:
+            by_namespace.setdefault(namespace, set()).add(edge)
+        generation = self.runtime.allocate_plan_epoch()
+        for namespace, additions in by_namespace.items():
+            cluster = self._clusters_by_namespace[namespace]
+            current = self.runtime.desired_store.get(
+                namespace, self.compatibility
+            )
+            if current is None:
+                continue
+            factors = dict(current.factor_replicas)
+            for parent, child in additions:
+                edge = ReplaySSMLogicalEdgeId(
+                    self._logical_node(namespace, parent),
+                    self._logical_node(namespace, child),
+                )
+                factors[edge] = frozenset({ReplaySSMReplicaTier.HBM})
+            layout = ReplaySSMDesiredLayout(
+                epoch=generation,
+                namespace=namespace,
+                compatibility=self.compatibility,
+                block=self.runtime.block,
+                state_replicas=current.state_replicas,
+                factor_replicas=factors,
+                endpoint_states=current.endpoint_states,
+                endpoint_factors=current.endpoint_factors,
+            )
+            cluster.target_layout = layout
+            cluster.pending_layout = layout
+            self.runtime.reconcile(layout)
+            self.telemetry.layouts_published += 1
+        self.telemetry.milp_advisory_accepts += 1
+        self.telemetry.milp_advisory_factors_added += len(selected)
 
     def _milp_cluster_snapshot(self, cluster):
         paths = self._solver_paths(cluster)
@@ -717,9 +840,13 @@ class ReplaySSMClusterOnlinePlannerRuntime:
         return {
             **asdict(self.telemetry),
             "strategy": (
-                "planner_v3_cluster_milp_shadow"
-                if self._milp_shadow
-                else "planner_v3_cluster"
+                "planner_v3_cluster_milp_advisory"
+                if self._milp_advisory
+                else (
+                    "planner_v3_cluster_milp_shadow"
+                    if self._milp_shadow
+                    else "planner_v3_cluster"
+                )
             ),
             "milp_worker": (
                 None

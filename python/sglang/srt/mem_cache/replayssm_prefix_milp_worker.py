@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import multiprocessing
 import os
+import signal
+import time
 from dataclasses import asdict, dataclass
 
 from sglang.srt.mem_cache.replayssm_prefix_milp_protocol import (
@@ -31,6 +33,7 @@ class ReplaySSMMILPWorkerTelemetry:
     last_snapshot_epoch: int = 0
     last_status: str = "none"
     last_solve_ms: float = 0.0
+    last_roundtrip_ms: float = 0.0
     last_error: str = ""
 
 
@@ -48,6 +51,7 @@ class ReplaySSMMILPWorkerClient:
         self._pending_snapshot: ReplaySSMMILPPlanningSnapshot | None = None
         self._restart_count = 0
         self._closed = False
+        self._inflight_started: float | None = None
 
     def start(self) -> None:
         if self._closed:
@@ -99,6 +103,12 @@ class ReplaySSMMILPWorkerClient:
                 self.telemetry.last_snapshot_epoch = result.snapshot_epoch
                 self.telemetry.last_status = result.status
                 self.telemetry.last_solve_ms = result.solve_ms
+                self.telemetry.last_roundtrip_ms = (
+                    0.0
+                    if self._inflight_started is None
+                    else (time.monotonic() - self._inflight_started) * 1000
+                )
+                self._inflight_started = None
                 results.append(result)
             elif kind == "error":
                 epoch, message = payload
@@ -107,6 +117,7 @@ class ReplaySSMMILPWorkerClient:
                 self.telemetry.last_snapshot_epoch = int(epoch)
                 self.telemetry.last_status = "error"
                 self.telemetry.last_error = str(message)
+                self._inflight_started = None
             else:
                 raise RuntimeError(f"unknown MILP worker message: {kind}")
         self._dispatch_if_possible()
@@ -145,6 +156,7 @@ class ReplaySSMMILPWorkerClient:
         self.telemetry.ready = False
         self.telemetry.inflight = False
         self.telemetry.pending = False
+        self._inflight_started = None
 
     def _dispatch_if_possible(self) -> None:
         if (
@@ -160,6 +172,7 @@ class ReplaySSMMILPWorkerClient:
         self._connection.send(("solve", snapshot))
         self.telemetry.submitted += 1
         self.telemetry.inflight = True
+        self._inflight_started = time.monotonic()
 
     def _ensure_alive(self) -> None:
         process = self._process
@@ -175,6 +188,7 @@ class ReplaySSMMILPWorkerClient:
         self._process = None
         self.telemetry.ready = False
         self.telemetry.inflight = False
+        self._inflight_started = None
         if self._restart_count >= self.config.restart_limit:
             self.telemetry.last_status = "disabled"
             self.telemetry.last_error = "MILP worker restart limit exceeded"
@@ -185,6 +199,7 @@ class ReplaySSMMILPWorkerClient:
 
 
 def _worker_main(connection, thread_count: int) -> None:
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
     for variable in (
         "OMP_NUM_THREADS",
         "OPENBLAS_NUM_THREADS",
