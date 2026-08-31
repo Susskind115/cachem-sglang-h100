@@ -1309,6 +1309,12 @@ class Scheduler(
                 milp_shutdown_timeout_seconds=(
                     args.linear_replayssm_planner_milp_shutdown_timeout_ms / 1000
                 ),
+                milp_partial_factor_min_horizon_hits=(
+                    args.linear_replayssm_planner_milp_partial_factor_min_horizon_hits
+                ),
+                milp_partial_factor_min_observations=(
+                    args.linear_replayssm_planner_milp_partial_factor_min_observations
+                ),
             ),
             **planner_extra,
         )

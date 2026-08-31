@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import time
 from dataclasses import dataclass
 
@@ -19,7 +20,7 @@ from sglang.srt.mem_cache.replayssm_prefix_milp_protocol import (
 class _Node:
     node_id: int
     parent_id: int | None
-    depth_blocks: int
+    depth_blocks: float
     prefix_tokens: tuple[int, ...]
 
 
@@ -147,7 +148,14 @@ def solve_snapshot(
                     continue
                 factor_use = add_variable(
                     ("factor_use", problem_index, target, edge),
-                    demand * (snapshot.factor_replay_ms - snapshot.recompute_ms),
+                    demand
+                    * (
+                        _edge_fraction(problem.nodes, edge)
+                        * (
+                            snapshot.factor_replay_ms
+                            - snapshot.recompute_ms
+                        )
+                    ),
                 )
                 constrain({factor_use: 1.0, factor_variable: -1.0}, ub=0.0)
                 active_sources = [
@@ -313,6 +321,26 @@ def _build_problem(cluster) -> _Problem:
             demand = path.demand_by_boundary[depth]
             if demand:
                 demands[current] = demands.get(current, 0.0) + demand
+    prefix_to_node = {node.prefix_tokens: node.node_id for node in nodes}
+    for partial in cluster.partial_targets:
+        parent = prefix_to_node.get(partial.parent_prefix)
+        if parent is None:
+            raise ValueError("MILP partial target parent is outside the block Trie")
+        child = prefix_to_node.get(partial.child_prefix)
+        if child is None:
+            child = len(nodes)
+            nodes.append(
+                _Node(
+                    child,
+                    parent,
+                    len(partial.child_prefix) / 16,
+                    partial.child_prefix,
+                )
+            )
+            prefix_to_node[partial.child_prefix] = child
+        elif nodes[child].parent_id != parent:
+            raise ValueError("MILP partial target has inconsistent parent")
+        demands[child] = demands.get(child, 0.0) + partial.demand
     return _Problem(
         namespace=cluster.namespace,
         nodes=tuple(nodes),
@@ -359,7 +387,7 @@ def _placement_candidates(
 
 def _ancestor_at_aligned_depth(nodes, node, stride):
     target_depth = nodes[node].depth_blocks
-    aligned_depth = target_depth - target_depth % stride
+    aligned_depth = math.floor(target_depth / stride) * stride
     current = node
     while nodes[current].depth_blocks > aligned_depth:
         parent = nodes[current].parent_id
@@ -384,8 +412,10 @@ def _evaluate_restore(problems, candidates, snapshot):
                 for edge in _path_after(problem.nodes, source, target):
                     restore += (
                         snapshot.factor_replay_ms
+                        * _edge_fraction(problem.nodes, edge)
                         if edge in factors
                         else snapshot.recompute_ms
+                        * _edge_fraction(problem.nodes, edge)
                     )
                 best = min(best, restore)
             total += demand * best
@@ -430,3 +460,9 @@ def _is_ancestor(nodes, ancestor, child):
 
 def _prefix_key(prefix):
     return len(prefix), prefix
+
+
+def _edge_fraction(nodes, edge):
+    parent = nodes[edge].parent_id
+    assert parent is not None
+    return nodes[edge].depth_blocks - nodes[parent].depth_blocks

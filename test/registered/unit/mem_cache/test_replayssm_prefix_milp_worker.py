@@ -7,6 +7,7 @@ from sglang.srt.mem_cache.replayssm_prefix_cluster_planner import (
 )
 from sglang.srt.mem_cache.replayssm_prefix_milp_protocol import (
     ReplaySSMMILPClusterSnapshot,
+    ReplaySSMMILPPartialTarget,
     ReplaySSMMILPPlanningSnapshot,
     ReplaySSMMILPWorkerConfig,
 )
@@ -59,6 +60,47 @@ def test_milp_backend_uses_partial_factor_under_tight_budget():
     assert result.expected_restore_ms == 12
     assert result.state_count == 1
     assert result.factor_count == 1
+
+
+def test_milp_backend_places_exact_partial_factor_span():
+    blocks = tuple(
+        tuple(range(index * 16, (index + 1) * 16)) for index in range(4)
+    )
+    parent = tuple(token for block in blocks for token in block)
+    child = parent + tuple(range(1000, 1007))
+    path = ReplaySSMClusterPath(blocks, (0, 0, 0, 0, 0))
+    snapshot = ReplaySSMMILPPlanningSnapshot(
+        snapshot_epoch=1,
+        control_epoch=1,
+        topology_hash="partial",
+        cost_version=1,
+        clusters=(
+            ReplaySSMMILPClusterSnapshot(
+                "cluster",
+                (path,),
+                partial_targets=(
+                    ReplaySSMMILPPartialTarget(parent, child, 1.0),
+                ),
+            ),
+        ),
+        state_stride_blocks=4,
+        state_bytes=64,
+        factor_bytes=16,
+        hbm_budget_bytes=80,
+        state_budget_bytes=64,
+        factor_budget_bytes=16,
+        state_load_ms=1.0,
+        factor_replay_ms=1.0,
+        recompute_ms=10.0,
+    )
+
+    result = solve_snapshot(snapshot)
+
+    assert result.status == "optimal"
+    assert result.expected_restore_ms == 1.4375
+    assert result.state_count == 1
+    assert result.factor_count == 1
+    assert len(result.candidates[0].factor_edges[0][1]) == 71
 
 
 def test_worker_coalesces_to_latest_before_ready_and_shuts_down():
@@ -116,10 +158,10 @@ def test_worker_ignores_group_sigint_and_restarts_once_after_crash():
         assert first_pid is not None
         os.kill(first_pid, signal.SIGINT)
         time.sleep(0.05)
-        assert client._process.is_alive()
+        assert client._process.poll() is None
 
         client._process.terminate()
-        client._process.join(5)
+        client._process.wait(5)
         client.submit(_snapshot(7))
         results = _wait_for(client, lambda values: len(values) == 1)
 

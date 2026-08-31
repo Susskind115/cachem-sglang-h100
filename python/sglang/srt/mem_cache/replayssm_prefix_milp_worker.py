@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
-import multiprocessing
 import os
-import signal
+import socket
+import subprocess
+import sys
 import time
 from dataclasses import asdict, dataclass
+from multiprocessing.connection import Connection
+from pathlib import Path
 
 from sglang.srt.mem_cache.replayssm_prefix_milp_protocol import (
     ReplaySSMMILPPlanningResult,
@@ -45,7 +48,6 @@ class ReplaySSMMILPWorkerClient:
     ) -> None:
         self.config = ReplaySSMMILPWorkerConfig() if config is None else config
         self.telemetry = ReplaySSMMILPWorkerTelemetry()
-        self._context = multiprocessing.get_context("spawn")
         self._connection = None
         self._process = None
         self._pending_snapshot: ReplaySSMMILPPlanningSnapshot | None = None
@@ -56,18 +58,27 @@ class ReplaySSMMILPWorkerClient:
     def start(self) -> None:
         if self._closed:
             raise RuntimeError("MILP worker client is closed")
-        if self._process is not None and self._process.is_alive():
+        if self._process is not None and self._process.poll() is None:
             return
-        parent, child = self._context.Pipe(duplex=True)
-        process = self._context.Process(
-            target=_worker_main,
-            args=(child, self.config.thread_count),
-            name="replayssm-milp-worker",
-            daemon=False,
+        parent_socket, child_socket = socket.socketpair()
+        child_descriptor = child_socket.fileno()
+        python_root = Path(__file__).resolve().parents[3]
+        entry = python_root / "replayssm_milp_worker_entry.py"
+        environment = dict(os.environ)
+        environment["CUDA_VISIBLE_DEVICES"] = ""
+        process = subprocess.Popen(
+            [
+                sys.executable,
+                str(entry),
+                str(child_descriptor),
+                str(self.config.thread_count),
+            ],
+            pass_fds=(child_descriptor,),
+            close_fds=True,
+            env=environment,
         )
-        process.start()
-        child.close()
-        self._connection = parent
+        child_socket.close()
+        self._connection = Connection(parent_socket.detach())
         self._process = process
         self.telemetry.starts += 1
         self.telemetry.worker_pid = process.pid
@@ -137,16 +148,21 @@ class ReplaySSMMILPWorkerClient:
         self._pending_snapshot = None
         process = self._process
         connection = self._connection
-        if process is not None and process.is_alive():
+        if process is not None and process.poll() is None:
             try:
                 if connection is not None:
                     connection.send(("stop", None))
             except (BrokenPipeError, EOFError, OSError):
                 pass
-            process.join(self.config.shutdown_timeout_seconds)
-            if process.is_alive():
+            try:
+                process.wait(self.config.shutdown_timeout_seconds)
+            except subprocess.TimeoutExpired:
                 process.terminate()
-                process.join(self.config.shutdown_timeout_seconds)
+                try:
+                    process.wait(self.config.shutdown_timeout_seconds)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(self.config.shutdown_timeout_seconds)
                 self.telemetry.shutdown_terminations += 1
         if connection is not None:
             connection.close()
@@ -179,7 +195,7 @@ class ReplaySSMMILPWorkerClient:
         if process is None:
             self.start()
             return
-        if process.is_alive():
+        if process.poll() is None:
             return
         self.telemetry.unexpected_exits += 1
         if self._connection is not None:
@@ -196,38 +212,3 @@ class ReplaySSMMILPWorkerClient:
         self._restart_count += 1
         self.telemetry.restarts += 1
         self.start()
-
-
-def _worker_main(connection, thread_count: int) -> None:
-    signal.signal(signal.SIGINT, signal.SIG_IGN)
-    for variable in (
-        "OMP_NUM_THREADS",
-        "OPENBLAS_NUM_THREADS",
-        "MKL_NUM_THREADS",
-        "NUMEXPR_NUM_THREADS",
-    ):
-        os.environ[variable] = str(thread_count)
-    try:
-        from sglang.srt.mem_cache.replayssm_prefix_milp_solver import (
-            solve_snapshot,
-        )
-
-        connection.send(("ready", os.getpid()))
-        while True:
-            kind, payload = connection.recv()
-            if kind == "stop":
-                return
-            if kind != "solve":
-                raise RuntimeError(f"unknown MILP worker command: {kind}")
-            snapshot = payload
-            try:
-                result = solve_snapshot(snapshot)
-                connection.send(("result", result))
-            except Exception as error:  # noqa: BLE001
-                connection.send(
-                    ("error", (snapshot.snapshot_epoch, repr(error)))
-                )
-    except (EOFError, BrokenPipeError):
-        return
-    finally:
-        connection.close()

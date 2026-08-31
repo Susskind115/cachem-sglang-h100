@@ -10,6 +10,24 @@ from sglang.srt.mem_cache.replayssm_prefix_cluster_planner import (
 
 
 @dataclass(frozen=True)
+class ReplaySSMMILPPartialTarget:
+    parent_prefix: tuple[int, ...]
+    child_prefix: tuple[int, ...]
+    demand: float
+
+    def __post_init__(self) -> None:
+        length = len(self.child_prefix) - len(self.parent_prefix)
+        if (
+            length < 1
+            or length >= 16
+            or self.child_prefix[: len(self.parent_prefix)] != self.parent_prefix
+        ):
+            raise ValueError("MILP partial target must be one exact sub-block tail")
+        if self.demand <= 0:
+            raise ValueError("MILP partial target demand must be positive")
+
+
+@dataclass(frozen=True)
 class ReplaySSMMILPClusterSnapshot:
     namespace: str
     paths: tuple[ReplaySSMClusterPath, ...]
@@ -17,6 +35,7 @@ class ReplaySSMMILPClusterSnapshot:
     current_factor_edges: tuple[
         tuple[tuple[int, ...], tuple[int, ...]], ...
     ] = ()
+    partial_targets: tuple[ReplaySSMMILPPartialTarget, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -106,3 +125,79 @@ class ReplaySSMMILPWorkerConfig:
             raise ValueError("MILP worker shutdown timeout must be positive")
         if self.restart_limit < 0:
             raise ValueError("MILP worker restart limit must be non-negative")
+
+
+def evaluate_milp_candidate(
+    cluster: ReplaySSMMILPClusterSnapshot,
+    candidate: ReplaySSMMILPClusterCandidate,
+    *,
+    state_load_ms: float,
+    factor_replay_ms: float,
+    recompute_ms: float,
+    factor_block_tokens: int = 16,
+) -> float:
+    if candidate.namespace != cluster.namespace:
+        raise ValueError("MILP candidate belongs to another cluster")
+    if min(state_load_ms, factor_replay_ms, recompute_ms) < 0:
+        raise ValueError("MILP evaluation costs must be non-negative")
+    targets: dict[tuple[int, ...], float] = {}
+    for path in cluster.paths:
+        prefix = ()
+        for boundary, block in enumerate(path.token_blocks, start=1):
+            prefix += block
+            demand = path.demand_by_boundary[boundary]
+            if demand:
+                targets[prefix] = targets.get(prefix, 0.0) + demand
+    for partial in cluster.partial_targets:
+        targets[partial.child_prefix] = (
+            targets.get(partial.child_prefix, 0.0) + partial.demand
+        )
+    total = 0.0
+    factors = tuple(candidate.factor_edges)
+    for target, demand in targets.items():
+        sources = [()] + [
+            state
+            for state in candidate.state_prefixes
+            if len(state) <= len(target) and target[: len(state)] == state
+        ]
+        best = float("inf")
+        for source in sources:
+            boundaries = {len(source), len(target)}
+            usable_factors = []
+            for parent, child in factors:
+                if (
+                    len(source) <= len(parent) < len(child) <= len(target)
+                    and target[: len(parent)] == parent
+                    and target[: len(child)] == child
+                ):
+                    boundaries.update((len(parent), len(child)))
+                    usable_factors.append((len(parent), len(child)))
+            ordered = sorted(boundaries)
+            costs = {length: float("inf") for length in ordered}
+            costs[len(source)] = 0.0 if not source else state_load_ms
+            factors_by_parent = {}
+            for parent, child in usable_factors:
+                factors_by_parent.setdefault(parent, []).append(child)
+            for index, length in enumerate(ordered[:-1]):
+                current = costs[length]
+                if current == float("inf"):
+                    continue
+                next_length = ordered[index + 1]
+                costs[next_length] = min(
+                    costs[next_length],
+                    current
+                    + (next_length - length)
+                    / factor_block_tokens
+                    * recompute_ms,
+                )
+                for child in factors_by_parent.get(length, ()):
+                    costs[child] = min(
+                        costs[child],
+                        current
+                        + (child - length)
+                        / factor_block_tokens
+                        * factor_replay_ms,
+                    )
+            best = min(best, costs[len(target)])
+        total += demand * best
+    return total

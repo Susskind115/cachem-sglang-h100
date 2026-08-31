@@ -2813,6 +2813,16 @@ class ServerArgs:
     linear_replayssm_planner_milp_shutdown_timeout_ms: A[
         float, "Grace period before terminating the MILP worker.", NS("exec.mamba")
     ] = 1000.0
+    linear_replayssm_planner_milp_partial_factor_min_horizon_hits: A[
+        float,
+        "Minimum predicted hits before a partial FactorSpan may be actuated.",
+        NS("exec.mamba"),
+    ] = 128.0
+    linear_replayssm_planner_milp_partial_factor_min_observations: A[
+        int,
+        "Observed cluster requests required before partial Factor actuation.",
+        NS("exec.mamba"),
+    ] = 128
     enable_linear_replayssm_prefix_dram: A[
         bool,
         "Enable pinned-DRAM State and FactorBlock replicas for the ReplaySSM prefix runtime.",
@@ -6657,6 +6667,16 @@ class ServerArgs:
                     self.linear_replayssm_planner_milp_shutdown_timeout_ms,
                 ) <= 0:
                     raise ValueError("MILP worker timeouts must be positive")
+                if (
+                    self.linear_replayssm_planner_milp_partial_factor_min_horizon_hits
+                    < 1
+                ):
+                    raise ValueError("partial Factor horizon must be positive")
+                if (
+                    self.linear_replayssm_planner_milp_partial_factor_min_observations
+                    < 1
+                ):
+                    raise ValueError("partial Factor observations must be positive")
                 for budget in (
                     self.linear_replayssm_planner_hbm_budget_mb,
                     self.linear_replayssm_planner_dram_budget_mb,

@@ -224,7 +224,11 @@ def test_milp_shadow_reprices_partial_factor_without_publishing_candidate():
     planner = ReplaySSMClusterOnlinePlannerRuntime(
         runtime=runtime,
         compatibility=_compatibility(),
-        config=replace(_online_config(), horizon_hits=32.0),
+        config=replace(
+            _online_config(),
+            horizon_hits=32.0,
+            milp_partial_factor_min_observations=1,
+        ),
         milp_shadow=True,
     )
     tokens = tuple(sum((_block(index * 100) for index in range(6)), ()))
@@ -345,5 +349,87 @@ def test_milp_advisory_adds_factor_without_changing_state_placement():
         assert planner.internal_state()["strategy"] == (
             "planner_v3_cluster_milp_advisory"
         )
+    finally:
+        planner.shutdown()
+
+
+def test_partial_factor_advisory_is_rejected_before_observation_break_even():
+    runtime = _Runtime()
+    planner = ReplaySSMClusterOnlinePlannerRuntime(
+        runtime=runtime,
+        compatibility=_compatibility(),
+        config=replace(_online_config(), horizon_hits=128.0),
+        milp_advisory=True,
+    )
+    tokens = tuple(range(71))
+    try:
+        planner.observe_request(
+            token_ids=tokens,
+            lexical_matched_tokens=0,
+            physical_recoverable_tokens=0,
+            extra_key=None,
+        )
+        planner.observe_request(
+            token_ids=tokens,
+            lexical_matched_tokens=71,
+            physical_recoverable_tokens=64,
+            extra_key=None,
+        )
+        deadline = time.monotonic() + 30
+        while planner.telemetry.milp_results < 1 and time.monotonic() < deadline:
+            planner.poll_async()
+            time.sleep(0.01)
+
+        assert planner.telemetry.milp_optimal_results == 1
+        assert planner.telemetry.milp_advisory_accepts == 0
+        assert planner.telemetry.milp_partial_factors_observation_rejected >= 1
+        assert all(not layout.factor_replicas for layout in runtime.layouts)
+    finally:
+        planner.shutdown()
+
+
+def test_milp_advisory_publishes_exact_seven_token_factor_span():
+    runtime = _Runtime()
+    planner = ReplaySSMClusterOnlinePlannerRuntime(
+        runtime=runtime,
+        compatibility=_compatibility(),
+        config=replace(
+            _online_config(),
+            horizon_hits=128.0,
+            milp_partial_factor_min_observations=1,
+        ),
+        milp_advisory=True,
+    )
+    tokens = tuple(range(71))
+    try:
+        planner.observe_request(
+            token_ids=tokens,
+            lexical_matched_tokens=0,
+            physical_recoverable_tokens=0,
+            extra_key=None,
+        )
+        planner.observe_request(
+            token_ids=tokens,
+            lexical_matched_tokens=71,
+            physical_recoverable_tokens=64,
+            extra_key=None,
+        )
+        deadline = time.monotonic() + 30
+        while (
+            planner.telemetry.milp_advisory_accepts < 1
+            and time.monotonic() < deadline
+        ):
+            planner.poll_async()
+            time.sleep(0.01)
+
+        layout = runtime.layouts[-1]
+        partial_edges = tuple(layout.endpoint_factors)
+        assert planner.telemetry.milp_advisory_accepts == 1
+        assert len(partial_edges) == 1
+        assert partial_edges[0].parent.token_length == 64
+        assert partial_edges[0].child.token_length == 71
+        assert partial_edges[0].token_length == 7
+        assert planner.telemetry.milp_last_fast_objective_ms == 5.375
+        assert planner.telemetry.milp_last_candidate_objective_ms == 1.4375
     finally:
         planner.shutdown()

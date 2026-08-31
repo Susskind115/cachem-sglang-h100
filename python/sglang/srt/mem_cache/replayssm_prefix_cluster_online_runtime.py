@@ -11,13 +11,15 @@ from sglang.srt.mem_cache.replayssm_prefix_cluster_planner import (
     ReplaySSMClusterPath,
     ReplaySSMClusterPlacementCosts,
     ReplaySSMClusterPlannerConfig,
-    evaluate_cluster_placement,
     solve_cluster_placement,
 )
 from sglang.srt.mem_cache.replayssm_prefix_milp_protocol import (
+    ReplaySSMMILPClusterCandidate,
     ReplaySSMMILPClusterSnapshot,
+    ReplaySSMMILPPartialTarget,
     ReplaySSMMILPPlanningSnapshot,
     ReplaySSMMILPWorkerConfig,
+    evaluate_milp_candidate,
 )
 from sglang.srt.mem_cache.replayssm_prefix_milp_worker import (
     ReplaySSMMILPWorkerClient,
@@ -85,6 +87,8 @@ class ReplaySSMClusterOnlineTelemetry:
     milp_last_relative_gain: float = 0.0
     milp_advisory_accepts: int = 0
     milp_advisory_factors_added: int = 0
+    milp_partial_factors_horizon_rejected: int = 0
+    milp_partial_factors_observation_rejected: int = 0
 
 
 @dataclass
@@ -93,6 +97,9 @@ class _Trajectory:
     token_ids: tuple[int, ...]
     demand: list[float]
     pending: list[float]
+    full_token_ids: tuple[int, ...]
+    token_demand: dict[int, float]
+    token_pending: dict[int, float]
     observed_requests: int = 0
 
 
@@ -216,6 +223,9 @@ class ReplaySSMClusterOnlinePlannerRuntime:
             token_ids=tokens,
             demand=[0.0] * (edges + 1),
             pending=[0.0] * (edges + 1),
+            full_token_ids=tokens,
+            token_demand={},
+            token_pending={},
         )
         cluster.trajectories[trajectory_id] = trajectory
         return trajectory, registry_match
@@ -246,6 +256,12 @@ class ReplaySSMClusterOnlinePlannerRuntime:
             chain = self.resolve_chain(token_ids, regular_length, extra_key)
             cluster = self._clusters_by_namespace[chain.namespace]
             trajectory = cluster.trajectories[chain.trajectory_id]
+            full_tokens = tuple(int(token) for token in token_ids)
+            if (
+                full_tokens[: len(trajectory.token_ids)] == trajectory.token_ids
+                and len(full_tokens) >= len(trajectory.full_token_ids)
+            ):
+                trajectory.full_token_ids = full_tokens
             lexical = max(
                 lexical_matched_tokens,
                 physical_recoverable_tokens,
@@ -254,6 +270,18 @@ class ReplaySSMClusterOnlinePlannerRuntime:
             lexical -= lexical % block_size
             physical = physical_recoverable_tokens - physical_recoverable_tokens % block_size
             trajectory.observed_requests += 1
+            exact_lexical = min(
+                max(
+                    lexical_matched_tokens,
+                    physical_recoverable_tokens,
+                    chain.registry_matched_tokens,
+                ),
+                len(full_tokens),
+            )
+            if exact_lexical >= block_size:
+                trajectory.token_pending[exact_lexical] = (
+                    trajectory.token_pending.get(exact_lexical, 0.0) + 1.0
+                )
             if lexical >= block_size:
                 boundary = min(lexical // block_size, len(trajectory.pending) - 1)
                 trajectory.pending[boundary] += 1.0
@@ -279,6 +307,21 @@ class ReplaySSMClusterOnlinePlannerRuntime:
                     )
                     trajectory.pending[index] = 0.0
                     sample_mass += trajectory.demand[index]
+                token_lengths = (
+                    trajectory.token_demand.keys()
+                    | trajectory.token_pending.keys()
+                )
+                trajectory.token_demand = {
+                    length: value
+                    for length in token_lengths
+                    if (
+                        value := self.config.estimator_decay
+                        * trajectory.token_demand.get(length, 0.0)
+                        + trajectory.token_pending.get(length, 0.0)
+                    )
+                    > 1e-12
+                }
+                trajectory.token_pending.clear()
             if cluster.dirty and sample_mass >= self.config.min_sample_mass:
                 active.append((sample_mass, cluster))
             cluster.dirty = False
@@ -638,18 +681,21 @@ class ReplaySSMClusterOnlinePlannerRuntime:
         candidate_objective = 0.0
         for snapshot in current_snapshots:
             candidate = candidate_by_namespace[snapshot.namespace]
-            fast_objective += evaluate_cluster_placement(
-                snapshot.paths,
+            current_candidate = ReplaySSMMILPClusterCandidate(
+                namespace=snapshot.namespace,
                 state_prefixes=snapshot.current_state_prefixes,
                 factor_edges=snapshot.current_factor_edges,
+            )
+            fast_objective += evaluate_milp_candidate(
+                snapshot,
+                current_candidate,
                 state_load_ms=self.config.state_hbm_ms,
                 factor_replay_ms=self.config.factor_hbm_ms,
                 recompute_ms=self.config.recompute_ms,
             )
-            candidate_objective += evaluate_cluster_placement(
-                snapshot.paths,
-                state_prefixes=candidate.state_prefixes,
-                factor_edges=candidate.factor_edges,
+            candidate_objective += evaluate_milp_candidate(
+                snapshot,
+                candidate,
                 state_load_ms=self.config.state_hbm_ms,
                 factor_replay_ms=self.config.factor_hbm_ms,
                 recompute_ms=self.config.recompute_ms,
@@ -698,10 +744,13 @@ class ReplaySSMClusterOnlinePlannerRuntime:
                     if parent in reachable and child not in reachable:
                         reachable.add(child)
                         changed = True
-            baseline = evaluate_cluster_placement(
-                snapshot.paths,
-                state_prefixes=snapshot.current_state_prefixes,
-                factor_edges=snapshot.current_factor_edges,
+            baseline = evaluate_milp_candidate(
+                snapshot,
+                ReplaySSMMILPClusterCandidate(
+                    namespace=snapshot.namespace,
+                    state_prefixes=snapshot.current_state_prefixes,
+                    factor_edges=snapshot.current_factor_edges,
+                ),
                 state_load_ms=self.config.state_hbm_ms,
                 factor_replay_ms=self.config.factor_hbm_ms,
                 recompute_ms=self.config.recompute_ms,
@@ -710,10 +759,35 @@ class ReplaySSMClusterOnlinePlannerRuntime:
                 parent, _child = edge
                 if parent not in reachable:
                     continue
-                objective = evaluate_cluster_placement(
-                    snapshot.paths,
-                    state_prefixes=snapshot.current_state_prefixes,
-                    factor_edges=tuple(current_factors | {edge}),
+                partial = (
+                    len(edge[1]) - len(parent)
+                    < self.runtime.block.factor_block_size
+                )
+                if partial:
+                    if (
+                        self.config.horizon_hits
+                        < self.config.milp_partial_factor_min_horizon_hits
+                    ):
+                        self.telemetry.milp_partial_factors_horizon_rejected += 1
+                        continue
+                    cluster = self._clusters_by_namespace[snapshot.namespace]
+                    observations = sum(
+                        trajectory.observed_requests
+                        for trajectory in cluster.trajectories.values()
+                    )
+                    if (
+                        observations
+                        < self.config.milp_partial_factor_min_observations
+                    ):
+                        self.telemetry.milp_partial_factors_observation_rejected += 1
+                        continue
+                objective = evaluate_milp_candidate(
+                    snapshot,
+                    ReplaySSMMILPClusterCandidate(
+                        namespace=snapshot.namespace,
+                        state_prefixes=snapshot.current_state_prefixes,
+                        factor_edges=tuple(current_factors | {edge}),
+                    ),
                     state_load_ms=self.config.state_hbm_ms,
                     factor_replay_ms=self.config.factor_hbm_ms,
                     recompute_ms=self.config.recompute_ms,
@@ -745,12 +819,15 @@ class ReplaySSMClusterOnlinePlannerRuntime:
             if current is None:
                 continue
             factors = dict(current.factor_replicas)
+            endpoint_factors = set(current.endpoint_factors)
             for parent, child in additions:
                 edge = ReplaySSMLogicalEdgeId(
                     self._logical_node(namespace, parent),
                     self._logical_node(namespace, child),
                 )
                 factors[edge] = frozenset({ReplaySSMReplicaTier.HBM})
+                if edge.token_length < self.runtime.block.factor_block_size:
+                    endpoint_factors.add(edge)
             layout = ReplaySSMDesiredLayout(
                 epoch=generation,
                 namespace=namespace,
@@ -759,7 +836,7 @@ class ReplaySSMClusterOnlinePlannerRuntime:
                 state_replicas=current.state_replicas,
                 factor_replicas=factors,
                 endpoint_states=current.endpoint_states,
-                endpoint_factors=current.endpoint_factors,
+                endpoint_factors=frozenset(endpoint_factors),
             )
             cluster.target_layout = layout
             cluster.pending_layout = layout
@@ -769,8 +846,8 @@ class ReplaySSMClusterOnlinePlannerRuntime:
         self.telemetry.milp_advisory_factors_added += len(selected)
 
     def _milp_cluster_snapshot(self, cluster):
-        paths = self._solver_paths(cluster)
-        if not paths:
+        paths, partial_targets = self._milp_inputs(cluster)
+        if not paths or (not partial_targets and not any(any(path.demand_by_boundary) for path in paths)):
             return None
         layout = self.runtime.desired_store.get(
             cluster.namespace, self.compatibility
@@ -781,7 +858,34 @@ class ReplaySSMClusterOnlinePlannerRuntime:
             paths=paths,
             current_state_prefixes=states,
             current_factor_edges=factors,
+            partial_targets=partial_targets,
         )
+
+    def _milp_inputs(self, cluster):
+        block_size = self.runtime.block.factor_block_size
+        paths = []
+        partial_targets = []
+        for trajectory in cluster.trajectories.values():
+            regular_length = len(trajectory.token_ids)
+            blocks = tuple(
+                trajectory.token_ids[index : index + block_size]
+                for index in range(0, regular_length, block_size)
+            )
+            demand = [0.0] * (len(blocks) + 1)
+            for length, value in trajectory.token_demand.items():
+                if length % block_size == 0 and length <= regular_length:
+                    demand[length // block_size] += value
+                elif length % block_size and length <= len(trajectory.full_token_ids):
+                    parent_length = length - length % block_size
+                    partial_targets.append(
+                        ReplaySSMMILPPartialTarget(
+                            parent_prefix=trajectory.full_token_ids[:parent_length],
+                            child_prefix=trajectory.full_token_ids[:length],
+                            demand=value,
+                        )
+                    )
+            paths.append(ReplaySSMClusterPath(blocks, tuple(demand)))
+        return tuple(paths), tuple(partial_targets)
 
     def _layout_prefixes(self, cluster, layout):
         if layout is None:
@@ -792,6 +896,10 @@ class ReplaySSMClusterOnlinePlannerRuntime:
             for length in range(block_size, len(trajectory.token_ids) + 1, block_size):
                 prefix = trajectory.token_ids[:length]
                 prefixes[(_prefix_hash(prefix), length)] = prefix
+            for length in trajectory.token_demand:
+                if length <= len(trajectory.full_token_ids):
+                    prefix = trajectory.full_token_ids[:length]
+                    prefixes[(_prefix_hash(prefix), length)] = prefix
         states = []
         for node in layout.state_replicas:
             prefix = prefixes.get((node.prefix_hash, node.token_length))
@@ -832,6 +940,17 @@ class ReplaySSMClusterOnlinePlannerRuntime:
                 digest.update(len(path.token_blocks).to_bytes(8, "little"))
                 for block in path.token_blocks:
                     digest.update(array("q", block).tobytes())
+            for partial in sorted(
+                cluster.partial_targets,
+                key=lambda item: (
+                    len(item.parent_prefix),
+                    item.parent_prefix,
+                    len(item.child_prefix),
+                    item.child_prefix,
+                ),
+            ):
+                digest.update(array("q", partial.parent_prefix).tobytes())
+                digest.update(array("q", partial.child_prefix).tobytes())
         return digest.hexdigest()
 
     def internal_state(self) -> dict:
