@@ -1,3 +1,4 @@
+import time
 from itertools import product
 from types import SimpleNamespace
 
@@ -211,3 +212,41 @@ def test_online_cluster_groups_divergent_paths_and_publishes_shared_layout():
     assert len(runtime.layouts[0].state_replicas) == 1
     assert len(runtime.layouts[0].factor_replicas) == 1
     assert planner.telemetry.pending_objects == 2
+
+
+def test_milp_shadow_reprices_partial_factor_without_publishing_candidate():
+    runtime = _Runtime()
+    planner = ReplaySSMClusterOnlinePlannerRuntime(
+        runtime=runtime,
+        compatibility=_compatibility(),
+        config=_online_config(),
+        milp_shadow=True,
+    )
+    tokens = tuple(sum((_block(index * 100) for index in range(6)), ()))
+    try:
+        planner.observe_request(
+            token_ids=tokens,
+            lexical_matched_tokens=0,
+            physical_recoverable_tokens=0,
+            extra_key=None,
+        )
+        planner.observe_request(
+            token_ids=tokens,
+            lexical_matched_tokens=0,
+            physical_recoverable_tokens=0,
+            extra_key=None,
+        )
+        published_layouts = len(runtime.layouts)
+        deadline = time.monotonic() + 30
+        while planner.telemetry.milp_results < 1 and time.monotonic() < deadline:
+            planner.poll_async()
+            time.sleep(0.01)
+
+        assert planner.telemetry.milp_optimal_results == 1
+        assert planner.telemetry.milp_last_fast_objective_ms == 21
+        assert planner.telemetry.milp_last_candidate_objective_ms == 12
+        assert planner.telemetry.milp_last_relative_gain == 3 / 7
+        assert len(runtime.layouts) == published_layouts
+        assert planner.internal_state()["strategy"] == "planner_v3_cluster_milp_shadow"
+    finally:
+        planner.shutdown()

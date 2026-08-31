@@ -11,7 +11,16 @@ from sglang.srt.mem_cache.replayssm_prefix_cluster_planner import (
     ReplaySSMClusterPath,
     ReplaySSMClusterPlacementCosts,
     ReplaySSMClusterPlannerConfig,
+    evaluate_cluster_placement,
     solve_cluster_placement,
+)
+from sglang.srt.mem_cache.replayssm_prefix_milp_protocol import (
+    ReplaySSMMILPClusterSnapshot,
+    ReplaySSMMILPPlanningSnapshot,
+    ReplaySSMMILPWorkerConfig,
+)
+from sglang.srt.mem_cache.replayssm_prefix_milp_worker import (
+    ReplaySSMMILPWorkerClient,
 )
 from sglang.srt.mem_cache.replayssm_prefix_online_runtime import (
     ReplaySSMOnlinePlannerRuntimeConfig,
@@ -58,6 +67,22 @@ class ReplaySSMClusterOnlineTelemetry:
     replan_soft_overruns: int = 0
     replan_hard_rejections: int = 0
     last_acceptance_reason: str = "none"
+    milp_snapshots_submitted: int = 0
+    milp_results: int = 0
+    milp_optimal_results: int = 0
+    milp_limited_results: int = 0
+    milp_failed_results: int = 0
+    milp_stale_rejections: int = 0
+    milp_topology_rejections: int = 0
+    milp_cost_rejections: int = 0
+    milp_poll_calls: int = 0
+    milp_poll_total_ms: float = 0.0
+    milp_poll_max_ms: float = 0.0
+    milp_last_snapshot_epoch: int = 0
+    milp_last_result_age_epochs: int = 0
+    milp_last_fast_objective_ms: float = 0.0
+    milp_last_candidate_objective_ms: float = 0.0
+    milp_last_relative_gain: float = 0.0
 
 
 @dataclass
@@ -82,7 +107,9 @@ class _Cluster:
 class ReplaySSMClusterOnlinePlannerRuntime:
     """Jointly plan divergent block trajectories under one shared namespace."""
 
-    def __init__(self, *, runtime, compatibility, config) -> None:
+    def __init__(
+        self, *, runtime, compatibility, config, milp_shadow: bool = False
+    ) -> None:
         self.runtime = runtime
         self.compatibility: ReplaySSMCompatibilityKey = compatibility
         self.config: ReplaySSMOnlinePlannerRuntimeConfig = config
@@ -92,6 +119,21 @@ class ReplaySSMClusterOnlinePlannerRuntime:
         self._epoch_opportunities = 0
         self._control_epoch = 0
         self._last_switch_epoch = 0
+        self._milp_shadow = bool(milp_shadow)
+        self._milp_snapshot_epoch = 0
+        self._milp_cost_version = 1
+        self._milp_worker = None
+        if self._milp_shadow:
+            self._milp_worker = ReplaySSMMILPWorkerClient(
+                ReplaySSMMILPWorkerConfig(
+                    thread_count=config.milp_thread_count,
+                    shutdown_timeout_seconds=(
+                        config.milp_shutdown_timeout_seconds
+                    ),
+                    restart_limit=1,
+                )
+            )
+            self._milp_worker.start()
 
     def clear(self) -> None:
         self.telemetry = ReplaySSMClusterOnlineTelemetry()
@@ -100,6 +142,12 @@ class ReplaySSMClusterOnlinePlannerRuntime:
         self._epoch_opportunities = 0
         self._control_epoch = 0
         self._last_switch_epoch = 0
+        if self._milp_worker is not None:
+            self._milp_worker.invalidate_pending()
+
+    def shutdown(self) -> None:
+        if self._milp_worker is not None:
+            self._milp_worker.shutdown()
 
     def resolve_chain(self, token_ids, matched_tokens: int, extra_key):
         block_size = self.runtime.block.factor_block_size
@@ -226,7 +274,11 @@ class ReplaySSMClusterOnlinePlannerRuntime:
         if not active:
             return
         active.sort(key=lambda item: (-item[0], item[1].namespace))
-        self._replan(tuple(cluster for _mass, cluster in active[: self.config.max_hot_chains]))
+        selected = tuple(
+            cluster for _mass, cluster in active[: self.config.max_hot_chains]
+        )
+        self._replan(selected)
+        self._submit_milp_shadow(selected)
 
     def _replan(self, clusters) -> None:
         started = time.perf_counter()
@@ -465,11 +517,215 @@ class ReplaySSMClusterOnlinePlannerRuntime:
         self.telemetry.bootstrap_plans_registered += 1
         self._refresh_telemetry()
 
+    def poll_async(self) -> None:
+        worker = self._milp_worker
+        if worker is None:
+            return
+        started = time.perf_counter()
+        results = worker.poll()
+        elapsed_ms = (time.perf_counter() - started) * 1000
+        self.telemetry.milp_poll_calls += 1
+        self.telemetry.milp_poll_total_ms += elapsed_ms
+        self.telemetry.milp_poll_max_ms = max(
+            self.telemetry.milp_poll_max_ms, elapsed_ms
+        )
+        for result in results:
+            self._handle_milp_result(result)
+
+    def _submit_milp_shadow(self, clusters) -> None:
+        worker = self._milp_worker
+        if worker is None or not clusters:
+            return
+        self.poll_async()
+        cluster_snapshots = tuple(
+            snapshot
+            for cluster in clusters
+            if (snapshot := self._milp_cluster_snapshot(cluster)) is not None
+        )
+        if not cluster_snapshots:
+            return
+        placement_variables = sum(
+            sum(len(path.token_blocks) for path in cluster.paths)
+            for cluster in cluster_snapshots
+        )
+        time_limit = (
+            self.config.milp_small_time_limit_seconds
+            if placement_variables <= self.config.milp_small_problem_limit
+            else self.config.milp_medium_time_limit_seconds
+        )
+        self._milp_snapshot_epoch += 1
+        assert self.runtime.block.state_stride is not None
+        snapshot = ReplaySSMMILPPlanningSnapshot(
+            snapshot_epoch=self._milp_snapshot_epoch,
+            control_epoch=self._control_epoch,
+            topology_hash=self._milp_topology_hash(cluster_snapshots),
+            cost_version=self._milp_cost_version,
+            clusters=cluster_snapshots,
+            state_stride_blocks=(
+                self.runtime.block.state_stride
+                // self.runtime.block.factor_block_size
+            ),
+            state_bytes=self.config.state_bytes,
+            factor_bytes=self.config.factor_bytes,
+            hbm_budget_bytes=self.config.hbm_budget_bytes,
+            state_budget_bytes=self.config.hbm_state_budget_bytes,
+            factor_budget_bytes=self.config.hbm_factor_budget_bytes,
+            state_load_ms=self.config.state_hbm_ms,
+            factor_replay_ms=self.config.factor_hbm_ms,
+            recompute_ms=self.config.recompute_ms,
+            time_limit_seconds=time_limit,
+        )
+        worker.submit(snapshot)
+        self.telemetry.milp_snapshots_submitted += 1
+        self.telemetry.milp_last_snapshot_epoch = snapshot.snapshot_epoch
+
+    def _handle_milp_result(self, result) -> None:
+        self.telemetry.milp_results += 1
+        if result.status == "optimal":
+            self.telemetry.milp_optimal_results += 1
+        elif result.status == "limit":
+            self.telemetry.milp_limited_results += 1
+        if not result.success:
+            self.telemetry.milp_failed_results += 1
+            return
+        clusters = tuple(
+            self._clusters_by_namespace.get(candidate.namespace)
+            for candidate in result.candidates
+        )
+        if any(cluster is None for cluster in clusters):
+            self.telemetry.milp_topology_rejections += 1
+            return
+        current_snapshots = tuple(
+            snapshot
+            for cluster in clusters
+            if (snapshot := self._milp_cluster_snapshot(cluster)) is not None
+        )
+        if (
+            len(current_snapshots) != len(clusters)
+            or self._milp_topology_hash(current_snapshots) != result.topology_hash
+        ):
+            self.telemetry.milp_topology_rejections += 1
+            return
+        if result.cost_version != self._milp_cost_version:
+            self.telemetry.milp_cost_rejections += 1
+            return
+        age = max(0, self._control_epoch - result.control_epoch)
+        self.telemetry.milp_last_result_age_epochs = age
+        if age > self.config.milp_max_snapshot_age_epochs:
+            self.telemetry.milp_stale_rejections += 1
+            return
+        candidate_by_namespace = {
+            candidate.namespace: candidate for candidate in result.candidates
+        }
+        fast_objective = 0.0
+        candidate_objective = 0.0
+        for snapshot in current_snapshots:
+            candidate = candidate_by_namespace[snapshot.namespace]
+            fast_objective += evaluate_cluster_placement(
+                snapshot.paths,
+                state_prefixes=snapshot.current_state_prefixes,
+                factor_edges=snapshot.current_factor_edges,
+                state_load_ms=self.config.state_hbm_ms,
+                factor_replay_ms=self.config.factor_hbm_ms,
+                recompute_ms=self.config.recompute_ms,
+            )
+            candidate_objective += evaluate_cluster_placement(
+                snapshot.paths,
+                state_prefixes=candidate.state_prefixes,
+                factor_edges=candidate.factor_edges,
+                state_load_ms=self.config.state_hbm_ms,
+                factor_replay_ms=self.config.factor_hbm_ms,
+                recompute_ms=self.config.recompute_ms,
+            )
+        self.telemetry.milp_last_fast_objective_ms = fast_objective
+        self.telemetry.milp_last_candidate_objective_ms = candidate_objective
+        self.telemetry.milp_last_relative_gain = (
+            0.0
+            if fast_objective <= 0
+            else max(0.0, fast_objective - candidate_objective) / fast_objective
+        )
+
+    def _milp_cluster_snapshot(self, cluster):
+        paths = self._solver_paths(cluster)
+        if not paths:
+            return None
+        layout = self.runtime.desired_store.get(
+            cluster.namespace, self.compatibility
+        )
+        states, factors = self._layout_prefixes(cluster, layout)
+        return ReplaySSMMILPClusterSnapshot(
+            namespace=cluster.namespace,
+            paths=paths,
+            current_state_prefixes=states,
+            current_factor_edges=factors,
+        )
+
+    def _layout_prefixes(self, cluster, layout):
+        if layout is None:
+            return (), ()
+        block_size = self.runtime.block.factor_block_size
+        prefixes = {("root", 0): ()}
+        for trajectory in cluster.trajectories.values():
+            for length in range(block_size, len(trajectory.token_ids) + 1, block_size):
+                prefix = trajectory.token_ids[:length]
+                prefixes[(_prefix_hash(prefix), length)] = prefix
+        states = []
+        for node in layout.state_replicas:
+            prefix = prefixes.get((node.prefix_hash, node.token_length))
+            if prefix is not None:
+                states.append(prefix)
+        factors = []
+        for edge in layout.factor_replicas:
+            parent = prefixes.get(
+                (edge.parent.prefix_hash, edge.parent.token_length)
+            )
+            child = prefixes.get((edge.child.prefix_hash, edge.child.token_length))
+            if parent is not None and child is not None:
+                factors.append((parent, child))
+        return (
+            tuple(sorted(set(states), key=lambda prefix: (len(prefix), prefix))),
+            tuple(
+                sorted(
+                    set(factors),
+                    key=lambda edge: (
+                        len(edge[0]),
+                        edge[0],
+                        len(edge[1]),
+                        edge[1],
+                    ),
+                )
+            ),
+        )
+
+    @staticmethod
+    def _milp_topology_hash(clusters) -> str:
+        digest = hashlib.sha256()
+        for cluster in sorted(clusters, key=lambda item: item.namespace):
+            digest.update(cluster.namespace.encode("utf-8"))
+            for path in sorted(
+                cluster.paths,
+                key=lambda item: (len(item.token_blocks), item.token_blocks),
+            ):
+                digest.update(len(path.token_blocks).to_bytes(8, "little"))
+                for block in path.token_blocks:
+                    digest.update(array("q", block).tobytes())
+        return digest.hexdigest()
+
     def internal_state(self) -> dict:
+        self.poll_async()
         self._refresh_telemetry()
         return {
             **asdict(self.telemetry),
-            "strategy": "planner_v3_cluster",
+            "strategy": (
+                "planner_v3_cluster_milp_shadow"
+                if self._milp_shadow
+                else "planner_v3_cluster"
+            ),
+            "milp_worker": (
+                None
+                if self._milp_worker is None
+                else self._milp_worker.internal_state()
+            ),
             "clusters": [
                 {
                     "namespace": cluster.namespace,

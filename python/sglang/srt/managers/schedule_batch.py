@@ -2448,7 +2448,11 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
         planner_seed_tracking = (
             not server_args.enable_mamba_extra_buffer()
             and server_args.linear_replayssm_prefix_static_policy
-            in ("planner_v2", "planner_v3_cluster")
+            in (
+                "planner_v2",
+                "planner_v3_cluster",
+                "planner_v3_cluster_milp_shadow",
+            )
         )
 
         for i, (req, seq_len, pre_len) in enumerate(zip(reqs, seq_lens, prefix_lens)):

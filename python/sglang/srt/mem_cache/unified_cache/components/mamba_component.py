@@ -839,7 +839,11 @@ class MambaComponent(TreeComponent):
                 "linear_replayssm_prefix_static_policy",
                 "all_factor",
             )
-            in ("planner_v2", "planner_v3_cluster")
+            in (
+                "planner_v2",
+                "planner_v3_cluster",
+                "planner_v3_cluster_milp_shadow",
+            )
         )
         if planner_managed:
             insert_params.mamba_planner_managed = True

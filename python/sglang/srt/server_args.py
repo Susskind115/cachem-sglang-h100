@@ -2667,6 +2667,7 @@ class ServerArgs:
             "recompute",
             "planner_v2",
             "planner_v3_cluster",
+            "planner_v3_cluster_milp_shadow",
         ],
         "Temporary control placement used before Planner V2 is connected. "
         "The all-state policy places every eligible State candidate; recompute "
@@ -2789,6 +2790,28 @@ class ServerArgs:
         "Hard ReplaySSM replan deadline; late candidates are discarded.",
         NS("exec.mamba"),
     ] = 50.0
+    linear_replayssm_planner_milp_threads: A[
+        int,
+        "CPU thread limit for the owned asynchronous MILP worker.",
+        NS("exec.mamba"),
+    ] = 8
+    linear_replayssm_planner_milp_small_problem_limit: A[
+        int,
+        "Placement-variable estimate selecting the short MILP deadline.",
+        NS("exec.mamba"),
+    ] = 256
+    linear_replayssm_planner_milp_small_time_limit_ms: A[
+        float, "MILP time limit for small shadow snapshots.", NS("exec.mamba")
+    ] = 500.0
+    linear_replayssm_planner_milp_medium_time_limit_ms: A[
+        float, "MILP time limit for larger shadow snapshots.", NS("exec.mamba")
+    ] = 3500.0
+    linear_replayssm_planner_milp_max_snapshot_age_epochs: A[
+        int, "Maximum accepted MILP result age in control epochs.", NS("exec.mamba")
+    ] = 4
+    linear_replayssm_planner_milp_shutdown_timeout_ms: A[
+        float, "Grace period before terminating the MILP worker.", NS("exec.mamba")
+    ] = 1000.0
     enable_linear_replayssm_prefix_dram: A[
         bool,
         "Enable pinned-DRAM State and FactorBlock replicas for the ReplaySSM prefix runtime.",
@@ -6508,6 +6531,7 @@ class ServerArgs:
                 if self.linear_replayssm_prefix_static_policy not in (
                     "planner_v2",
                     "planner_v3_cluster",
+                    "planner_v3_cluster_milp_shadow",
                 ):
                     raise ValueError(
                         "--linear-replayssm-prefix-seed-only requires an online Planner policy"
@@ -6569,6 +6593,7 @@ class ServerArgs:
             if self.linear_replayssm_prefix_static_policy in (
                 "planner_v2",
                 "planner_v3_cluster",
+                "planner_v3_cluster_milp_shadow",
             ):
                 if self.linear_replayssm_planner_epoch_requests < 1:
                     raise ValueError("Planner V2 epoch requests must be positive")
@@ -6617,6 +6642,18 @@ class ServerArgs:
                     < self.linear_replayssm_planner_soft_deadline_ms
                 ):
                     raise ValueError("Planner V2 deadlines must satisfy 0 < soft <= hard")
+                if min(
+                    self.linear_replayssm_planner_milp_threads,
+                    self.linear_replayssm_planner_milp_small_problem_limit,
+                    self.linear_replayssm_planner_milp_max_snapshot_age_epochs,
+                ) < 1:
+                    raise ValueError("MILP worker limits must be positive")
+                if min(
+                    self.linear_replayssm_planner_milp_small_time_limit_ms,
+                    self.linear_replayssm_planner_milp_medium_time_limit_ms,
+                    self.linear_replayssm_planner_milp_shutdown_timeout_ms,
+                ) <= 0:
+                    raise ValueError("MILP worker timeouts must be positive")
                 for budget in (
                     self.linear_replayssm_planner_hbm_budget_mb,
                     self.linear_replayssm_planner_dram_budget_mb,

@@ -1,0 +1,401 @@
+"""SciPy/HiGHS backend for the asynchronous ReplaySSM MILP protocol."""
+
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass
+
+import numpy as np
+from scipy.optimize import Bounds, LinearConstraint, milp
+from scipy.sparse import coo_array
+from sglang.srt.mem_cache.replayssm_prefix_milp_protocol import (
+    ReplaySSMMILPClusterCandidate,
+    ReplaySSMMILPPlanningResult,
+    ReplaySSMMILPPlanningSnapshot,
+)
+
+
+@dataclass(frozen=True)
+class _Node:
+    node_id: int
+    parent_id: int | None
+    depth_blocks: int
+    prefix_tokens: tuple[int, ...]
+
+
+@dataclass(frozen=True)
+class _Problem:
+    namespace: str
+    nodes: tuple[_Node, ...]
+    demands: tuple[tuple[int, float], ...]
+    current_state_prefixes: frozenset[tuple[int, ...]]
+    current_factor_edges: frozenset[
+        tuple[tuple[int, ...], tuple[int, ...]]
+    ]
+
+
+def solve_snapshot(
+    snapshot: ReplaySSMMILPPlanningSnapshot,
+) -> ReplaySSMMILPPlanningResult:
+    problems = tuple(_build_problem(cluster) for cluster in snapshot.clusters)
+    variable_names = []
+    objective = []
+
+    def add_variable(name, coefficient=0.0):
+        index = len(variable_names)
+        variable_names.append(name)
+        objective.append(float(coefficient))
+        return index
+
+    rows: list[dict[int, float]] = []
+    lower: list[float] = []
+    upper: list[float] = []
+
+    def constrain(coefficients, lb=-np.inf, ub=np.inf):
+        rows.append(dict(coefficients))
+        lower.append(float(lb))
+        upper.append(float(ub))
+
+    state_vars = {}
+    factor_vars = {}
+    candidates_by_problem = []
+    for problem_index, problem in enumerate(problems):
+        states, factors = _placement_candidates(
+            problem.nodes, problem.demands, snapshot.state_stride_blocks
+        )
+        candidates_by_problem.append((states, factors))
+        for node in states:
+            prefix = problem.nodes[node].prefix_tokens
+            admission = (
+                0.0
+                if prefix in problem.current_state_prefixes
+                else snapshot.state_admission_ms
+            )
+            state_vars[problem_index, node] = add_variable(
+                ("state", problem_index, node), admission
+            )
+        for edge in factors:
+            parent = problem.nodes[edge].parent_id
+            assert parent is not None
+            logical_edge = (
+                problem.nodes[parent].prefix_tokens,
+                problem.nodes[edge].prefix_tokens,
+            )
+            admission = (
+                0.0
+                if logical_edge in problem.current_factor_edges
+                else snapshot.factor_admission_ms
+            )
+            factor_vars[problem_index, edge] = add_variable(
+                ("factor", problem_index, edge), admission
+            )
+        for edge in factors:
+            parent = problem.nodes[edge].parent_id
+            assert parent is not None
+            usable_states = [
+                state
+                for state in states
+                if _is_ancestor(problem.nodes, state, parent)
+            ]
+            coefficients = {factor_vars[problem_index, edge]: 1.0}
+            coefficients.update(
+                {
+                    state_vars[problem_index, state]: -1.0
+                    for state in usable_states
+                }
+            )
+            constrain(coefficients, ub=0.0)
+
+        for target, demand in problem.demands:
+            sources = [0] + [
+                state
+                for state in states
+                if _is_ancestor(problem.nodes, state, target)
+            ]
+            source_vars = {}
+            for source in sources:
+                state_cost = 0.0 if source == 0 else snapshot.state_load_ms
+                recompute_edges = (
+                    problem.nodes[target].depth_blocks
+                    - problem.nodes[source].depth_blocks
+                )
+                source_vars[source] = add_variable(
+                    ("source", problem_index, target, source),
+                    demand
+                    * (state_cost + recompute_edges * snapshot.recompute_ms),
+                )
+                if source != 0:
+                    constrain(
+                        {
+                            source_vars[source]: 1.0,
+                            state_vars[problem_index, source]: -1.0,
+                        },
+                        ub=0.0,
+                    )
+            constrain(
+                {variable: 1.0 for variable in source_vars.values()},
+                lb=1.0,
+                ub=1.0,
+            )
+            for edge in _path_after(problem.nodes, 0, target):
+                factor_variable = factor_vars.get((problem_index, edge))
+                if factor_variable is None:
+                    continue
+                factor_use = add_variable(
+                    ("factor_use", problem_index, target, edge),
+                    demand * (snapshot.factor_replay_ms - snapshot.recompute_ms),
+                )
+                constrain({factor_use: 1.0, factor_variable: -1.0}, ub=0.0)
+                active_sources = [
+                    source
+                    for source in sources
+                    if problem.nodes[source].depth_blocks
+                    < problem.nodes[edge].depth_blocks
+                ]
+                coefficients = {factor_use: 1.0}
+                coefficients.update(
+                    {source_vars[source]: -1.0 for source in active_sources}
+                )
+                constrain(coefficients, ub=0.0)
+
+    constrain(
+        {variable: snapshot.state_bytes for variable in state_vars.values()},
+        ub=snapshot.state_budget_bytes,
+    )
+    constrain(
+        {variable: snapshot.factor_bytes for variable in factor_vars.values()},
+        ub=snapshot.factor_budget_bytes,
+    )
+    total_memory = {
+        **{variable: snapshot.state_bytes for variable in state_vars.values()},
+        **{variable: snapshot.factor_bytes for variable in factor_vars.values()},
+    }
+    constrain(total_memory, ub=snapshot.hbm_budget_bytes)
+    constrain(
+        {variable: 1.0 for variable in state_vars.values()},
+        ub=snapshot.state_budget_bytes // snapshot.state_bytes,
+    )
+    constrain(
+        {variable: 1.0 for variable in factor_vars.values()},
+        ub=snapshot.factor_budget_bytes // snapshot.factor_bytes,
+    )
+
+    row_indices = []
+    column_indices = []
+    matrix_values = []
+    for row_index, row in enumerate(rows):
+        for column, value in row.items():
+            row_indices.append(row_index)
+            column_indices.append(column)
+            matrix_values.append(value)
+    matrix = coo_array(
+        (matrix_values, (row_indices, column_indices)),
+        shape=(len(rows), len(variable_names)),
+    ).tocsr()
+    started = time.perf_counter()
+    result = milp(
+        c=np.asarray(objective),
+        integrality=np.ones(len(variable_names), dtype=np.uint8),
+        bounds=Bounds(np.zeros(len(variable_names)), np.ones(len(variable_names))),
+        constraints=LinearConstraint(matrix, np.asarray(lower), np.asarray(upper)),
+        options={
+            "time_limit": snapshot.time_limit_seconds,
+            "mip_rel_gap": 0.0,
+            "presolve": True,
+        },
+    )
+    solve_ms = (time.perf_counter() - started) * 1000
+    values_by_name = (
+        {}
+        if result.x is None
+        else {name: result.x[index] for index, name in enumerate(variable_names)}
+    )
+    candidates = []
+    state_count = 0
+    factor_count = 0
+    for problem_index, problem in enumerate(problems):
+        states, factors = candidates_by_problem[problem_index]
+        selected_states = tuple(
+            state
+            for state in states
+            if values_by_name.get(("state", problem_index, state), 0.0) > 0.5
+        )
+        selected_factors = tuple(
+            edge
+            for edge in factors
+            if values_by_name.get(("factor", problem_index, edge), 0.0) > 0.5
+        )
+        state_count += len(selected_states)
+        factor_count += len(selected_factors)
+        candidates.append(
+            ReplaySSMMILPClusterCandidate(
+                namespace=problem.namespace,
+                state_prefixes=tuple(
+                    sorted(
+                        (problem.nodes[node].prefix_tokens for node in selected_states),
+                        key=_prefix_key,
+                    )
+                ),
+                factor_edges=tuple(
+                    sorted(
+                        (
+                            (
+                                problem.nodes[problem.nodes[edge].parent_id].prefix_tokens,
+                                problem.nodes[edge].prefix_tokens,
+                            )
+                            for edge in selected_factors
+                        ),
+                        key=lambda edge: (_prefix_key(edge[0]), _prefix_key(edge[1])),
+                    )
+                ),
+            )
+        )
+    expected_restore = _evaluate_restore(problems, candidates, snapshot)
+    admission = _evaluate_admission(problems, candidates, snapshot)
+    objective_value = (
+        float("inf") if result.fun is None else float(result.fun)
+    )
+    dual_bound = getattr(result, "mip_dual_bound", None)
+    relative_gap = getattr(result, "mip_gap", None)
+    statuses = {
+        0: "optimal",
+        1: "limit",
+        2: "infeasible",
+        3: "unbounded",
+        4: "error",
+    }
+    return ReplaySSMMILPPlanningResult(
+        snapshot_epoch=snapshot.snapshot_epoch,
+        control_epoch=snapshot.control_epoch,
+        topology_hash=snapshot.topology_hash,
+        cost_version=snapshot.cost_version,
+        status=statuses.get(result.status, f"status_{result.status}"),
+        success=bool(result.x is not None and result.status in (0, 1)),
+        priced_objective_ms=objective_value,
+        expected_restore_ms=expected_restore,
+        admission_ms=admission,
+        lower_bound_ms=(
+            objective_value if dual_bound is None else float(dual_bound)
+        ),
+        relative_gap=(
+            float("inf") if relative_gap is None else float(relative_gap)
+        ),
+        solve_ms=solve_ms,
+        candidates=tuple(candidates),
+        state_count=state_count,
+        factor_count=factor_count,
+        message=str(result.message),
+    )
+
+
+def _build_problem(cluster) -> _Problem:
+    nodes = [_Node(0, None, 0, ())]
+    children: dict[int, dict[tuple[int, ...], int]] = {0: {}}
+    demands: dict[int, float] = {}
+    for path in cluster.paths:
+        current = 0
+        prefix = []
+        if path.demand_by_boundary[0]:
+            demands[0] = demands.get(0, 0.0) + path.demand_by_boundary[0]
+        for depth, block in enumerate(path.token_blocks, start=1):
+            prefix.extend(block)
+            child = children[current].get(block)
+            if child is None:
+                child = len(nodes)
+                nodes.append(_Node(child, current, depth, tuple(prefix)))
+                children[current][block] = child
+                children[child] = {}
+            current = child
+            demand = path.demand_by_boundary[depth]
+            if demand:
+                demands[current] = demands.get(current, 0.0) + demand
+    return _Problem(
+        namespace=cluster.namespace,
+        nodes=tuple(nodes),
+        demands=tuple(sorted(demands.items())),
+        current_state_prefixes=frozenset(cluster.current_state_prefixes),
+        current_factor_edges=frozenset(cluster.current_factor_edges),
+    )
+
+
+def _placement_candidates(nodes, demands, state_stride):
+    useful = set()
+    for target, _demand in demands:
+        useful.update(_path_after(nodes, 0, target))
+    states = tuple(
+        node
+        for node in sorted(useful)
+        if nodes[node].depth_blocks % state_stride == 0
+    )
+    factors = tuple(
+        edge
+        for edge in sorted(useful)
+        if any(
+            _is_ancestor(nodes, state, nodes[edge].parent_id) for state in states
+        )
+    )
+    return states, factors
+
+
+def _evaluate_restore(problems, candidates, snapshot):
+    total = 0.0
+    for problem, candidate in zip(problems, candidates, strict=True):
+        prefix_to_node = {node.prefix_tokens: node.node_id for node in problem.nodes}
+        states = {prefix_to_node[prefix] for prefix in candidate.state_prefixes}
+        factors = {prefix_to_node[child] for _parent, child in candidate.factor_edges}
+        for target, demand in problem.demands:
+            sources = [0] + [
+                state for state in states if _is_ancestor(problem.nodes, state, target)
+            ]
+            best = float("inf")
+            for source in sources:
+                restore = 0.0 if source == 0 else snapshot.state_load_ms
+                for edge in _path_after(problem.nodes, source, target):
+                    restore += (
+                        snapshot.factor_replay_ms
+                        if edge in factors
+                        else snapshot.recompute_ms
+                    )
+                best = min(best, restore)
+            total += demand * best
+    return total
+
+
+def _evaluate_admission(problems, candidates, snapshot):
+    total = 0.0
+    for problem, candidate in zip(problems, candidates, strict=True):
+        total += snapshot.state_admission_ms * len(
+            set(candidate.state_prefixes) - problem.current_state_prefixes
+        )
+        total += snapshot.factor_admission_ms * len(
+            set(candidate.factor_edges) - problem.current_factor_edges
+        )
+    return total
+
+
+def _path_after(nodes, source, target):
+    path = []
+    current = target
+    while current != source:
+        path.append(current)
+        parent = nodes[current].parent_id
+        if parent is None:
+            raise ValueError("MILP source is not an ancestor of target")
+        current = parent
+    return tuple(reversed(path))
+
+
+def _is_ancestor(nodes, ancestor, child):
+    if child is None:
+        return False
+    current = child
+    while current != ancestor:
+        parent = nodes[current].parent_id
+        if parent is None:
+            return False
+        current = parent
+    return True
+
+
+def _prefix_key(prefix):
+    return len(prefix), prefix

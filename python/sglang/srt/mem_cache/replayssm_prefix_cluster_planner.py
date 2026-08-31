@@ -153,6 +153,43 @@ def solve_cluster_placement(
     )
 
 
+def evaluate_cluster_placement(
+    paths: tuple[ReplaySSMClusterPath, ...],
+    *,
+    state_prefixes: tuple[tuple[int, ...], ...],
+    factor_edges: tuple[tuple[tuple[int, ...], tuple[int, ...]], ...],
+    state_load_ms: float,
+    factor_replay_ms: float,
+    recompute_ms: float,
+) -> float:
+    if min(state_load_ms, factor_replay_ms, recompute_ms) < 0:
+        raise ValueError("cluster evaluation costs must be non-negative")
+    nodes, _children, demands = _build_trie(paths)
+    prefix_to_node = {node.prefix: node.node_id for node in nodes}
+    try:
+        states = {prefix_to_node[prefix] for prefix in state_prefixes}
+        factors = {prefix_to_node[child] for _parent, child in factor_edges}
+    except KeyError as error:
+        raise ValueError("cluster placement references an unknown prefix") from error
+    total = 0.0
+    for target, demand in demands.items():
+        if target == 0 or demand <= 0:
+            continue
+        sources = [0] + [
+            state for state in states if _is_ancestor(nodes, state, target)
+        ]
+        best = float("inf")
+        for source in sources:
+            restore = 0.0 if source == 0 else state_load_ms
+            for edge in _path_after(nodes, source, target):
+                restore += (
+                    factor_replay_ms if edge in factors else recompute_ms
+                )
+            best = min(best, restore)
+        total += demand * best
+    return total
+
+
 def _build_trie(paths):
     nodes = [_Node(0, None, 0, ())]
     children: dict[int, dict[tuple[int, ...], int]] = {0: {}}
@@ -347,6 +384,16 @@ def _ancestor_at_depth(nodes, node, depth):
         assert parent is not None
         current = parent
     return current
+
+
+def _is_ancestor(nodes, ancestor, child):
+    current = child
+    while current != ancestor:
+        parent = nodes[current].parent
+        if parent is None:
+            return False
+        current = parent
+    return True
 
 
 def _path_after(nodes, anchor, target):

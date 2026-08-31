@@ -1114,7 +1114,11 @@ class Scheduler(
     def init_replayssm_online_planner(self) -> None:
         self.replayssm_online_planner = None
         policy = self.server_args.linear_replayssm_prefix_static_policy
-        if policy not in ("planner_v2", "planner_v3_cluster"):
+        if policy not in (
+            "planner_v2",
+            "planner_v3_cluster",
+            "planner_v3_cluster_milp_shadow",
+        ):
             return
         runtime = getattr(self.req_to_token_pool, "replayssm_prefix_runtime", None)
         if runtime is None:
@@ -1128,7 +1132,10 @@ class Scheduler(
             ReplaySSMOnlinePlannerRuntimeConfig,
         )
 
-        if policy == "planner_v3_cluster":
+        if policy in (
+            "planner_v3_cluster",
+            "planner_v3_cluster_milp_shadow",
+        ):
             from sglang.srt.mem_cache.replayssm_prefix_cluster_online_runtime import (
                 ReplaySSMClusterOnlinePlannerRuntime,
             )
@@ -1210,6 +1217,12 @@ class Scheduler(
         compatibility = replayssm_runtime_compatibility(
             self.server_args, self.model_config, self.ps
         )
+        planner_extra = (
+            {"milp_shadow": policy == "planner_v3_cluster_milp_shadow"}
+            if policy
+            in ("planner_v3_cluster", "planner_v3_cluster_milp_shadow")
+            else {}
+        )
         planner = planner_type(
             runtime=runtime,
             compatibility=compatibility,
@@ -1270,7 +1283,24 @@ class Scheduler(
                 replan_hard_deadline_ms=(
                     args.linear_replayssm_planner_hard_deadline_ms
                 ),
+                milp_thread_count=args.linear_replayssm_planner_milp_threads,
+                milp_small_problem_limit=(
+                    args.linear_replayssm_planner_milp_small_problem_limit
+                ),
+                milp_small_time_limit_seconds=(
+                    args.linear_replayssm_planner_milp_small_time_limit_ms / 1000
+                ),
+                milp_medium_time_limit_seconds=(
+                    args.linear_replayssm_planner_milp_medium_time_limit_ms / 1000
+                ),
+                milp_max_snapshot_age_epochs=(
+                    args.linear_replayssm_planner_milp_max_snapshot_age_epochs
+                ),
+                milp_shutdown_timeout_seconds=(
+                    args.linear_replayssm_planner_milp_shutdown_timeout_ms / 1000
+                ),
             ),
+            **planner_extra,
         )
         runtime.attach_online_planner(planner)
         self.replayssm_online_planner = planner
@@ -1788,6 +1818,10 @@ class Scheduler(
         # HostKVCache.destroy. Called from run_scheduler_process's finally.
         if self.hisparse_coordinator is not None:
             self.hisparse_coordinator.destroy()
+        if self.replayssm_online_planner is not None:
+            shutdown = getattr(self.replayssm_online_planner, "shutdown", None)
+            if shutdown is not None:
+                shutdown()
         self.tree_cache.release_host_resources()
         if self.decode_offload_manager is not None:
             self.decode_offload_manager.release_host_resources()
@@ -3754,6 +3788,10 @@ class Scheduler(
     ) -> Union[GenerationBatchResult, EmbeddingBatchResult]:
         """Run a batch."""
         self.forward_ct += 1
+        if self.replayssm_online_planner is not None:
+            poll_async = getattr(self.replayssm_online_planner, "poll_async", None)
+            if poll_async is not None:
+                poll_async()
         batch.forward_iter = self.forward_ct
         batch.launch_ts = time.monotonic()
         batch.after_idle_gap = self._sched_idled

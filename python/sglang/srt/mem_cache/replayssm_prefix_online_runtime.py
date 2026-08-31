@@ -90,6 +90,12 @@ class ReplaySSMOnlinePlannerRuntimeConfig:
     replan_hard_deadline_ms: float = 50.0
     sample_replan_thresholds: tuple[int, ...] = (1, 2, 4, 8)
     pressure_min_sample_mass: float = 2.0
+    milp_thread_count: int = 8
+    milp_small_problem_limit: int = 256
+    milp_small_time_limit_seconds: float = 0.5
+    milp_medium_time_limit_seconds: float = 3.5
+    milp_max_snapshot_age_epochs: int = 4
+    milp_shutdown_timeout_seconds: float = 1.0
 
     def __post_init__(self) -> None:
         if self.epoch_opportunities < 1:
@@ -145,6 +151,24 @@ class ReplaySSMOnlinePlannerRuntimeConfig:
             or self.pressure_min_sample_mass < 1
         ):
             raise ValueError("pressure sample mass must be finite and positive")
+        if min(
+            self.milp_thread_count,
+            self.milp_small_problem_limit,
+            self.milp_max_snapshot_age_epochs,
+        ) < 1:
+            raise ValueError("MILP worker limits must be positive")
+        if (
+            not math.isfinite(self.milp_small_time_limit_seconds)
+            or not math.isfinite(self.milp_medium_time_limit_seconds)
+            or not math.isfinite(self.milp_shutdown_timeout_seconds)
+            or min(
+                self.milp_small_time_limit_seconds,
+                self.milp_medium_time_limit_seconds,
+                self.milp_shutdown_timeout_seconds,
+            )
+            <= 0
+        ):
+            raise ValueError("MILP worker timeouts must be finite and positive")
 
 
 @dataclass(frozen=True)

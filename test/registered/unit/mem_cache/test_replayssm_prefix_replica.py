@@ -1159,7 +1159,14 @@ def test_prefix_runtime_server_args_accept_all_state_control_policy():
         args._handle_linear_attn_backend()
 
 
-@pytest.mark.parametrize("policy", ["planner_v2", "planner_v3_cluster"])
+@pytest.mark.parametrize(
+    "policy",
+    [
+        "planner_v2",
+        "planner_v3_cluster",
+        "planner_v3_cluster_milp_shadow",
+    ],
+)
 def test_prefix_runtime_server_args_validate_online_planner_controls(policy):
     args = _prefix_runtime_server_args(
         linear_replayssm_prefix_block_size=16,
