@@ -96,6 +96,7 @@ class ReplaySSMOnlinePlannerRuntimeConfig:
     milp_medium_time_limit_seconds: float = 3.5
     milp_max_snapshot_age_epochs: int = 4
     milp_shutdown_timeout_seconds: float = 1.0
+    milp_factor_min_observations: int = 128
     milp_partial_factor_min_horizon_hits: float = 128.0
     milp_partial_factor_min_observations: int = 128
 
@@ -176,8 +177,11 @@ class ReplaySSMOnlinePlannerRuntimeConfig:
             or self.milp_partial_factor_min_horizon_hits < 1
         ):
             raise ValueError("partial Factor horizon must be finite and positive")
-        if self.milp_partial_factor_min_observations < 1:
-            raise ValueError("partial Factor observations must be positive")
+        if min(
+            self.milp_factor_min_observations,
+            self.milp_partial_factor_min_observations,
+        ) < 1:
+            raise ValueError("Factor observations must be positive")
 
 
 @dataclass(frozen=True)

@@ -37,7 +37,11 @@ from sglang.srt.model_executor.cuda_graph_buffer_registry import (
 from sglang.srt.model_executor.forward_batch_deepseek_mha_mixin import (
     create_chunked_prefix_cache_kv_indices,
 )
-from sglang.srt.model_executor.forward_batch_info import ForwardBatch, PPProxyTensors
+from sglang.srt.model_executor.forward_batch_info import (
+    ForwardBatch,
+    ForwardMode,
+    PPProxyTensors,
+)
 from sglang.srt.model_executor.forward_context import (
     ForwardContext,
     forward_context,
@@ -138,6 +142,68 @@ class EagerRunner(BaseRunner):
         )
         # Eager has no capture step, so warm up here (run-once via mr._kernel_warmed_up).
         self.warmup()
+        self._warmup_replayssm_factor_capture()
+
+    def _warmup_replayssm_factor_capture(self) -> None:
+        mr = self.model_runner
+        args = mr.server_args
+        if (
+            mr.is_draft_worker
+            or mr.device != "cuda"
+            or not getattr(args, "enable_linear_replayssm_prefix_runtime", False)
+            or not getattr(
+                args, "enable_linear_replayssm_factor_prefix_cache", False
+            )
+            or getattr(args, "linear_attn_prefill_backend", None) != "triton"
+            or args.pp_size != 1
+            or args.tp_size != 1
+        ):
+            return
+        capture_lengths = (1, 2, 4, 8, args.linear_replayssm_cache_len)
+        capture_lengths = tuple(dict.fromkeys(capture_lengths))
+        buffers = self._alloc_dummy_decode_buffers(
+            1,
+            num_tokens_per_req=max(capture_lengths),
+            allocate_logits_buffer=False,
+        )
+        try:
+            for capture_length in capture_lengths:
+                mr._replayssm_factor_capture_warmup_tokens = capture_length
+                self._dummy_run(
+                    batch_size=1,
+                    buffers=buffers,
+                    forward_mode_override=ForwardMode.EXTEND,
+                    extend_num_tokens_per_req=capture_length,
+                )
+            from sglang.kernels.ops.attention.fla.replayssm_factor_recovery import (
+                recover_replayssm_factor_suffix_all_layers,
+            )
+
+            cache = mr.req_to_token_pool.mamba_pool.mamba_cache
+            state_indices = torch.zeros(1, dtype=torch.long, device=mr.device)
+            factor_page_indices = torch.zeros(
+                1, dtype=torch.int32, device=mr.device
+            )
+            factor_offsets = torch.zeros(1, dtype=torch.int32, device=mr.device)
+            for capture_length in capture_lengths:
+                factor_lengths = torch.full(
+                    (1,), capture_length, dtype=torch.int32, device=mr.device
+                )
+                recover_replayssm_factor_suffix_all_layers(
+                    checkpoint_state=cache.temporal,
+                    d_cache=cache.replayssm_d,
+                    k_cache=cache.replayssm_k,
+                    g_cache=cache.replayssm_g,
+                    state_indices=state_indices,
+                    factor_page_indices=factor_page_indices,
+                    factor_offsets=factor_offsets,
+                    factor_lengths=factor_lengths,
+                    is_kda=False,
+                    dot_dtype=torch.float32,
+                )
+            self.device_module.synchronize()
+        finally:
+            mr.__dict__.pop("_replayssm_factor_capture_warmup_tokens", None)
 
     def _autotune_buffers(self) -> Tuple[Any, int]:
         """Decode-shaped dummy buffers (bs * num_tokens_per_req) for the warmup

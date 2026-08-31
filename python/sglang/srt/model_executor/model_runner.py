@@ -1358,6 +1358,12 @@ class ModelRunner:
 
     def prepare_dummy_forward_batch(self, forward_batch: ForwardBatch) -> ForwardBatch:
         """Customize a runner-created dummy batch before attention metadata initialization."""
+        factor_capture_tokens = getattr(
+            self, "_replayssm_factor_capture_warmup_tokens", None
+        )
+        if factor_capture_tokens is not None:
+            forward_batch.mamba_factor_capture_tokens = factor_capture_tokens
+            forward_batch.mamba_factor_capture_update_state = True
         return forward_batch
 
     def _prepare_eager_forward_batch(self, forward_batch: ForwardBatch) -> None:

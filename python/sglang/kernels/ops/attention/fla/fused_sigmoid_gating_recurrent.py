@@ -454,7 +454,9 @@ def fused_sigmoid_gating_delta_rule_update(
         stride_retrieve_parent_token_seq = 0
         stride_retrieve_parent_token_token = 0
 
-    NP2_T = triton.next_power_of_2(T)
+    # Only EAGLE tree masks index this constexpr extent. Keeping it fixed for
+    # ordinary recurrent prefills lets dynamic T reuse one Triton specialization.
+    NP2_T = triton.next_power_of_2(T) if retrieve_parent_token is not None else 1
 
     grid = (NK, NV, N * HV)
 

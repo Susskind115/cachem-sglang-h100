@@ -80,6 +80,19 @@ def test_triton_factor_capture_can_advance_state_while_recording_factor(monkeypa
     assert not calls[0]["disable_state_update"]
 
 
+def test_dummy_factor_capture_warmup_marks_forward_batch():
+    runner = ModelRunner.__new__(ModelRunner)
+    runner._replayssm_factor_capture_warmup_tokens = 7
+    batch = SimpleNamespace(
+        mamba_factor_capture_tokens=None,
+        mamba_factor_capture_update_state=False,
+    )
+
+    assert runner.prepare_dummy_forward_batch(batch) is batch
+    assert batch.mamba_factor_capture_tokens == 7
+    assert batch.mamba_factor_capture_update_state
+
+
 def test_model_recompute_adapter_builds_no_write_block_forward():
     initialized = []
     executed = []

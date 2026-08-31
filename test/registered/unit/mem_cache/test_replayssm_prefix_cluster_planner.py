@@ -245,6 +245,18 @@ def test_milp_shadow_reprices_partial_factor_without_publishing_candidate():
             physical_recoverable_tokens=0,
             extra_key=None,
         )
+        planner.observe_request(
+            token_ids=tokens,
+            lexical_matched_tokens=0,
+            physical_recoverable_tokens=0,
+            extra_key=None,
+        )
+        planner.observe_request(
+            token_ids=tokens,
+            lexical_matched_tokens=0,
+            physical_recoverable_tokens=0,
+            extra_key=None,
+        )
         published_layouts = len(runtime.layouts)
         deadline = time.monotonic() + 30
         while planner.telemetry.milp_results < 1 and time.monotonic() < deadline:
@@ -252,8 +264,8 @@ def test_milp_shadow_reprices_partial_factor_without_publishing_candidate():
             time.sleep(0.01)
 
         assert planner.telemetry.milp_optimal_results == 1
-        assert planner.telemetry.milp_last_fast_objective_ms == 21
-        assert planner.telemetry.milp_last_candidate_objective_ms == 12
+        assert planner.telemetry.milp_last_fast_objective_ms == 42
+        assert planner.telemetry.milp_last_candidate_objective_ms == 24
         assert planner.telemetry.milp_last_relative_gain == 3 / 7
         assert len(runtime.layouts) == published_layouts
         assert planner.internal_state()["strategy"] == "planner_v3_cluster_milp_shadow"
@@ -314,11 +326,27 @@ def test_milp_advisory_adds_factor_without_changing_state_placement():
     planner = ReplaySSMClusterOnlinePlannerRuntime(
         runtime=runtime,
         compatibility=_compatibility(),
-        config=replace(_online_config(), horizon_hits=32.0),
+        config=replace(
+            _online_config(),
+            horizon_hits=32.0,
+            milp_factor_min_observations=1,
+        ),
         milp_advisory=True,
     )
     tokens = tuple(sum((_block(index * 100) for index in range(6)), ()))
     try:
+        planner.observe_request(
+            token_ids=tokens,
+            lexical_matched_tokens=0,
+            physical_recoverable_tokens=0,
+            extra_key=None,
+        )
+        planner.observe_request(
+            token_ids=tokens,
+            lexical_matched_tokens=0,
+            physical_recoverable_tokens=0,
+            extra_key=None,
+        )
         planner.observe_request(
             token_ids=tokens,
             lexical_matched_tokens=0,
@@ -353,12 +381,74 @@ def test_milp_advisory_adds_factor_without_changing_state_placement():
         planner.shutdown()
 
 
+def test_milp_snapshot_waits_for_stable_topology_and_skips_duplicates():
+    runtime = _Runtime()
+    planner = ReplaySSMClusterOnlinePlannerRuntime(
+        runtime=runtime,
+        compatibility=_compatibility(),
+        config=_online_config(),
+        milp_shadow=True,
+    )
+    tokens = tuple(sum((_block(index * 100) for index in range(6)), ()))
+
+    def observe_twice():
+        for _ in range(2):
+            planner.observe_request(
+                token_ids=tokens,
+                lexical_matched_tokens=len(tokens),
+                physical_recoverable_tokens=0,
+                extra_key=None,
+            )
+
+    try:
+        observe_twice()
+        assert planner.telemetry.milp_topology_deferred == 1
+        assert planner.telemetry.milp_snapshots_submitted == 0
+
+        observe_twice()
+        assert planner.telemetry.milp_snapshots_submitted == 1
+
+        observe_twice()
+        assert planner.telemetry.milp_snapshots_submitted == 1
+        assert planner.telemetry.milp_duplicate_snapshot_skips == 1
+    finally:
+        planner.shutdown()
+
+
+def test_milp_factor_solve_waits_for_observation_break_even():
+    runtime = _Runtime()
+    planner = ReplaySSMClusterOnlinePlannerRuntime(
+        runtime=runtime,
+        compatibility=_compatibility(),
+        config=replace(_online_config(), horizon_hits=32.0),
+        milp_advisory=True,
+    )
+    tokens = tuple(sum((_block(index * 100) for index in range(6)), ()))
+    try:
+        for _ in range(4):
+            planner.observe_request(
+                token_ids=tokens,
+                lexical_matched_tokens=0,
+                physical_recoverable_tokens=0,
+                extra_key=None,
+            )
+        assert planner.telemetry.milp_snapshots_submitted == 0
+        assert planner.telemetry.milp_factor_solve_deferred == 1
+        assert planner.telemetry.milp_advisory_accepts == 0
+    finally:
+        planner.shutdown()
+
+
 def test_partial_factor_advisory_is_rejected_before_observation_break_even():
     runtime = _Runtime()
     planner = ReplaySSMClusterOnlinePlannerRuntime(
         runtime=runtime,
         compatibility=_compatibility(),
-        config=replace(_online_config(), horizon_hits=128.0),
+        config=replace(
+            _online_config(),
+            horizon_hits=128.0,
+            milp_factor_min_observations=1,
+        ),
         milp_advisory=True,
     )
     tokens = tuple(range(71))
@@ -367,6 +457,18 @@ def test_partial_factor_advisory_is_rejected_before_observation_break_even():
             token_ids=tokens,
             lexical_matched_tokens=0,
             physical_recoverable_tokens=0,
+            extra_key=None,
+        )
+        planner.observe_request(
+            token_ids=tokens,
+            lexical_matched_tokens=71,
+            physical_recoverable_tokens=64,
+            extra_key=None,
+        )
+        planner.observe_request(
+            token_ids=tokens,
+            lexical_matched_tokens=71,
+            physical_recoverable_tokens=64,
             extra_key=None,
         )
         planner.observe_request(
@@ -396,6 +498,7 @@ def test_milp_advisory_publishes_exact_seven_token_factor_span():
         config=replace(
             _online_config(),
             horizon_hits=128.0,
+            milp_factor_min_observations=1,
             milp_partial_factor_min_observations=1,
         ),
         milp_advisory=True,
@@ -406,6 +509,18 @@ def test_milp_advisory_publishes_exact_seven_token_factor_span():
             token_ids=tokens,
             lexical_matched_tokens=0,
             physical_recoverable_tokens=0,
+            extra_key=None,
+        )
+        planner.observe_request(
+            token_ids=tokens,
+            lexical_matched_tokens=71,
+            physical_recoverable_tokens=64,
+            extra_key=None,
+        )
+        planner.observe_request(
+            token_ids=tokens,
+            lexical_matched_tokens=71,
+            physical_recoverable_tokens=64,
             extra_key=None,
         )
         planner.observe_request(
@@ -429,7 +544,7 @@ def test_milp_advisory_publishes_exact_seven_token_factor_span():
         assert partial_edges[0].parent.token_length == 64
         assert partial_edges[0].child.token_length == 71
         assert partial_edges[0].token_length == 7
-        assert planner.telemetry.milp_last_fast_objective_ms == 5.375
-        assert planner.telemetry.milp_last_candidate_objective_ms == 1.4375
+        assert planner.telemetry.milp_last_fast_objective_ms == 10.75
+        assert planner.telemetry.milp_last_candidate_objective_ms == 2.875
     finally:
         planner.shutdown()

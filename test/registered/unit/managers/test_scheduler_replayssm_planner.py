@@ -120,9 +120,9 @@ def test_planner_tracks_aligned_lexical_branch_before_default_endpoint_seed():
     assert req.replayssm_seed_track_length == 64
 
 
-def test_planner_reserves_scratch_for_factor_crossed_inside_long_extend():
+def test_planner_captures_factor_crossed_inside_long_extend_in_band():
     binding = SimpleNamespace(node=SimpleNamespace(token_length=64))
-    edge = object()
+    edge = SimpleNamespace(token_length=7)
     calls = []
     runtime = SimpleNamespace(
         match_desired_state_capture=lambda **kwargs: None,
@@ -152,6 +152,8 @@ def test_planner_reserves_scratch_for_factor_crossed_inside_long_extend():
     args = SimpleNamespace(
         linear_replayssm_prefix_state_stride=64,
         linear_replayssm_prefix_block_size=16,
+        linear_replayssm_cache_len=16,
+        linear_attn_prefill_backend="triton",
         mamba_cache_chunk_size=256,
     )
 
@@ -162,9 +164,11 @@ def test_planner_reserves_scratch_for_factor_crossed_inside_long_extend():
 
     assert not entry.track_mask
     assert entry.track_index == 3
-    assert req.replayssm_seed_track_idx.item() == 11
+    assert req.replayssm_seed_track_idx is None
     assert req.replayssm_seed_track_length is None
-    assert req.replayssm_segmented_factor_capture_edge is edge
+    assert req.replayssm_segmented_factor_capture_edge is None
+    assert req.replayssm_factor_capture_edge is edge
+    assert req.replayssm_factor_capture_length == edge.token_length
     assert calls == [
         {
             "binding": binding,

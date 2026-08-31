@@ -2813,6 +2813,11 @@ class ServerArgs:
     linear_replayssm_planner_milp_shutdown_timeout_ms: A[
         float, "Grace period before terminating the MILP worker.", NS("exec.mamba")
     ] = 1000.0
+    linear_replayssm_planner_milp_factor_min_observations: A[
+        int,
+        "Observed cluster requests required before any MILP Factor actuation.",
+        NS("exec.mamba"),
+    ] = 128
     linear_replayssm_planner_milp_partial_factor_min_horizon_hits: A[
         float,
         "Minimum predicted hits before a partial FactorSpan may be actuated.",
@@ -6672,6 +6677,10 @@ class ServerArgs:
                     < 1
                 ):
                     raise ValueError("partial Factor horizon must be positive")
+                if (
+                    self.linear_replayssm_planner_milp_factor_min_observations < 1
+                ):
+                    raise ValueError("Factor observations must be positive")
                 if (
                     self.linear_replayssm_planner_milp_partial_factor_min_observations
                     < 1

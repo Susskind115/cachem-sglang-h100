@@ -2801,6 +2801,14 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
             )
         )
         if factor_edge is not None:
+            if (
+                getattr(server_args, "linear_attn_prefill_backend", None) == "triton"
+                and factor_edge.token_length
+                <= getattr(server_args, "linear_replayssm_cache_len", 0)
+            ):
+                req.replayssm_factor_capture_edge = factor_edge
+                req.replayssm_factor_capture_length = factor_edge.token_length
+                return _MambaRadixCacheV2TrackEntry(False, active_index, seq_len)
             scratch = self.req_to_token_pool.alloc_replayssm_seed_track_slot(req)
             if scratch is not None:
                 req.replayssm_segmented_factor_capture_edge = factor_edge

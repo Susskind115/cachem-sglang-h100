@@ -147,23 +147,31 @@ def build_replayssm_prefix_restore_requests(batch, model_runner):
             execution = runtime.compile_state_binding_restore(binding, costs=costs)
             if execution is not None:
                 extend_range = getattr(req, "extend_range", None)
-                capture_length = 0 if extend_range is None else int(extend_range.length)
-                capture_target = target_length + capture_length
+                extend_length = 0 if extend_range is None else int(extend_range.length)
+                capture_target = target_length + extend_length
+                capture_edge = None
+                state_capture_pending = (
+                    getattr(req, "replayssm_seed_track_length", None) is not None
+                )
                 if (
-                    0 < capture_length <= runtime.block.factor_block_size
-                    and capture_target <= len(fill_ids)
+                    not state_capture_pending
+                    and 0 < extend_length <= runtime.block.factor_block_size
                 ):
                     capture_edge = runtime.match_desired_factor_capture(
                         binding=binding,
                         token_ids=fill_ids,
                         target_length=capture_target,
                     )
-                    if (
-                        capture_edge is not None
-                        and capture_edge.token_length == capture_length
-                    ):
-                        req.replayssm_factor_capture_edge = capture_edge
-                        req.replayssm_factor_capture_length = capture_length
+                elif not state_capture_pending and capture_target <= len(fill_ids):
+                    capture_edge = runtime.match_desired_segmented_factor_capture(
+                        binding=binding,
+                        token_ids=fill_ids,
+                        prefix_length=target_length,
+                        sequence_length=capture_target,
+                    )
+                if capture_edge is not None:
+                    req.replayssm_factor_capture_edge = capture_edge
+                    req.replayssm_factor_capture_length = capture_edge.token_length
                 active_slot = int(
                     model_runner.req_to_token_pool.translate_mamba_indices(
                         req.mamba_pool_idx.view(1)
