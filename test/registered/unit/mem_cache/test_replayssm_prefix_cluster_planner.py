@@ -1,0 +1,213 @@
+from itertools import product
+from types import SimpleNamespace
+
+from sglang.srt.mem_cache.replayssm_prefix_cluster_online_runtime import (
+    ReplaySSMClusterOnlinePlannerRuntime,
+)
+from sglang.srt.mem_cache.replayssm_prefix_cluster_planner import (
+    ReplaySSMClusterPath,
+    ReplaySSMClusterPlacementCosts,
+    ReplaySSMClusterPlannerConfig,
+    solve_cluster_placement,
+)
+from sglang.srt.mem_cache.replayssm_prefix_online_runtime import (
+    ReplaySSMOnlinePlannerRuntimeConfig,
+)
+from sglang.srt.mem_cache.replayssm_prefix_runtime import (
+    ReplaySSMCompatibilityKey,
+    ReplaySSMDesiredLayoutStore,
+    ReplaySSMPrefixBlockConfig,
+)
+
+
+def _block(value):
+    return tuple(range(value, value + 16))
+
+
+def _costs():
+    return ReplaySSMClusterPlacementCosts(
+        state_bytes=64,
+        factor_bytes=16,
+        state_load_ms=1.0,
+        factor_replay_ms=1.0,
+        recompute_ms=10.0,
+    )
+
+
+def test_cluster_solver_shares_anchor_and_prebranch_factor_blocks():
+    shared = tuple(_block(index * 100) for index in range(5))
+    paths = (
+        ReplaySSMClusterPath(shared + (_block(1000),), (0, 0, 0, 0, 0, 0, 1)),
+        ReplaySSMClusterPath(shared + (_block(2000),), (0, 0, 0, 0, 0, 0, 1)),
+    )
+
+    placement = solve_cluster_placement(
+        paths,
+        costs=_costs(),
+        config=ReplaySSMClusterPlannerConfig(state_stride_blocks=4),
+        hbm_budget_bytes=112,
+        state_budget_bytes=64,
+        factor_budget_bytes=48,
+    )
+
+    assert placement.state_prefixes == (tuple(sum(shared[:4], ())),)
+    assert len(placement.factor_edges) == 3
+    assert placement.hbm_bytes == 112
+    assert placement.expected_restore_ms == 6
+
+
+def test_exact_cluster_lane_matches_exhaustive_factor_target_choices():
+    anchor = tuple(_block(index * 100) for index in range(4))
+    tails = (_block(1000), _block(2000), _block(3000))
+    paths = tuple(
+        ReplaySSMClusterPath(anchor + (tail,), (0, 0, 0, 0, 0, weight))
+        for tail, weight in zip(tails, (1, 2, 3), strict=True)
+    )
+    placement = solve_cluster_placement(
+        paths,
+        costs=_costs(),
+        config=ReplaySSMClusterPlannerConfig(state_stride_blocks=4),
+        hbm_budget_bytes=96,
+        state_budget_bytes=64,
+        factor_budget_bytes=32,
+    )
+
+    brute = min(
+        (
+            sum(
+                weight * (2 if chosen else 11)
+                for weight, chosen in zip((1, 2, 3), choices, strict=True)
+            ),
+            choices,
+        )
+        for choices in product((False, True), repeat=3)
+        if sum(choices) <= 2
+    )
+
+    assert placement.expected_restore_ms == brute[0]
+    assert placement.exact_windows == 1
+    assert placement.heuristic_windows == 0
+
+
+def test_zero_budget_returns_recompute_without_persistent_objects():
+    path = ReplaySSMClusterPath(
+        tuple(_block(index * 100) for index in range(8)),
+        (0, 0, 0, 0, 0, 0, 0, 0, 1),
+    )
+
+    placement = solve_cluster_placement(
+        (path,),
+        costs=_costs(),
+        config=ReplaySSMClusterPlannerConfig(state_stride_blocks=4),
+        hbm_budget_bytes=0,
+        state_budget_bytes=0,
+        factor_budget_bytes=0,
+    )
+
+    assert placement.state_prefixes == ()
+    assert placement.factor_edges == ()
+    assert placement.expected_restore_ms == placement.baseline_restore_ms
+
+
+class _Runtime:
+    block = ReplaySSMPrefixBlockConfig(16, state_stride=64)
+    state_capacity = 4
+
+    def __init__(self):
+        self.desired_store = ReplaySSMDesiredLayoutStore()
+        self.layouts = []
+        self.epoch = 0
+
+    def allocate_plan_epoch(self):
+        self.epoch += 1
+        return self.epoch
+
+    def reconcile(self, layout):
+        self.desired_store.publish(layout)
+        self.layouts.append(layout)
+        return SimpleNamespace(complete=False)
+
+    def snapshot(self):
+        return SimpleNamespace(records=())
+
+
+def _compatibility():
+    return ReplaySSMCompatibilityKey(
+        model_id="model",
+        model_revision="revision",
+        tp_rank=0,
+        tp_size=1,
+        dtype="bf16",
+        layer_group="gdn",
+    )
+
+
+def _online_config():
+    return ReplaySSMOnlinePlannerRuntimeConfig(
+        epoch_opportunities=2,
+        estimator_decay=0.0,
+        confidence_prior_mass=1.0,
+        min_sample_mass=1.0,
+        hbm_budget_bytes=80,
+        dram_budget_bytes=0,
+        state_bytes=64,
+        factor_bytes=16,
+        hbm_state_budget_bytes=64,
+        hbm_factor_budget_bytes=16,
+        dram_state_budget_bytes=0,
+        dram_factor_budget_bytes=0,
+        state_hbm_ms=1.0,
+        state_dram_ms=10.0,
+        factor_hbm_ms=1.0,
+        factor_dram_ms=10.0,
+        recompute_ms=10.0,
+        cost_decay=0.5,
+        lambda_hbm_values=(0.0,),
+        lambda_dram_values=(0.0,),
+        min_relative_gain=0.0,
+        min_net_benefit=0.0,
+        max_migration_bytes_per_epoch=1024,
+        min_plan_lifetime_epochs=0,
+        horizon_hits=1.0,
+    )
+
+
+def test_online_cluster_groups_divergent_paths_and_publishes_shared_layout():
+    runtime = _Runtime()
+    planner = ReplaySSMClusterOnlinePlannerRuntime(
+        runtime=runtime,
+        compatibility=_compatibility(),
+        config=_online_config(),
+    )
+    shared = tuple(sum((_block(index * 100) for index in range(5)), ()))
+    first = shared + _block(1000)
+    second = shared + _block(2000)
+
+    first_chain = planner.resolve_chain(first, len(first), None)
+    second_chain = planner.resolve_chain(second, len(second), None)
+    assert first_chain.namespace == second_chain.namespace
+    assert first_chain.trajectory_id != second_chain.trajectory_id
+    assert second_chain.registry_matched_tokens == 0
+
+    planner.observe_request(
+        token_ids=first,
+        lexical_matched_tokens=0,
+        physical_recoverable_tokens=0,
+        extra_key=None,
+    )
+    second_chain = planner.resolve_chain(second, len(second), None)
+    assert second_chain.registry_matched_tokens == 80
+    planner.observe_request(
+        token_ids=second,
+        lexical_matched_tokens=0,
+        physical_recoverable_tokens=0,
+        extra_key=None,
+    )
+
+    assert planner.telemetry.replans == 1
+    assert planner.telemetry.accepted_plans == 1
+    assert planner.telemetry.branch_nodes == 1
+    assert len(runtime.layouts) == 1
+    assert len(runtime.layouts[0].state_replicas) == 1
+    assert len(runtime.layouts[0].factor_replicas) == 1
+    assert planner.telemetry.pending_objects == 2

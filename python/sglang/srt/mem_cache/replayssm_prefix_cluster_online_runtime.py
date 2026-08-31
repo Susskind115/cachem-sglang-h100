@@ -1,0 +1,569 @@
+"""Foreground cluster-aware Online Planner for ReplaySSM prefix layouts."""
+
+from __future__ import annotations
+
+import hashlib
+import time
+from array import array
+from dataclasses import asdict, dataclass
+
+from sglang.srt.mem_cache.replayssm_prefix_cluster_planner import (
+    ReplaySSMClusterPath,
+    ReplaySSMClusterPlacementCosts,
+    ReplaySSMClusterPlannerConfig,
+    solve_cluster_placement,
+)
+from sglang.srt.mem_cache.replayssm_prefix_online_runtime import (
+    ReplaySSMOnlinePlannerRuntimeConfig,
+    ReplaySSMResolvedChain,
+)
+from sglang.srt.mem_cache.replayssm_prefix_runtime import (
+    ReplaySSMCompatibilityKey,
+    ReplaySSMDesiredLayout,
+    ReplaySSMLogicalEdgeId,
+    ReplaySSMLogicalNodeId,
+    ReplaySSMPrefixStateBinding,
+    ReplaySSMReplicaKind,
+    ReplaySSMReplicaTier,
+)
+
+
+def _prefix_hash(token_ids: tuple[int, ...]) -> str:
+    if not token_ids:
+        return "root"
+    return hashlib.sha256(array("q", token_ids).tobytes()).hexdigest()
+
+
+@dataclass
+class ReplaySSMClusterOnlineTelemetry:
+    opportunities: int = 0
+    entries: int = 0
+    lexical_only_entries: int = 0
+    epochs: int = 0
+    replans: int = 0
+    accepted_plans: int = 0
+    rejected_plans: int = 0
+    unchanged_plans: int = 0
+    layouts_published: int = 0
+    bootstrap_plans_registered: int = 0
+    tracked_clusters: int = 0
+    tracked_trajectories: int = 0
+    branch_nodes: int = 0
+    exact_windows: int = 0
+    heuristic_windows: int = 0
+    target_states: int = 0
+    target_factors: int = 0
+    pending_objects: int = 0
+    last_replan_ms: float = 0.0
+    replan_soft_overruns: int = 0
+    replan_hard_rejections: int = 0
+    last_acceptance_reason: str = "none"
+
+
+@dataclass
+class _Trajectory:
+    trajectory_id: str
+    token_ids: tuple[int, ...]
+    demand: list[float]
+    pending: list[float]
+    observed_requests: int = 0
+
+
+@dataclass
+class _Cluster:
+    namespace: str
+    extra_key: object
+    trajectories: dict[str, _Trajectory]
+    target_layout: ReplaySSMDesiredLayout | None = None
+    pending_layout: ReplaySSMDesiredLayout | None = None
+    dirty: bool = False
+
+
+class ReplaySSMClusterOnlinePlannerRuntime:
+    """Jointly plan divergent block trajectories under one shared namespace."""
+
+    def __init__(self, *, runtime, compatibility, config) -> None:
+        self.runtime = runtime
+        self.compatibility: ReplaySSMCompatibilityKey = compatibility
+        self.config: ReplaySSMOnlinePlannerRuntimeConfig = config
+        self.telemetry = ReplaySSMClusterOnlineTelemetry()
+        self._clusters: dict[tuple, _Cluster] = {}
+        self._clusters_by_namespace: dict[str, _Cluster] = {}
+        self._epoch_opportunities = 0
+        self._control_epoch = 0
+        self._last_switch_epoch = 0
+
+    def clear(self) -> None:
+        self.telemetry = ReplaySSMClusterOnlineTelemetry()
+        self._clusters.clear()
+        self._clusters_by_namespace.clear()
+        self._epoch_opportunities = 0
+        self._control_epoch = 0
+        self._last_switch_epoch = 0
+
+    def resolve_chain(self, token_ids, matched_tokens: int, extra_key):
+        block_size = self.runtime.block.factor_block_size
+        regular = matched_tokens - matched_tokens % block_size
+        if regular < block_size:
+            raise ValueError("cluster planner chain requires one complete Factor block")
+        tokens = tuple(int(token) for token in token_ids[:regular])
+        base = tokens[:block_size]
+        key = self.compatibility, extra_key, _prefix_hash(base)
+        cluster = self._clusters.get(key)
+        if cluster is None:
+            seed = f"{self.compatibility!r}:{extra_key!r}:{_prefix_hash(base)}"
+            namespace = hashlib.sha256(seed.encode("utf-8")).hexdigest()
+            cluster = _Cluster(namespace, extra_key, {})
+            self._clusters[key] = cluster
+            self._clusters_by_namespace[namespace] = cluster
+        trajectory, registry_match = self._resolve_trajectory(cluster, tokens)
+        return ReplaySSMResolvedChain(
+            namespace=cluster.namespace,
+            token_ids=tokens,
+            num_edges=len(tokens) // block_size,
+            registry_matched_tokens=registry_match,
+            trajectory_id=trajectory.trajectory_id,
+        )
+
+    def _resolve_trajectory(self, cluster, tokens):
+        best = None
+        best_shared = 0
+        registry_match = 0
+        for trajectory in cluster.trajectories.values():
+            shared = _common_prefix_length(trajectory.token_ids, tokens)
+            if trajectory.observed_requests > 0:
+                registry_match = max(registry_match, shared)
+            if shared > best_shared:
+                best = trajectory
+                best_shared = shared
+            if shared == min(len(trajectory.token_ids), len(tokens)):
+                best = trajectory
+                best_shared = shared
+                break
+        if best is not None and best_shared == min(len(best.token_ids), len(tokens)):
+            if len(tokens) > len(best.token_ids):
+                block_size = self.runtime.block.factor_block_size
+                extension = (len(tokens) - len(best.token_ids)) // block_size
+                best.token_ids = tokens
+                best.demand.extend([0.0] * extension)
+                best.pending.extend([0.0] * extension)
+            return best, registry_match
+        trajectory_id = hashlib.sha256(
+            f"{cluster.namespace}:{_prefix_hash(tokens)}:{len(cluster.trajectories)}".encode()
+        ).hexdigest()
+        edges = len(tokens) // self.runtime.block.factor_block_size
+        trajectory = _Trajectory(
+            trajectory_id=trajectory_id,
+            token_ids=tokens,
+            demand=[0.0] * (edges + 1),
+            pending=[0.0] * (edges + 1),
+        )
+        cluster.trajectories[trajectory_id] = trajectory
+        return trajectory, registry_match
+
+    def observe_request(
+        self,
+        *,
+        token_ids,
+        lexical_matched_tokens: int | None = None,
+        physical_recoverable_tokens: int | None = None,
+        extra_key,
+        matched_tokens: int | None = None,
+    ) -> None:
+        if matched_tokens is not None:
+            if lexical_matched_tokens is not None or physical_recoverable_tokens is not None:
+                raise ValueError("legacy overlap cannot be mixed with typed overlap")
+            lexical_matched_tokens = matched_tokens
+            physical_recoverable_tokens = matched_tokens
+        if lexical_matched_tokens is None or physical_recoverable_tokens is None:
+            raise ValueError("cluster observations require lexical and physical overlap")
+        if min(lexical_matched_tokens, physical_recoverable_tokens) < 0:
+            raise ValueError("cluster overlap lengths must be non-negative")
+        self.telemetry.opportunities += 1
+        self._epoch_opportunities += 1
+        block_size = self.runtime.block.factor_block_size
+        regular_length = len(token_ids) - len(token_ids) % block_size
+        if regular_length >= block_size:
+            chain = self.resolve_chain(token_ids, regular_length, extra_key)
+            cluster = self._clusters_by_namespace[chain.namespace]
+            trajectory = cluster.trajectories[chain.trajectory_id]
+            lexical = max(
+                lexical_matched_tokens,
+                physical_recoverable_tokens,
+                chain.registry_matched_tokens,
+            )
+            lexical -= lexical % block_size
+            physical = physical_recoverable_tokens - physical_recoverable_tokens % block_size
+            trajectory.observed_requests += 1
+            if lexical >= block_size:
+                boundary = min(lexical // block_size, len(trajectory.pending) - 1)
+                trajectory.pending[boundary] += 1.0
+                cluster.dirty = True
+                self.telemetry.entries += 1
+                if lexical > physical:
+                    self.telemetry.lexical_only_entries += 1
+        if self._epoch_opportunities >= self.config.epoch_opportunities:
+            self._finish_epoch()
+
+    def _finish_epoch(self) -> None:
+        self._control_epoch += 1
+        self.telemetry.epochs += 1
+        self._epoch_opportunities = 0
+        active = []
+        for cluster in self._clusters.values():
+            sample_mass = 0.0
+            for trajectory in cluster.trajectories.values():
+                for index in range(len(trajectory.demand)):
+                    trajectory.demand[index] = (
+                        self.config.estimator_decay * trajectory.demand[index]
+                        + trajectory.pending[index]
+                    )
+                    trajectory.pending[index] = 0.0
+                    sample_mass += trajectory.demand[index]
+            if cluster.dirty and sample_mass >= self.config.min_sample_mass:
+                active.append((sample_mass, cluster))
+            cluster.dirty = False
+        if not active:
+            return
+        active.sort(key=lambda item: (-item[0], item[1].namespace))
+        self._replan(tuple(cluster for _mass, cluster in active[: self.config.max_hot_chains]))
+
+    def _replan(self, clusters) -> None:
+        started = time.perf_counter()
+        self.telemetry.replans += 1
+        snapshot = self.runtime.snapshot()
+        realized_states = sum(
+            record.handle.kind == ReplaySSMReplicaKind.STATE
+            and record.handle.tier == ReplaySSMReplicaTier.HBM
+            for record in snapshot.records
+        )
+        realized_factors = sum(
+            record.handle.kind == ReplaySSMReplicaKind.FACTOR
+            and record.handle.tier == ReplaySSMReplicaTier.HBM
+            for record in snapshot.records
+        )
+        retirable_states = self._retirable_endpoint_states(snapshot)
+        remaining_state = max(
+            0, self.config.hbm_state_budget_bytes - realized_states * self.config.state_bytes
+        )
+        remaining_factor = max(
+            0, self.config.hbm_factor_budget_bytes - realized_factors * self.config.factor_bytes
+        )
+        remaining_total = max(
+            0,
+            self.config.hbm_budget_bytes
+            - realized_states * self.config.state_bytes
+            - realized_factors * self.config.factor_bytes,
+        )
+        replacement_credit = len(retirable_states) * self.config.state_bytes
+        remaining_state += replacement_credit
+        remaining_total += replacement_credit
+        proposals = []
+        total_saved = 0.0
+        exact_windows = 0
+        heuristic_windows = 0
+        for cluster in clusters:
+            paths = self._solver_paths(cluster)
+            if not paths:
+                continue
+            placement = solve_cluster_placement(
+                paths,
+                costs=ReplaySSMClusterPlacementCosts(
+                    state_bytes=self.config.state_bytes,
+                    factor_bytes=self.config.factor_bytes,
+                    state_load_ms=self.config.state_hbm_ms,
+                    factor_replay_ms=self.config.factor_hbm_ms,
+                    recompute_ms=self.config.recompute_ms,
+                ),
+                config=ReplaySSMClusterPlannerConfig(
+                    state_stride_blocks=(
+                        self.runtime.block.state_stride
+                        // self.runtime.block.factor_block_size
+                    )
+                ),
+                hbm_budget_bytes=remaining_total,
+                state_budget_bytes=remaining_state,
+                factor_budget_bytes=remaining_factor,
+            )
+            target = self._placement_layout(cluster, placement)
+            pending = self._monotonic_union(cluster, target)
+            if self._layout_objects(pending) == self._layout_objects(
+                self.runtime.desired_store.get(cluster.namespace, self.compatibility)
+            ):
+                continue
+            proposals.append((cluster, target, pending, placement))
+            remaining_total -= placement.hbm_bytes
+            remaining_state -= len(placement.state_prefixes) * self.config.state_bytes
+            remaining_factor -= len(placement.factor_edges) * self.config.factor_bytes
+            total_saved += placement.expected_saved_ms
+            exact_windows += placement.exact_windows
+            heuristic_windows += placement.heuristic_windows
+        elapsed_ms = (time.perf_counter() - started) * 1000
+        self.telemetry.last_replan_ms = elapsed_ms
+        if elapsed_ms > self.config.replan_soft_deadline_ms:
+            self.telemetry.replan_soft_overruns += 1
+        if elapsed_ms > self.config.replan_hard_deadline_ms:
+            self.telemetry.replan_hard_rejections += 1
+            self.telemetry.rejected_plans += 1
+            self.telemetry.last_acceptance_reason = "replan_deadline"
+            for cluster in clusters:
+                cluster.dirty = True
+            return
+        threshold = max(
+            self.config.min_net_benefit,
+            self.config.min_relative_gain * max(total_saved, 1e-12),
+        )
+        if not proposals or total_saved * self.config.horizon_hits <= threshold:
+            self.telemetry.unchanged_plans += 1
+            self.telemetry.last_acceptance_reason = "unchanged"
+            return
+        generation = self.runtime.allocate_plan_epoch()
+        for cluster, target, pending, placement in proposals:
+            target = _with_epoch(target, generation)
+            pending = _with_epoch(pending, generation)
+            cluster.target_layout = target
+            cluster.pending_layout = pending
+            self.runtime.reconcile(pending)
+            self.telemetry.layouts_published += 1
+            self.telemetry.target_states += len(placement.state_prefixes)
+            self.telemetry.target_factors += len(placement.factor_edges)
+        self._last_switch_epoch = self._control_epoch
+        self.telemetry.accepted_plans += 1
+        self.telemetry.exact_windows += exact_windows
+        self.telemetry.heuristic_windows += heuristic_windows
+        self.telemetry.last_acceptance_reason = "cluster_gain"
+        self._refresh_telemetry()
+
+    def _solver_paths(self, cluster):
+        block_size = self.runtime.block.factor_block_size
+        result = []
+        for trajectory in cluster.trajectories.values():
+            if not any(trajectory.demand):
+                continue
+            blocks = tuple(
+                trajectory.token_ids[index : index + block_size]
+                for index in range(0, len(trajectory.token_ids), block_size)
+            )
+            result.append(
+                ReplaySSMClusterPath(blocks, tuple(trajectory.demand))
+            )
+        return tuple(result)
+
+    def _placement_layout(self, cluster, placement):
+        states = {
+            self._logical_node(cluster.namespace, prefix): frozenset(
+                {ReplaySSMReplicaTier.HBM}
+            )
+            for prefix in placement.state_prefixes
+        }
+        factors = {
+            ReplaySSMLogicalEdgeId(
+                self._logical_node(cluster.namespace, parent),
+                self._logical_node(cluster.namespace, child),
+            ): frozenset({ReplaySSMReplicaTier.HBM})
+            for parent, child in placement.factor_edges
+        }
+        return ReplaySSMDesiredLayout(
+            epoch=0,
+            namespace=cluster.namespace,
+            compatibility=self.compatibility,
+            block=self.runtime.block,
+            state_replicas=states,
+            factor_replicas=factors,
+        )
+
+    def _monotonic_union(self, cluster, target):
+        current = self.runtime.desired_store.get(cluster.namespace, self.compatibility)
+        if current is None:
+            return target
+        states = dict(current.state_replicas)
+        states.update(target.state_replicas)
+        factors = dict(current.factor_replicas)
+        factors.update(target.factor_replicas)
+        return ReplaySSMDesiredLayout(
+            epoch=0,
+            namespace=cluster.namespace,
+            compatibility=self.compatibility,
+            block=self.runtime.block,
+            state_replicas=states,
+            factor_replicas=factors,
+            endpoint_states=current.endpoint_states,
+            endpoint_factors=current.endpoint_factors,
+        )
+
+    def prepare_seed_layout(self, *, chain, node, current, endpoint):
+        if chain.namespace != node.namespace:
+            raise ValueError("cluster seed belongs to another namespace")
+        states = {} if current is None else dict(current.state_replicas)
+        if node not in states and len(states) >= self.runtime.state_capacity:
+            return current
+        states[node] = frozenset({ReplaySSMReplicaTier.HBM})
+        endpoints = set() if current is None else set(current.endpoint_states)
+        if endpoint:
+            endpoints.add(node)
+        return ReplaySSMDesiredLayout(
+            epoch=self.runtime.allocate_plan_epoch(),
+            namespace=chain.namespace,
+            compatibility=self.compatibility,
+            block=self.runtime.block,
+            state_replicas=states,
+            factor_replicas={} if current is None else current.factor_replicas,
+            endpoint_states=frozenset(endpoints),
+            endpoint_factors=(frozenset() if current is None else current.endpoint_factors),
+        )
+
+    def prepare_state_swap(self, *, layout, node):
+        cluster = self._clusters_by_namespace.get(layout.namespace)
+        if (
+            cluster is None
+            or cluster.target_layout is None
+            or node not in cluster.target_layout.state_replicas
+        ):
+            return None
+        candidates = tuple(
+            ReplaySSMPrefixStateBinding(candidate, self.compatibility)
+            for candidate in layout.state_replicas
+            if candidate not in cluster.target_layout.state_replicas
+        )
+        filter_retirable = getattr(
+            self.runtime, "filter_planner_retirable_state_bindings", None
+        )
+        if filter_retirable is not None:
+            candidates = tuple(filter_retirable(candidates))
+        if not candidates:
+            return None
+        victim = min(
+            candidates,
+            key=lambda binding: (
+                binding.node.token_length,
+                binding.node.prefix_hash,
+            ),
+        )
+        states = dict(layout.state_replicas)
+        states.pop(victim.node)
+        revised = ReplaySSMDesiredLayout(
+            epoch=self.runtime.allocate_plan_epoch(),
+            namespace=layout.namespace,
+            compatibility=layout.compatibility,
+            block=layout.block,
+            state_replicas=states,
+            factor_replicas=layout.factor_replicas,
+            endpoint_states=frozenset(layout.endpoint_states - {victim.node}),
+            endpoint_factors=layout.endpoint_factors,
+        )
+        return revised, victim
+
+    def commit_state_swap(self, *, layout, victim) -> None:
+        del victim
+        cluster = self._clusters_by_namespace.get(layout.namespace)
+        if cluster is not None:
+            cluster.pending_layout = layout
+
+    def register_seed_plan(self, *, chain, node) -> None:
+        if chain.namespace != node.namespace:
+            raise ValueError("cluster seed belongs to another namespace")
+        self.telemetry.bootstrap_plans_registered += 1
+        self._refresh_telemetry()
+
+    def internal_state(self) -> dict:
+        self._refresh_telemetry()
+        return {
+            **asdict(self.telemetry),
+            "strategy": "planner_v3_cluster",
+            "clusters": [
+                {
+                    "namespace": cluster.namespace,
+                    "trajectories": len(cluster.trajectories),
+                    "target_objects": len(self._layout_objects(cluster.target_layout)),
+                    "pending_objects": len(self._layout_objects(cluster.pending_layout)),
+                }
+                for cluster in sorted(
+                    self._clusters.values(), key=lambda item: item.namespace
+                )
+            ],
+        }
+
+    def _refresh_telemetry(self) -> None:
+        self.telemetry.tracked_clusters = len(self._clusters)
+        self.telemetry.tracked_trajectories = sum(
+            len(cluster.trajectories) for cluster in self._clusters.values()
+        )
+        self.telemetry.branch_nodes = sum(
+            _branch_count(cluster, self.runtime.block.factor_block_size)
+            for cluster in self._clusters.values()
+        )
+        snapshot = self.runtime.snapshot()
+        desired = set()
+        for cluster in self._clusters.values():
+            desired.update(self._layout_objects(cluster.pending_layout))
+        realized = {
+            (record.handle.kind, record.logical_id, record.handle.tier)
+            for record in snapshot.records
+        }
+        self.telemetry.pending_objects = len(desired - realized)
+
+    def _retirable_endpoint_states(self, snapshot):
+        bindings = tuple(
+            ReplaySSMPrefixStateBinding(record.logical_id, record.compatibility)
+            for record in snapshot.records
+            if record.handle.kind == ReplaySSMReplicaKind.STATE
+            and record.handle.tier == ReplaySSMReplicaTier.HBM
+            and record.compatibility == self.compatibility
+        )
+        filter_retirable = getattr(
+            self.runtime, "filter_planner_retirable_state_bindings", None
+        )
+        return bindings if filter_retirable is None else tuple(filter_retirable(bindings))
+
+    @staticmethod
+    def _logical_node(namespace, prefix):
+        return ReplaySSMLogicalNodeId(namespace, _prefix_hash(prefix), len(prefix))
+
+    @staticmethod
+    def _layout_objects(layout):
+        if layout is None:
+            return set()
+        result = {
+            (ReplaySSMReplicaKind.STATE, node, tier)
+            for node, tiers in layout.state_replicas.items()
+            for tier in tiers
+        }
+        result.update(
+            (ReplaySSMReplicaKind.FACTOR, edge, tier)
+            for edge, tiers in layout.factor_replicas.items()
+            for tier in tiers
+        )
+        return result
+
+
+def _with_epoch(layout, epoch):
+    return ReplaySSMDesiredLayout(
+        epoch=epoch,
+        namespace=layout.namespace,
+        compatibility=layout.compatibility,
+        block=layout.block,
+        state_replicas=layout.state_replicas,
+        factor_replicas=layout.factor_replicas,
+        endpoint_states=layout.endpoint_states,
+        endpoint_factors=layout.endpoint_factors,
+    )
+
+
+def _common_prefix_length(first, second):
+    shared = 0
+    for left, right in zip(first, second):
+        if left != right:
+            break
+        shared += 1
+    return shared
+
+
+def _branch_count(cluster, block_size):
+    children = {}
+    for trajectory in cluster.trajectories.values():
+        parent = ()
+        for index in range(block_size, len(trajectory.token_ids) + 1, block_size):
+            child = trajectory.token_ids[:index]
+            children.setdefault(parent, set()).add(child)
+            parent = child
+    return sum(len(values) > 1 for values in children.values())

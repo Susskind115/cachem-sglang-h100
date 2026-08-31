@@ -4,7 +4,6 @@ from types import SimpleNamespace
 
 import pytest
 import torch
-
 from sglang.srt.configs.mamba_utils import Mamba2CacheParams, Mamba2StateShape
 from sglang.srt.environ import envs
 from sglang.srt.mem_cache.allocation import alloc_req_slots
@@ -464,6 +463,108 @@ def test_radix_owned_state_retirement_detaches_before_releasing_physical_slot():
     assert result.retired == (binding,)
     assert runtime.snapshot().records == ()
     assert runtime._state_pool.available_size() == 1
+
+
+def test_capture_gated_state_swap_waits_for_reader_then_reuses_full_pool():
+    active = _state_pool(capacity=1)
+    runtime = ReplaySSMPrefixRuntime(
+        prefix_block_size=16,
+        state_stride=64,
+        state_capacity=1,
+        factor_allocator=ReplaySSMFactorPageAllocator(size=1),
+        active_temporal=active.active_temporal,
+        active_conv=active.active_conv,
+    )
+    old = _node(64)
+    new = _node(128)
+    compatibility = _compat()
+    current = ReplaySSMDesiredLayout(
+        epoch=1,
+        namespace=old.namespace,
+        compatibility=compatibility,
+        block=runtime.block,
+        state_replicas={old: frozenset({ReplaySSMReplicaTier.HBM})},
+        factor_replicas={},
+        endpoint_states=frozenset({old}),
+    )
+    assert runtime.capture_endpoint_state(
+        node=old, compatibility=compatibility, active_slot=1
+    )
+    assert runtime.reconcile(current).complete
+
+    pending = ReplaySSMDesiredLayout(
+        epoch=2,
+        namespace=old.namespace,
+        compatibility=compatibility,
+        block=runtime.block,
+        state_replicas={
+            old: frozenset({ReplaySSMReplicaTier.HBM}),
+            new: frozenset({ReplaySSMReplicaTier.HBM}),
+        },
+        factor_replicas={},
+        endpoint_states=frozenset({old}),
+    )
+    assert runtime.reconcile(pending).pending
+    revised = ReplaySSMDesiredLayout(
+        epoch=3,
+        namespace=old.namespace,
+        compatibility=compatibility,
+        block=runtime.block,
+        state_replicas={new: frozenset({ReplaySSMReplicaTier.HBM})},
+        factor_replicas={},
+    )
+
+    class _Planner:
+        def __init__(self):
+            self.commits = []
+
+        def prepare_state_swap(self, *, layout, node):
+            assert layout == pending
+            assert node == new
+            return revised, ReplaySSMPrefixStateBinding(old, compatibility)
+
+        def commit_state_swap(self, *, layout, victim):
+            self.commits.append((layout, victim))
+
+    class _Owner:
+        def __init__(self):
+            self.calls = []
+
+        def detach_planner_state_bindings(self, bindings):
+            bindings = tuple(bindings)
+            self.calls.append(bindings)
+            return ReplaySSMRadixRetirementResult(retired=bindings)
+
+    planner = _Planner()
+    owner = _Owner()
+    runtime.attach_online_planner(planner)
+    runtime.attach_radix_binding_owner(owner)
+    execution = runtime.compile_restore(
+        root=_node(0),
+        edges=tuple(_edge(start, end) for start, end in ((0, 16), (16, 32), (32, 48), (48, 64))),
+        compatibility=compatibility,
+        costs=ReplaySSMRestoreCosts(0.1, 1.0, 0.2, 0.5, 2.0),
+    )
+
+    assert runtime.capture_desired_state(
+        layout=pending, node=new, active_slot=2
+    ) is None
+    assert owner.calls == []
+    assert runtime.snapshot().records[0].logical_id == old
+
+    execution.release()
+    assert runtime.capture_desired_state(
+        layout=pending, node=new, active_slot=2
+    ) is not None
+    assert runtime.reconcile(pending).complete
+    assert owner.calls == [
+        (ReplaySSMPrefixStateBinding(old, compatibility),)
+    ]
+    assert planner.commits == [
+        (revised, ReplaySSMPrefixStateBinding(old, compatibility))
+    ]
+    assert [record.logical_id for record in runtime.snapshot().records] == [new]
+    assert runtime.desired_store.get(old.namespace, compatibility) == revised
 
 
 def test_only_endpoint_state_bindings_are_planner_retirement_candidates():
@@ -1058,11 +1159,12 @@ def test_prefix_runtime_server_args_accept_all_state_control_policy():
         args._handle_linear_attn_backend()
 
 
-def test_prefix_runtime_server_args_validate_planner_v2_controls():
+@pytest.mark.parametrize("policy", ["planner_v2", "planner_v3_cluster"])
+def test_prefix_runtime_server_args_validate_online_planner_controls(policy):
     args = _prefix_runtime_server_args(
         linear_replayssm_prefix_block_size=16,
         linear_replayssm_prefix_state_stride=64,
-        linear_replayssm_prefix_static_policy="planner_v2",
+        linear_replayssm_prefix_static_policy=policy,
         linear_replayssm_planner_hbm_budget_mb=64,
         linear_replayssm_planner_dram_budget_mb=0,
     )

@@ -10,7 +10,6 @@ from dataclasses import dataclass
 from typing import Self
 
 import torch
-
 from sglang.srt.mem_cache.allocator.mamba import ReplaySSMFactorSpan
 from sglang.srt.mem_cache.replayssm_prefix_runtime import (
     ReplaySSMCompatibilityKey,
@@ -893,16 +892,60 @@ class ReplaySSMPrefixRuntime:
         if has_source:
             return None
         if node in layout.endpoint_states:
-            return self.capture_endpoint_state(
+            payload = self.capture_endpoint_state(
                 node=node,
                 compatibility=layout.compatibility,
                 active_slot=active_slot,
             )
-        return self.capture_state(
-            node=node,
-            compatibility=layout.compatibility,
-            active_slot=active_slot,
+        else:
+            payload = self.capture_state(
+                node=node,
+                compatibility=layout.compatibility,
+                active_slot=active_slot,
+            )
+        if payload is not None:
+            return payload
+
+        prepare_swap = getattr(self.online_planner, "prepare_state_swap", None)
+        if prepare_swap is None:
+            return None
+        prepared = prepare_swap(layout=layout, node=node)
+        if prepared is None:
+            return None
+        revised_layout, victim = prepared
+        victim_records = tuple(
+            record
+            for record in self._catalog.snapshot().records
+            if record.handle.kind == ReplaySSMReplicaKind.STATE
+            and record.logical_id == victim.node
+            and record.compatibility == victim.compatibility
         )
+        if not victim_records or any(
+            self._catalog.reader_count(record.handle) for record in victim_records
+        ):
+            return None
+        retirement = self.retire_radix_state_bindings((victim,))
+        if not retirement.complete:
+            return None
+        self.reconcile(revised_layout)
+        if node in revised_layout.endpoint_states:
+            payload = self.capture_endpoint_state(
+                node=node,
+                compatibility=revised_layout.compatibility,
+                active_slot=active_slot,
+            )
+        else:
+            payload = self.capture_state(
+                node=node,
+                compatibility=revised_layout.compatibility,
+                active_slot=active_slot,
+            )
+        if payload is None:
+            raise RuntimeError("capture-gated State retirement did not free one slot")
+        commit_swap = getattr(self.online_planner, "commit_state_swap", None)
+        if commit_swap is not None:
+            commit_swap(layout=revised_layout, victim=victim)
+        return payload
 
     def capture_seed_state(
         self,
@@ -932,7 +975,18 @@ class ReplaySSMPrefixRuntime:
                     register_seed(chain=chain, node=node)
             return binding
 
-        if layout is None:
+        prepare_seed = getattr(planner, "prepare_seed_layout", None)
+        if prepare_seed is not None:
+            layout = prepare_seed(
+                chain=chain,
+                node=node,
+                current=layout,
+                endpoint=endpoint,
+            )
+            if layout is None or node not in layout.state_replicas:
+                return None
+
+        elif layout is None:
             layout = ReplaySSMDesiredLayout(
                 epoch=self.allocate_plan_epoch(),
                 namespace=chain.namespace,
@@ -1238,6 +1292,9 @@ class ReplaySSMPrefixRuntime:
     def reconcile(self, layout: ReplaySSMDesiredLayout) -> ReplaySSMRealizationResult:
         if layout.block != self.block:
             raise ValueError("desired layout uses a different prefix block size")
+        latest = self.desired_store.get(layout.namespace, layout.compatibility)
+        if latest is not None and latest.epoch > layout.epoch:
+            layout = latest
         result = self._realization.reconcile(layout)
         self._telemetry["reconciles"] += 1
         if not result.complete:

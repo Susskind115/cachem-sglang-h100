@@ -2661,7 +2661,13 @@ class ServerArgs:
         NS("exec.mamba"),
     ] = 0.5
     linear_replayssm_prefix_static_policy: A[
-        Literal["all_factor", "all_state", "recompute", "planner_v2"],
+        Literal[
+            "all_factor",
+            "all_state",
+            "recompute",
+            "planner_v2",
+            "planner_v3_cluster",
+        ],
         "Temporary control placement used before Planner V2 is connected. "
         "The all-state policy places every eligible State candidate; recompute "
         "requests no persistent recurrent replicas; planner-v2 enables the "
@@ -6499,9 +6505,12 @@ class ServerArgs:
                     "or --linear-replayssm-prefix-seed-only."
                 )
             if self.linear_replayssm_prefix_seed_only:
-                if self.linear_replayssm_prefix_static_policy != "planner_v2":
+                if self.linear_replayssm_prefix_static_policy not in (
+                    "planner_v2",
+                    "planner_v3_cluster",
+                ):
                     raise ValueError(
-                        "--linear-replayssm-prefix-seed-only requires planner_v2"
+                        "--linear-replayssm-prefix-seed-only requires an online Planner policy"
                     )
                 if (
                     self.enable_linear_replayssm
@@ -6557,7 +6566,10 @@ class ServerArgs:
                 raise ValueError("ReplaySSM physical HBM budget must be non-negative")
             if not 0 <= self.linear_replayssm_prefix_hbm_state_ratio <= 1:
                 raise ValueError("ReplaySSM HBM State ratio must be within [0, 1]")
-            if self.linear_replayssm_prefix_static_policy == "planner_v2":
+            if self.linear_replayssm_prefix_static_policy in (
+                "planner_v2",
+                "planner_v3_cluster",
+            ):
                 if self.linear_replayssm_planner_epoch_requests < 1:
                     raise ValueError("Planner V2 epoch requests must be positive")
                 if not 0 <= self.linear_replayssm_planner_estimator_decay < 1:

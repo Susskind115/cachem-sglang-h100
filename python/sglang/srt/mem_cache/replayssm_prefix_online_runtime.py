@@ -153,6 +153,7 @@ class ReplaySSMResolvedChain:
     token_ids: tuple[int, ...]
     num_edges: int
     registry_matched_tokens: int = 0
+    trajectory_id: str | None = None
 
 
 @dataclass

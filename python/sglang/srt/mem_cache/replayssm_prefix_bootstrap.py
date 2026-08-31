@@ -74,7 +74,7 @@ def _cap_physical_hbm_layout(layout, runtime, tier):
 
 
 def _restore_costs(model_runner, policy_name: str) -> ReplaySSMRestoreCosts:
-    if policy_name == "planner_v2":
+    if policy_name in ("planner_v2", "planner_v3_cluster"):
         return ReplaySSMRestoreCosts(
             state_hbm=model_runner.server_args.linear_replayssm_planner_state_hbm_ms,
             state_dram=model_runner.server_args.linear_replayssm_planner_state_dram_ms,
@@ -119,7 +119,7 @@ def build_replayssm_prefix_restore_requests(batch, model_runner):
         native_source_key = getattr(req, "mamba_recovery_source_key", None)
         native_source_length = getattr(req, "mamba_recovery_source_prefix_len", None)
         if (
-            policy_name == "planner_v2"
+            policy_name in ("planner_v2", "planner_v3_cluster")
             and isinstance(native_source_key, tuple)
             and native_source_key
             and native_source_key[0] in ("legacy", "unified")
@@ -129,7 +129,7 @@ def build_replayssm_prefix_restore_requests(batch, model_runner):
         costs = _restore_costs(model_runner, policy_name)
         binding = getattr(req, "replayssm_prefix_state_binding", None)
         if (
-            policy_name == "planner_v2"
+            policy_name in ("planner_v2", "planner_v3_cluster")
             and binding is not None
             and binding.compatibility == compatibility
             and binding.node.token_length == target_length
@@ -169,7 +169,7 @@ def build_replayssm_prefix_restore_requests(batch, model_runner):
                     )
                 )
                 continue
-        if policy_name == "planner_v2":
+        if policy_name in ("planner_v2", "planner_v3_cluster"):
             if runtime.online_planner is None:
                 raise RuntimeError("Planner V2 policy has no online control service")
             namespace = runtime.online_planner.resolve_chain(
@@ -198,15 +198,15 @@ def build_replayssm_prefix_restore_requests(batch, model_runner):
         )
         policy = (
             ReplaySSMStaticPolicy.RECOMPUTE
-            if policy_name == "planner_v2"
+            if policy_name in ("planner_v2", "planner_v3_cluster")
             else ReplaySSMStaticPolicy(policy_name)
         )
         previous = runtime.desired_store.get(namespace, compatibility)
         if (
-            policy_name in ("all_factor", "planner_v2")
+            policy_name in ("all_factor", "planner_v2", "planner_v3_cluster")
             and previous is not None
             and (
-                policy_name == "planner_v2"
+                policy_name in ("planner_v2", "planner_v3_cluster")
                 or _layout_horizon(previous) >= target_length
             )
         ):

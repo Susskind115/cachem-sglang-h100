@@ -463,6 +463,10 @@ class ReplaySSMReplicaCatalog:
             self._reader_refs[record.handle.slot_id] += 1
         return ReplaySSMReplicaLease(self, records)
 
+    def reader_count(self, handle: ReplaySSMReplicaHandle) -> int:
+        record = self._resolve(handle, allow_retired=True)
+        return self._reader_refs[record.handle.slot_id]
+
     def _release_many(self, handles: Iterable[ReplaySSMReplicaHandle]) -> None:
         for handle in handles:
             record = self._resolve(handle, allow_retired=True)

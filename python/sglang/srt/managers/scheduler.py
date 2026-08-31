@@ -1113,7 +1113,8 @@ class Scheduler(
 
     def init_replayssm_online_planner(self) -> None:
         self.replayssm_online_planner = None
-        if self.server_args.linear_replayssm_prefix_static_policy != "planner_v2":
+        policy = self.server_args.linear_replayssm_prefix_static_policy
+        if policy not in ("planner_v2", "planner_v3_cluster"):
             return
         runtime = getattr(self.req_to_token_pool, "replayssm_prefix_runtime", None)
         if runtime is None:
@@ -1126,6 +1127,15 @@ class Scheduler(
             ReplaySSMOnlinePlannerRuntime,
             ReplaySSMOnlinePlannerRuntimeConfig,
         )
+
+        if policy == "planner_v3_cluster":
+            from sglang.srt.mem_cache.replayssm_prefix_cluster_online_runtime import (
+                ReplaySSMClusterOnlinePlannerRuntime,
+            )
+
+            planner_type = ReplaySSMClusterOnlinePlannerRuntime
+        else:
+            planner_type = ReplaySSMOnlinePlannerRuntime
 
         args = self.server_args
         mib = 1024**2
@@ -1200,7 +1210,7 @@ class Scheduler(
         compatibility = replayssm_runtime_compatibility(
             self.server_args, self.model_config, self.ps
         )
-        planner = ReplaySSMOnlinePlannerRuntime(
+        planner = planner_type(
             runtime=runtime,
             compatibility=compatibility,
             config=ReplaySSMOnlinePlannerRuntimeConfig(
@@ -4499,9 +4509,9 @@ class Scheduler(
                 )
 
         if self.replayssm_online_planner is not None:
-            ret["replayssm_planner_v2"] = (
-                self.replayssm_online_planner.internal_state()
-            )
+            planner_state = self.replayssm_online_planner.internal_state()
+            ret["replayssm_planner"] = planner_state
+            ret["replayssm_planner_v2"] = planner_state
 
         if self.spec_algorithm.is_dspark() and self.draft_worker is not None:
             info_record = self.draft_worker.dump_info_records()
