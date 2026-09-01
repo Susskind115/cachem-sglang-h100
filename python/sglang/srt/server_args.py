@@ -2680,7 +2680,7 @@ class ServerArgs:
         int,
         "Eligible completed extend requests per foreground Planner V2 epoch.",
         NS("exec.mamba"),
-    ] = 32
+    ] = 8
     linear_replayssm_planner_estimator_decay: A[
         float,
         "EWMA decay for conditional overlap and chain-entry intensity.",
@@ -2817,7 +2817,7 @@ class ServerArgs:
         int,
         "Observed cluster requests required before any MILP Factor actuation.",
         NS("exec.mamba"),
-    ] = 128
+    ] = 8
     linear_replayssm_planner_milp_partial_factor_min_horizon_hits: A[
         float,
         "Minimum predicted hits before a partial FactorSpan may be actuated.",
@@ -2827,7 +2827,7 @@ class ServerArgs:
         int,
         "Observed cluster requests required before partial Factor actuation.",
         NS("exec.mamba"),
-    ] = 128
+    ] = 8
     enable_linear_replayssm_prefix_dram: A[
         bool,
         "Enable pinned-DRAM State and FactorBlock replicas for the ReplaySSM prefix runtime.",

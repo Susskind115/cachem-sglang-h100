@@ -227,6 +227,7 @@ def test_milp_shadow_reprices_partial_factor_without_publishing_candidate():
         config=replace(
             _online_config(),
             horizon_hits=32.0,
+            milp_factor_min_observations=1,
             milp_partial_factor_min_observations=1,
         ),
         milp_shadow=True,
@@ -381,17 +382,84 @@ def test_milp_advisory_adds_factor_without_changing_state_placement():
         planner.shutdown()
 
 
-def test_milp_snapshot_waits_for_stable_topology_and_skips_duplicates():
+def test_milp_snapshot_starts_at_observation_threshold_on_changing_topology():
     runtime = _Runtime()
     planner = ReplaySSMClusterOnlinePlannerRuntime(
         runtime=runtime,
         compatibility=_compatibility(),
-        config=_online_config(),
+        config=replace(
+            _online_config(),
+            epoch_opportunities=8,
+            milp_factor_min_observations=8,
+        ),
+        milp_shadow=True,
+    )
+    shared = _block(0)
+    try:
+        for request_index in range(7):
+            tokens = shared + tuple(
+                sum(
+                    (
+                        _block(1000 * request_index + index * 100)
+                        for index in range(1, 6)
+                    ),
+                    (),
+                )
+            )
+            planner.observe_request(
+                token_ids=tokens,
+                lexical_matched_tokens=len(shared),
+                physical_recoverable_tokens=0,
+                extra_key=None,
+            )
+        assert planner.telemetry.milp_snapshots_submitted == 0
+
+        tokens = shared + tuple(
+            sum((_block(8000 + index * 100) for index in range(1, 6)), ())
+        )
+        planner.observe_request(
+            token_ids=tokens,
+            lexical_matched_tokens=len(shared),
+            physical_recoverable_tokens=0,
+            extra_key=None,
+        )
+        assert planner.telemetry.milp_snapshots_submitted == 1
+        assert planner.telemetry.milp_topology_deferred == 0
+
+        for request_index in range(8, 16):
+            tokens = shared + tuple(
+                sum(
+                    (
+                        _block(1000 * request_index + index * 100)
+                        for index in range(1, 6)
+                    ),
+                    (),
+                )
+            )
+            planner.observe_request(
+                token_ids=tokens,
+                lexical_matched_tokens=len(shared),
+                physical_recoverable_tokens=0,
+                extra_key=None,
+            )
+        assert planner.telemetry.milp_snapshots_submitted == 2
+    finally:
+        planner.shutdown()
+
+
+def test_milp_snapshot_skips_unchanged_topology_duplicates():
+    runtime = _Runtime()
+    planner = ReplaySSMClusterOnlinePlannerRuntime(
+        runtime=runtime,
+        compatibility=_compatibility(),
+        config=replace(
+            _online_config(),
+            milp_factor_min_observations=1,
+        ),
         milp_shadow=True,
     )
     tokens = tuple(sum((_block(index * 100) for index in range(6)), ()))
-
-    def observe_twice():
+    try:
         for _ in range(2):
             planner.observe_request(
                 token_ids=tokens,
@@ -399,18 +467,21 @@ def test_milp_snapshot_waits_for_stable_topology_and_skips_duplicates():
                 physical_recoverable_tokens=0,
                 extra_key=None,
             )
-
-    try:
-        observe_twice()
-        assert planner.telemetry.milp_topology_deferred == 1
-        assert planner.telemetry.milp_snapshots_submitted == 0
-
-        observe_twice()
         assert planner.telemetry.milp_snapshots_submitted == 1
 
-        observe_twice()
+        for _ in range(2):
+            planner.observe_request(
+                token_ids=tokens,
+                lexical_matched_tokens=len(tokens),
+                physical_recoverable_tokens=0,
+                extra_key=None,
+            )
         assert planner.telemetry.milp_snapshots_submitted == 1
-        assert planner.telemetry.milp_duplicate_snapshot_skips == 1
+        assert (
+            planner.telemetry.milp_duplicate_snapshot_skips
+            + planner.telemetry.milp_refresh_deferred
+            == 1
+        )
     finally:
         planner.shutdown()
 
@@ -433,7 +504,7 @@ def test_milp_factor_solve_waits_for_observation_break_even():
                 extra_key=None,
             )
         assert planner.telemetry.milp_snapshots_submitted == 0
-        assert planner.telemetry.milp_factor_solve_deferred == 1
+        assert planner.telemetry.milp_factor_solve_deferred == 2
         assert planner.telemetry.milp_advisory_accepts == 0
     finally:
         planner.shutdown()

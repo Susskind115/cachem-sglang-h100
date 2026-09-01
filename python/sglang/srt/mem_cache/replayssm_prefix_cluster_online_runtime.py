@@ -148,6 +148,7 @@ class ReplaySSMClusterOnlinePlannerRuntime:
         self._milp_snapshot_epoch = 0
         self._milp_cost_version = 1
         self._milp_last_submitted_fingerprint = None
+        self._milp_last_submitted_topology = None
         self._milp_last_submit_control_epoch = -(1 << 60)
         self._milp_worker = None
         if self._milp_shadow or self._milp_advisory:
@@ -170,6 +171,7 @@ class ReplaySSMClusterOnlinePlannerRuntime:
         self._control_epoch = 0
         self._last_switch_epoch = 0
         self._milp_last_submitted_fingerprint = None
+        self._milp_last_submitted_topology = None
         self._milp_last_submit_control_epoch = -(1 << 60)
         if self._milp_worker is not None:
             self._milp_worker.invalidate_pending()
@@ -615,30 +617,24 @@ class ReplaySSMClusterOnlinePlannerRuntime:
         if worker is None or not clusters:
             return
         self.poll_async()
-        stable_clusters = tuple(
+        eligible_clusters = tuple(
             cluster
             for cluster in clusters
-            if cluster.last_topology_change_epoch < self._control_epoch - 1
+            if sum(
+                trajectory.observed_requests
+                for trajectory in cluster.trajectories.values()
+            )
+            >= self.config.milp_factor_min_observations
         )
-        if not stable_clusters:
-            self.telemetry.milp_topology_deferred += 1
+        self.telemetry.milp_factor_solve_deferred += len(clusters) - len(
+            eligible_clusters
+        )
+        if not eligible_clusters:
             return
-        if self._milp_advisory:
-            eligible_clusters = tuple(
-                cluster
-                for cluster in stable_clusters
-                if sum(
-                    trajectory.observed_requests
-                    for trajectory in cluster.trajectories.values()
-                )
-                >= self.config.milp_factor_min_observations
-            )
-            self.telemetry.milp_factor_solve_deferred += len(stable_clusters) - len(
-                eligible_clusters
-            )
-            stable_clusters = eligible_clusters
-            if not stable_clusters:
-                return
+        topology_fingerprint = tuple(
+            (cluster.namespace, cluster.topology_generation)
+            for cluster in eligible_clusters
+        )
         fingerprint = (
             self._milp_cost_version,
             tuple(
@@ -656,7 +652,7 @@ class ReplaySSMClusterOnlinePlannerRuntime:
                         else layout.epoch
                     ),
                 )
-                for cluster in stable_clusters
+                for cluster in eligible_clusters
             ),
         )
         if fingerprint == self._milp_last_submitted_fingerprint:
@@ -664,14 +660,15 @@ class ReplaySSMClusterOnlinePlannerRuntime:
             return
         refresh_interval = max(1, 2 * self.config.milp_max_snapshot_age_epochs)
         if (
-            self._control_epoch - self._milp_last_submit_control_epoch
+            topology_fingerprint == self._milp_last_submitted_topology
+            and self._control_epoch - self._milp_last_submit_control_epoch
             < refresh_interval
         ):
             self.telemetry.milp_refresh_deferred += 1
             return
         cluster_snapshots = tuple(
             snapshot
-            for cluster in stable_clusters
+            for cluster in eligible_clusters
             if (snapshot := self._milp_cluster_snapshot(cluster)) is not None
         )
         if not cluster_snapshots:
@@ -715,6 +712,7 @@ class ReplaySSMClusterOnlinePlannerRuntime:
         )
         worker.submit(snapshot)
         self._milp_last_submitted_fingerprint = fingerprint
+        self._milp_last_submitted_topology = topology_fingerprint
         self._milp_last_submit_control_epoch = self._control_epoch
         self.telemetry.milp_snapshots_submitted += 1
         self.telemetry.milp_last_snapshot_epoch = snapshot.snapshot_epoch

@@ -96,9 +96,9 @@ class ReplaySSMOnlinePlannerRuntimeConfig:
     milp_medium_time_limit_seconds: float = 3.5
     milp_max_snapshot_age_epochs: int = 4
     milp_shutdown_timeout_seconds: float = 1.0
-    milp_factor_min_observations: int = 128
+    milp_factor_min_observations: int = 8
     milp_partial_factor_min_horizon_hits: float = 128.0
-    milp_partial_factor_min_observations: int = 128
+    milp_partial_factor_min_observations: int = 8
 
     def __post_init__(self) -> None:
         if self.epoch_opportunities < 1:
