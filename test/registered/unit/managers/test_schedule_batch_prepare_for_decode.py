@@ -19,6 +19,8 @@ def _make_req():
         decode_batch_idx=0,
         kv_committed_len=3,
         kv_allocated_len=3,
+        mamba_logical_cursor=None,
+        mamba_logical_materialize_cursor=None,
     )
 
 
@@ -80,6 +82,31 @@ class TestPrepareForDecodeSeqLensOwnership(unittest.TestCase):
                 self.assertTrue(torch.equal(prev_seq_lens, prev_values[0]))
                 self.assertTrue(torch.equal(prev_seq_lens_cpu, prev_values[1]))
                 self.assertTrue(torch.equal(prev_orig_seq_lens, prev_values[2]))
+
+    def test_no_buffer_decode_clears_extend_only_mamba_tracking(self):
+        batch = _make_decode_batch()
+        batch.mamba_track_indices = torch.tensor([7, 8], dtype=torch.int64)
+        batch.mamba_track_mask = torch.tensor([True, True])
+        batch.mamba_track_seqlens = torch.tensor([64, 64], dtype=torch.int64)
+
+        server_args = types.SimpleNamespace(
+            enable_mamba_extra_buffer=lambda: False,
+        )
+        with (
+            patch(
+                "sglang.srt.managers.schedule_batch.alloc_for_decode",
+                return_value=torch.tensor([6, 7], dtype=torch.int64),
+            ),
+            patch(
+                "sglang.srt.managers.schedule_batch.get_server_args",
+                return_value=server_args,
+            ),
+        ):
+            batch.prepare_for_decode()
+
+        self.assertIsNone(batch.mamba_track_indices)
+        self.assertIsNone(batch.mamba_track_mask)
+        self.assertIsNone(batch.mamba_track_seqlens)
 
 
 if __name__ == "__main__":

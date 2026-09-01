@@ -3425,6 +3425,12 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
                 .pin_memory()
                 .to(device=self.device, non_blocking=True)
             )
+        else:
+            # Planner seed tracking is extend-only. Its scratch slot is released
+            # after publication and must never be replayed by later decode steps.
+            self.mamba_track_indices = None
+            self.mamba_track_mask = None
+            self.mamba_track_seqlens = None
 
     def filter_batch(
         self,
