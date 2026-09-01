@@ -3,11 +3,38 @@ from unittest.mock import patch
 
 import torch
 from sglang.srt.layers.attention.linear.gdn_backend import GDNAttnBackend
+from sglang.srt.layers.attention.hybrid_linear_attn_backend import (
+    _scatter_replayssm_next_positions,
+)
 from sglang.srt.managers.schedule_batch import ScheduleBatch
 from sglang.srt.mem_cache.replayssm_recovery_bundle import (
     ReplaySSMLogicalStateCursor,
 )
 from sglang.srt.model_executor.model_runner import ModelRunner
+
+
+def test_single_replayssm_cursor_scatter_skips_unique():
+    write_pos = torch.zeros(8, dtype=torch.int32)
+    with patch(
+        "sglang.srt.layers.attention.hybrid_linear_attn_backend.torch.unique",
+        side_effect=AssertionError("single-slot path must not deduplicate"),
+    ):
+        _scatter_replayssm_next_positions(
+            write_pos,
+            torch.tensor([3], dtype=torch.long),
+            torch.tensor([7], dtype=torch.int32),
+        )
+    assert int(write_pos[3]) == 7
+
+
+def test_duplicate_replayssm_cursor_scatter_preserves_shared_value():
+    write_pos = torch.zeros(8, dtype=torch.int32)
+    _scatter_replayssm_next_positions(
+        write_pos,
+        torch.tensor([3, 3], dtype=torch.long),
+        torch.tensor([7, 7], dtype=torch.int32),
+    )
+    assert int(write_pos[3]) == 7
 
 
 class _LogicalPool:

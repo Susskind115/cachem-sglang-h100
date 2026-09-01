@@ -36,6 +36,24 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+def _scatter_replayssm_next_positions(
+    write_pos_buf: torch.Tensor,
+    valid_slots: torch.Tensor,
+    next_for_valid: torch.Tensor,
+) -> None:
+    if valid_slots.numel() == 1:
+        write_pos_buf[valid_slots] = next_for_valid.to(write_pos_buf.dtype)
+        return
+    uniq_slots, inv = torch.unique(valid_slots, return_inverse=True)
+    new_vals = torch.empty(
+        uniq_slots.shape[0],
+        dtype=write_pos_buf.dtype,
+        device=write_pos_buf.device,
+    )
+    new_vals[inv] = next_for_valid.to(write_pos_buf.dtype)
+    write_pos_buf[uniq_slots] = new_vals
+
+
 class MambaAttnBackendBase(AttentionBackend):
     def __init__(self, model_runner: ModelRunner):
         super().__init__()
@@ -197,15 +215,10 @@ class MambaAttnBackendBase(AttentionBackend):
                     )
                     # Dedup: rows sharing a slot share write_pos/flush, so the
                     # scattered value is identical regardless of which row wins.
-                    uniq_slots, inv = torch.unique(valid_slots, return_inverse=True)
                     next_for_valid = next_pos[valid_mask]
-                    new_vals = torch.empty(
-                        uniq_slots.shape[0],
-                        dtype=write_pos_buf.dtype,
-                        device=write_pos_buf.device,
+                    _scatter_replayssm_next_positions(
+                        write_pos_buf, valid_slots, next_for_valid
                     )
-                    new_vals[inv] = next_for_valid.to(write_pos_buf.dtype)
-                    write_pos_buf[uniq_slots] = new_vals
         elif forward_batch.forward_mode.is_extend(include_draft_extend_v2=True):
             if forward_batch.forward_mode.is_draft_extend_v2():
                 # DRAFT_EXTEND_V2 runs only full-attn layers in the draft model;
@@ -957,16 +970,10 @@ class MambaAttnBackendBase(AttentionBackend):
                             torch.zeros_like(cur_pos),
                             (cur_pos + 1) % L,
                         )
-                        # Dedup; rows sharing a slot share write_pos+flush.
-                        uniq_slots, inv = torch.unique(valid_slots, return_inverse=True)
                         next_for_valid = next_pos[valid_mask]
-                        new_vals = torch.empty(
-                            uniq_slots.shape[0],
-                            dtype=write_pos_buf.dtype,
-                            device=write_pos_buf.device,
+                        _scatter_replayssm_next_positions(
+                            write_pos_buf, valid_slots, next_for_valid
                         )
-                        new_vals[inv] = next_for_valid.to(write_pos_buf.dtype)
-                        write_pos_buf[uniq_slots] = new_vals
         if reuse_in_graph_replayssm_metadata and forward_mode.is_decode_or_idle():
             # query_start_loc is refreshed by the same first graph node as the
             # ReplaySSM indices/cursor metadata.
