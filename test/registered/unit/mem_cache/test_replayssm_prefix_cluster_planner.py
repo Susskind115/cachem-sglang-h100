@@ -2,6 +2,7 @@ import time
 from dataclasses import replace
 from itertools import product
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 from sglang.srt.mem_cache.replayssm_prefix_cluster_online_runtime import (
     ReplaySSMClusterOnlinePlannerRuntime,
@@ -22,6 +23,7 @@ from sglang.srt.mem_cache.replayssm_prefix_milp_solver import solve_snapshot
 from sglang.srt.mem_cache.replayssm_prefix_runtime import (
     ReplaySSMCompatibilityKey,
     ReplaySSMDesiredLayoutStore,
+    ReplaySSMLogicalNodeId,
     ReplaySSMPrefixBlockConfig,
 )
 
@@ -176,6 +178,42 @@ def _online_config():
         min_plan_lifetime_epochs=0,
         horizon_hits=1.0,
     )
+
+
+def test_seed_registration_defers_full_telemetry_refresh_until_read():
+    runtime = _Runtime()
+    planner = ReplaySSMClusterOnlinePlannerRuntime(
+        runtime=runtime,
+        compatibility=_compatibility(),
+        config=_online_config(),
+    )
+    tokens = tuple(sum((_block(index * 100) for index in range(5)), ()))
+    chain = planner.resolve_chain(tokens, len(tokens), None)
+    node = ReplaySSMLogicalNodeId(chain.namespace, "seed", len(tokens))
+    refresh = Mock(wraps=planner._refresh_telemetry)
+    planner._refresh_telemetry = refresh
+
+    planner.register_seed_plan(chain=chain, node=node)
+
+    refresh.assert_not_called()
+    assert planner.telemetry.bootstrap_plans_registered == 1
+    state = planner.internal_state()
+    refresh.assert_called_once_with()
+    assert state["tracked_clusters"] == 1
+    assert state["tracked_trajectories"] == 1
+
+
+def test_resolve_chain_reuses_normalized_full_length_token_tuple():
+    planner = ReplaySSMClusterOnlinePlannerRuntime(
+        runtime=_Runtime(),
+        compatibility=_compatibility(),
+        config=_online_config(),
+    )
+    tokens = tuple(sum((_block(index * 100) for index in range(5)), ()))
+
+    chain = planner.resolve_chain(tokens, len(tokens), None)
+
+    assert chain.token_ids is tokens
 
 
 def test_online_cluster_groups_divergent_paths_and_publishes_shared_layout():

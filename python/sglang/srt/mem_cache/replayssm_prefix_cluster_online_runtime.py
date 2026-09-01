@@ -185,7 +185,12 @@ class ReplaySSMClusterOnlinePlannerRuntime:
         regular = matched_tokens - matched_tokens % block_size
         if regular < block_size:
             raise ValueError("cluster planner chain requires one complete Factor block")
-        tokens = tuple(int(token) for token in token_ids[:regular])
+        if isinstance(token_ids, tuple) and (
+            not token_ids or type(token_ids[0]) is int
+        ):
+            tokens = token_ids[:regular]
+        else:
+            tokens = tuple(int(token) for token in token_ids[:regular])
         base = tokens[:block_size]
         key = self.compatibility, extra_key, _prefix_hash(base)
         cluster = self._clusters.get(key)
@@ -595,7 +600,6 @@ class ReplaySSMClusterOnlinePlannerRuntime:
         if chain.namespace != node.namespace:
             raise ValueError("cluster seed belongs to another namespace")
         self.telemetry.bootstrap_plans_registered += 1
-        self._refresh_telemetry()
 
     def poll_async(self) -> None:
         worker = self._milp_worker
