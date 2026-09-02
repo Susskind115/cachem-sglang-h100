@@ -1910,9 +1910,12 @@ class ModelRunner:
                 can_run_graph = True
             else:
                 # Eager: decode / extend / idle dispatched inside the runner.
-                ret = self.eager_runner.execute(
-                    forward_batch, pp_proxy_tensors=pp_proxy_tensors
-                )
+                try:
+                    ret = self.eager_runner.execute(
+                        forward_batch, pp_proxy_tensors=pp_proxy_tensors
+                    )
+                finally:
+                    self._reap_replayssm_async_factor_restores()
 
             self._maybe_execute_replayssm_segmented_factor_capture(forward_batch)
             self._finalize_mamba_factor_continuation(forward_batch)
@@ -1940,6 +1943,7 @@ class ModelRunner:
         runtime = getattr(self.req_to_token_pool, "replayssm_prefix_runtime", None)
         if runtime is None:
             raise RuntimeError("ReplaySSM prefix restore runtime is not initialized")
+        ModelRunner._reap_replayssm_async_factor_restores(self)
 
         from sglang.srt.mem_cache.replayssm_prefix_model_adapter import (
             ReplaySSMModelRecomputeAdapter,
@@ -1967,13 +1971,49 @@ class ModelRunner:
                     req_to_token_pool=self.req_to_token_pool,
                     prefix_runtime=runtime,
                 )
+                defer_execution_release = False
+                ready_event = None
                 try:
-                    runtime.execute_restore(
-                        request.execution,
-                        active_slot=request.active_slot,
-                        recompute=adapter,
-                        dot_dtype=torch.float32,
+                    direct_factor_spans = getattr(
+                        request, "direct_factor_spans", ()
                     )
+                    direct_factor_kwargs = (
+                        {"defer_hbm_factors": True}
+                        if direct_factor_spans
+                        else {}
+                    )
+                    if getattr(request, "async_factor_initial", False):
+                        current_stream = torch.cuda.current_stream(self.device)
+                        factor_stream = getattr(
+                            self, "_replayssm_factor_restore_stream", None
+                        )
+                        if factor_stream is None:
+                            factor_stream = torch.cuda.Stream(device=self.device)
+                            self._replayssm_factor_restore_stream = factor_stream
+                        factor_stream.wait_stream(current_stream)
+                        with torch.cuda.stream(factor_stream):
+                            restore_result = runtime.execute_restore(
+                                request.execution,
+                                active_slot=request.active_slot,
+                                recompute=adapter,
+                                dot_dtype=torch.float32,
+                            )
+                            ready_event = torch.cuda.Event()
+                            ready_event.record(factor_stream)
+                        forward_batch.replayssm_factor_initial_ready_event = (
+                            ready_event
+                        )
+                        runtime.record_async_factor_initial(
+                            factor_tokens=restore_result.factor_tokens
+                        )
+                    else:
+                        runtime.execute_restore(
+                            request.execution,
+                            active_slot=request.active_slot,
+                            recompute=adapter,
+                            dot_dtype=torch.float32,
+                            **direct_factor_kwargs,
+                        )
                     if request.desired_layout is not None:
                         runtime.capture_desired_state(
                             layout=request.desired_layout,
@@ -1981,11 +2021,35 @@ class ModelRunner:
                             active_slot=request.active_slot,
                         )
                         runtime.reconcile(request.desired_layout)
+                    if ready_event is not None:
+                        pending = getattr(
+                            self, "_replayssm_pending_factor_restores", None
+                        )
+                        if pending is None:
+                            pending = []
+                            self._replayssm_pending_factor_restores = pending
+                        pending.append((ready_event, request.execution))
+                        defer_execution_release = True
                 finally:
-                    request.execution.release()
+                    if not defer_execution_release:
+                        if ready_event is not None:
+                            ready_event.synchronize()
+                        request.execution.release()
         finally:
             forward_batch.replayssm_prefix_restore_requests = None
             forward_batch.forward_metadata_ready = False
+
+    def _reap_replayssm_async_factor_restores(self) -> None:
+        pending = getattr(self, "_replayssm_pending_factor_restores", None)
+        if not pending:
+            return
+        remaining = []
+        for ready_event, execution in pending:
+            if ready_event.query():
+                execution.release()
+            else:
+                remaining.append((ready_event, execution))
+        self._replayssm_pending_factor_restores = remaining
 
     def _maybe_execute_replayssm_segmented_factor_capture(
         self, forward_batch: ForwardBatch

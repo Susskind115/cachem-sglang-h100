@@ -1132,6 +1132,13 @@ class GDNAttnBackend(MambaAttnBackendBase):
         else:
             has_initial_states = forward_batch.extend_prefix_lens > 0
 
+        factor_ready_event = getattr(
+            forward_batch, "replayssm_factor_initial_ready_event", None
+        )
+        if factor_ready_event is not None:
+            torch.cuda.current_stream(device=self.device).wait_event(factor_ready_event)
+            forward_batch.replayssm_factor_initial_ready_event = None
+
         # Page-major envelope: the prefill kernels (CUDA causal_conv1d_fwd,
         # chunk_gated_delta_rule) write state back in place assuming a contiguous
         # slot layout, so they silently drop the write to the strided envelope
@@ -1394,6 +1401,9 @@ class GDNAttnBackend(MambaAttnBackendBase):
                 )
         else:
             g, beta = fused_gdn_gating(layer.A_log, a, b, layer.dt_bias)
+            direct_factor_pages = getattr(
+                forward_batch, "replayssm_direct_factor_pages", None
+            )
             core_attn_out, last_recurrent_state, h = self.kernel_dispatcher.extend(
                 q=query,
                 k=key,
@@ -1409,6 +1419,28 @@ class GDNAttnBackend(MambaAttnBackendBase):
                 num_state_checkpoints=forward_metadata.num_state_checkpoints,
                 state_checkpoint_every_n_tokens=(
                     forward_metadata.state_checkpoint_every_n_tokens
+                ),
+                factor_d=(
+                    mamba_cache_params.replayssm_d
+                    if direct_factor_pages is not None
+                    else None
+                ),
+                factor_k=(
+                    mamba_cache_params.replayssm_k
+                    if direct_factor_pages is not None
+                    else None
+                ),
+                factor_g=(
+                    mamba_cache_params.replayssm_g
+                    if direct_factor_pages is not None
+                    else None
+                ),
+                factor_page_indices=direct_factor_pages,
+                factor_offsets=getattr(
+                    forward_batch, "replayssm_direct_factor_offsets", None
+                ),
+                factor_lengths=getattr(
+                    forward_batch, "replayssm_direct_factor_lengths", None
                 ),
             )
 

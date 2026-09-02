@@ -283,6 +283,10 @@ class ReplaySSMPrefixRuntimeTelemetry:
     recompute_tokens: int
     mixed_extend_forwards: int
     mixed_extend_replay_tokens: int
+    direct_factor_initial_forwards: int
+    direct_factor_initial_tokens: int
+    async_factor_initial_forwards: int
+    async_factor_initial_tokens: int
     replicas_hbm: int
     replicas_dram: int
     state_replicas_hbm: int
@@ -676,6 +680,10 @@ class ReplaySSMPrefixRuntime:
             "recompute_tokens": 0,
             "mixed_extend_forwards": 0,
             "mixed_extend_replay_tokens": 0,
+            "direct_factor_initial_forwards": 0,
+            "direct_factor_initial_tokens": 0,
+            "async_factor_initial_forwards": 0,
+            "async_factor_initial_tokens": 0,
         }
         if all(
             tensor is not None for tensor in (factor_d, factor_k, factor_g, conv_inputs)
@@ -1427,7 +1435,13 @@ class ReplaySSMPrefixRuntime:
         return allocator.available_size() - before
 
     def execute_restore(
-        self, execution, *, active_slot: int, recompute, dot_dtype=None
+        self,
+        execution,
+        *,
+        active_slot: int,
+        recompute,
+        dot_dtype=None,
+        defer_hbm_factors: bool = False,
     ):
         if self._executor is None:
             raise RuntimeError("ReplaySSM mixed restore executor is not configured")
@@ -1438,6 +1452,7 @@ class ReplaySSMPrefixRuntime:
                 active_slot=active_slot,
                 recompute=recompute,
                 dot_dtype=dot_dtype,
+                defer_hbm_factors=defer_hbm_factors,
             )
         except Exception:
             self._pending_restore_measurements.remove(measurement)
@@ -1449,6 +1464,11 @@ class ReplaySSMPrefixRuntime:
         self._telemetry["factor_tokens_folded"] += result.factor_tokens
         self._telemetry["recompute_blocks"] += result.recompute_blocks
         self._telemetry["recompute_tokens"] += result.recompute_tokens
+        if result.direct_factor_tokens:
+            self._telemetry["direct_factor_initial_forwards"] += 1
+            self._telemetry["direct_factor_initial_tokens"] += (
+                result.direct_factor_tokens
+            )
         return result
 
     def try_execute_hbm_state_load_batch(self, requests) -> bool:
@@ -1650,6 +1670,12 @@ class ReplaySSMPrefixRuntime:
             raise ValueError("mixed extend must absorb at least one replay token")
         self._telemetry["mixed_extend_forwards"] += 1
         self._telemetry["mixed_extend_replay_tokens"] += replay_tokens
+
+    def record_async_factor_initial(self, *, factor_tokens: int) -> None:
+        if factor_tokens < 1:
+            raise ValueError("async Factor initial State requires Factor tokens")
+        self._telemetry["async_factor_initial_forwards"] += 1
+        self._telemetry["async_factor_initial_tokens"] += factor_tokens
 
     def clear(self) -> None:
         if self.online_planner is not None:

@@ -13,6 +13,7 @@ from sglang.srt.mem_cache.replayssm_prefix_model_adapter import (
     ReplaySSMModelRestoreRequest,
     ReplaySSMSegmentedFactorCaptureRequest,
 )
+from sglang.srt.mem_cache.replayssm_prefix_replica import ReplaySSMFactorBlockRef
 from sglang.srt.mem_cache.replayssm_prefix_runtime import (
     ReplaySSMCompatibilityKey,
     ReplaySSMDesiredLayout,
@@ -85,6 +86,40 @@ def _layout_horizon(layout: ReplaySSMDesiredLayout) -> int:
     lengths = [node.token_length for node in layout.state_replicas]
     lengths.extend(edge.child.token_length for edge in layout.factor_replicas)
     return max(lengths, default=0)
+
+
+def _direct_hbm_factor_spans(execution) -> tuple:
+    records = {record.handle: record for record in execution.records}
+    spans = []
+    for step in execution.program.steps:
+        if step.mode != ReplaySSMRestoreMode.FOLD_FACTORS:
+            continue
+        if step.tier != ReplaySSMReplicaTier.HBM:
+            return ()
+        for handle in step.replicas:
+            record = records.get(handle)
+            if record is None or not isinstance(
+                record.payload, ReplaySSMFactorBlockRef
+            ):
+                return ()
+            spans.extend(record.payload.spans)
+    return tuple(spans) if 1 <= len(spans) <= 3 else ()
+
+
+def _async_hbm_factor_initial_eligible(execution) -> bool:
+    has_factor = False
+    for step in execution.program.steps:
+        if step.mode == ReplaySSMRestoreMode.ROOT_STATE:
+            continue
+        if step.mode not in (
+            ReplaySSMRestoreMode.LOAD_STATE,
+            ReplaySSMRestoreMode.FOLD_FACTORS,
+        ):
+            return False
+        if step.tier != ReplaySSMReplicaTier.HBM:
+            return False
+        has_factor = has_factor or step.mode == ReplaySSMRestoreMode.FOLD_FACTORS
+    return has_factor
 
 
 def _cap_physical_hbm_layout(layout, runtime, tier):
@@ -280,6 +315,8 @@ def build_replayssm_prefix_restore_requests(batch, model_runner):
             costs=costs,
         )
         mixed_extend_start_length = None
+        direct_factor_spans = ()
+        async_factor_initial = False
         if realization.complete and _mixed_prefix_extend_eligible(
             batch, model_runner, policy_name
         ):
@@ -308,6 +345,21 @@ def build_replayssm_prefix_restore_requests(batch, model_runner):
                     compatibility=compatibility,
                     costs=costs,
                 )
+                if getattr(
+                    model_runner.server_args,
+                    "enable_linear_replayssm_direct_factor_initial",
+                    False,
+                ):
+                    direct_factor_spans = _direct_hbm_factor_spans(execution)
+                if getattr(
+                    model_runner.server_args,
+                    "enable_linear_replayssm_async_factor_initial",
+                    False,
+                ):
+                    async_factor_initial = (
+                        execution.program.target not in layout.state_replicas
+                        and _async_hbm_factor_initial_eligible(execution)
+                    )
         active_slot = int(
             model_runner.req_to_token_pool.translate_mamba_indices(
                 req.mamba_pool_idx.view(1)
@@ -325,6 +377,8 @@ def build_replayssm_prefix_restore_requests(batch, model_runner):
                     target_length if mixed_extend_start_length is not None else None
                 ),
                 mixed_extend_start_length=mixed_extend_start_length,
+                direct_factor_spans=direct_factor_spans,
+                async_factor_initial=async_factor_initial,
             )
         )
     return requests or None
@@ -410,6 +464,23 @@ def apply_replayssm_mixed_prefix_extend(forward_batch, batch, model_runner) -> N
             3, -1
         )
         forward_batch.replayssm_text_mrope_from_positions = True
+    direct_factor_spans = getattr(request, "direct_factor_spans", ())
+    if direct_factor_spans:
+        forward_batch.replayssm_direct_factor_pages = torch.tensor(
+            [[span.page_id for span in direct_factor_spans]],
+            dtype=torch.int32,
+            device=device,
+        )
+        forward_batch.replayssm_direct_factor_offsets = torch.tensor(
+            [[span.offset for span in direct_factor_spans]],
+            dtype=torch.int32,
+            device=device,
+        )
+        forward_batch.replayssm_direct_factor_lengths = torch.tensor(
+            [[span.length for span in direct_factor_spans]],
+            dtype=torch.int32,
+            device=device,
+        )
     forward_batch.replayssm_mixed_extend_start_length = start
     forward_batch.replayssm_mixed_extend_attention_prefix_length = attention_prefix
     runtime = model_runner.req_to_token_pool.replayssm_prefix_runtime

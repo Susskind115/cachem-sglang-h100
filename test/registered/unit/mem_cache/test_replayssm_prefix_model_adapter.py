@@ -135,6 +135,35 @@ def test_model_restore_request_rejects_payload_shorter_than_program_target():
         )
 
 
+def test_async_factor_initial_requires_mixed_prefix_extend():
+    with pytest.raises(ValueError, match="requires mixed prefix extend"):
+        ReplaySSMModelRestoreRequest(
+            execution=_execution(),
+            active_slot=1,
+            req_pool_index=0,
+            token_ids=torch.arange(12),
+            kv_indices=torch.arange(12),
+            async_factor_initial=True,
+        )
+
+
+def test_model_runner_releases_deferred_factor_restore_executions():
+    released = []
+    runner = ModelRunner.__new__(ModelRunner)
+    runner._replayssm_pending_factor_restores = [
+        (
+            SimpleNamespace(query=lambda ready=ready: ready),
+            SimpleNamespace(release=lambda index=index: released.append(index)),
+        )
+        for index, ready in enumerate((True, False))
+    ]
+
+    runner._reap_replayssm_async_factor_restores()
+
+    assert released == [0]
+    assert len(runner._replayssm_pending_factor_restores) == 1
+
+
 def test_qwen35_full_attention_disables_kv_write_only_for_prefix_recompute(monkeypatch):
     from sglang.srt.models import qwen3_5
 

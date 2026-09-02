@@ -6,6 +6,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 import torch
+
+from sglang.srt.mem_cache.allocator.mamba import ReplaySSMFactorSpan
 from sglang.srt.mem_cache.replayssm_prefix_executor import ReplaySSMRecomputeAdapter
 from sglang.srt.mem_cache.replayssm_prefix_replica import (
     ReplaySSMPrefixRestoreExecution,
@@ -34,6 +36,8 @@ class ReplaySSMModelRestoreRequest:
     desired_layout: ReplaySSMDesiredLayout | None = None
     attention_prefix_length: int | None = None
     mixed_extend_start_length: int | None = None
+    direct_factor_spans: tuple[ReplaySSMFactorSpan, ...] = ()
+    async_factor_initial: bool = False
 
     def __post_init__(self) -> None:
         if self.active_slot < 1 or self.req_pool_index < 0:
@@ -59,6 +63,13 @@ class ReplaySSMModelRestoreRequest:
                 != self.mixed_extend_start_length
             ):
                 raise ValueError("mixed extend must restore exactly to its start")
+        if self.direct_factor_spans:
+            if self.mixed_extend_start_length is None:
+                raise ValueError("direct Factors require mixed prefix extend")
+            if len(self.direct_factor_spans) > 3:
+                raise ValueError("direct Factor initial State supports at most three spans")
+        if self.async_factor_initial and self.mixed_extend_start_length is None:
+            raise ValueError("async Factor initial State requires mixed prefix extend")
 
 
 @dataclass(frozen=True)

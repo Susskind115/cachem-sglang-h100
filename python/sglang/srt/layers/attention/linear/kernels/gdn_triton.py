@@ -287,6 +287,12 @@ class TritonGDNKernel(LinearAttnKernelBase):
             cu_seqlens=query_start_loc,
             head_first=False,
             use_qk_l2norm_in_kernel=True,
+            factor_d=kwargs.get("factor_d"),
+            factor_k=kwargs.get("factor_k"),
+            factor_g=kwargs.get("factor_g"),
+            factor_page_indices=kwargs.get("factor_page_indices"),
+            factor_offsets=kwargs.get("factor_offsets"),
+            factor_lengths=kwargs.get("factor_lengths"),
             **recurrent_state_indices_args,
         )
 

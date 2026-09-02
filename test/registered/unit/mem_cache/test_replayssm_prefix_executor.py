@@ -193,6 +193,31 @@ def test_executor_coalesces_contiguous_hbm_factor_records():
     assert result.factor_tokens == 12
     assert active_conv[0][:, 1].flatten().tolist() == [13, 14, 15]
 
+    active_temporal.fill_(7)
+    active_conv[0].zero_()
+    direct_execution = runtime.compile_restore(
+        root=_node(0),
+        edges=edges,
+        compatibility=_compat(),
+        costs=ReplaySSMRestoreCosts(0.1, 1.0, 0.2, 0.5, 2.0),
+    )
+    direct_result = executor.execute(
+        direct_execution,
+        active_slot=1,
+        recompute=_RecordRecomputeRuns(),
+        dot_dtype=torch.float32,
+        defer_hbm_factors=True,
+    )
+    direct_execution.release()
+
+    assert calls == allocated_pages
+    assert active_temporal[:, 1].item() == 0
+    assert active_conv[0][:, 1].flatten().tolist() == [13, 14, 15]
+    assert direct_result.factor_blocks == 3
+    assert direct_result.factor_tokens == 12
+    assert direct_result.direct_factor_blocks == 3
+    assert direct_result.direct_factor_tokens == 12
+
 
 def _additive_factor_fold(**kwargs):
     state = kwargs["checkpoint_state"]

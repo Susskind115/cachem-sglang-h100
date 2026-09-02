@@ -2637,6 +2637,20 @@ class ServerArgs:
         "State/Factor prefix.",
         NS("exec.mamba"),
     ] = False
+    enable_linear_replayssm_direct_factor_initial: A[
+        bool,
+        "Let the GDN chunk prefill consume up to three HBM Factor spans directly "
+        "without materializing an intermediate dense State. Requires mixed "
+        "prefix extend.",
+        NS("exec.mamba"),
+    ] = False
+    enable_linear_replayssm_async_factor_initial: A[
+        bool,
+        "Materialize an HBM Factor prefix on a side CUDA stream and wait only "
+        "when the first GDN layer consumes recurrent State. Requires mixed "
+        "prefix extend.",
+        NS("exec.mamba"),
+    ] = False
     linear_replayssm_prefix_seed_only: A[
         bool,
         "Allocate only Planner-owned prefix States. Factor rings, pages, shared "
@@ -6543,6 +6557,36 @@ class ServerArgs:
 
         if self.enable_linear_replayssm_prefix_runtime:
             if (
+                self.enable_linear_replayssm_async_factor_initial
+                and not self.enable_linear_replayssm_mixed_prefix_extend
+            ):
+                raise ValueError(
+                    "--enable-linear-replayssm-async-factor-initial requires "
+                    "--enable-linear-replayssm-mixed-prefix-extend"
+                )
+            if (
+                self.enable_linear_replayssm_async_factor_initial
+                and self.device != "cuda"
+            ):
+                raise ValueError(
+                    "--enable-linear-replayssm-async-factor-initial requires CUDA"
+                )
+            if (
+                self.enable_linear_replayssm_async_factor_initial
+                and self.enable_linear_replayssm_direct_factor_initial
+            ):
+                raise ValueError(
+                    "direct and async ReplaySSM Factor initial paths are mutually exclusive"
+                )
+            if (
+                self.enable_linear_replayssm_direct_factor_initial
+                and not self.enable_linear_replayssm_mixed_prefix_extend
+            ):
+                raise ValueError(
+                    "--enable-linear-replayssm-direct-factor-initial requires "
+                    "--enable-linear-replayssm-mixed-prefix-extend"
+                )
+            if (
                 not self.enable_linear_replayssm_shared_checkpoint_prefix_cache
                 and not self.linear_replayssm_prefix_seed_only
             ):
@@ -6713,6 +6757,8 @@ class ServerArgs:
             or self.linear_replayssm_prefix_hbm_pool_budget_mb is not None
             or self.linear_replayssm_prefix_seed_only
             or self.enable_linear_replayssm_mixed_prefix_extend
+            or self.enable_linear_replayssm_direct_factor_initial
+            or self.enable_linear_replayssm_async_factor_initial
             or self.linear_replayssm_prefix_static_policy != "all_factor"
         ):
             raise ValueError(

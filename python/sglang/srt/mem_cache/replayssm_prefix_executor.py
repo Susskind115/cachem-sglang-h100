@@ -46,6 +46,8 @@ class ReplaySSMMixedRestoreResult:
     factor_tokens: int
     recompute_blocks: int
     recompute_tokens: int
+    direct_factor_blocks: int = 0
+    direct_factor_tokens: int = 0
 
 
 class ReplaySSMMixedRestoreExecutor:
@@ -83,6 +85,7 @@ class ReplaySSMMixedRestoreExecutor:
         active_slot: int,
         recompute: ReplaySSMRecomputeAdapter,
         dot_dtype: torch.dtype | None = None,
+        defer_hbm_factors: bool = False,
     ) -> ReplaySSMMixedRestoreResult:
         records = {record.handle: record for record in execution.records}
         state_loads = 0
@@ -90,6 +93,9 @@ class ReplaySSMMixedRestoreExecutor:
         factor_tokens = 0
         recompute_blocks = 0
         recompute_tokens = 0
+        direct_factor_blocks = 0
+        direct_factor_tokens = 0
+        deferred_spans = []
 
         for step in execution.program.steps:
             if step.mode == ReplaySSMRestoreMode.ROOT_STATE:
@@ -108,6 +114,22 @@ class ReplaySSMMixedRestoreExecutor:
                 step_records = [
                     self._record(records, handle) for handle in step.replicas
                 ]
+                if defer_hbm_factors:
+                    if any(
+                        record.handle.tier != ReplaySSMReplicaTier.HBM
+                        or not isinstance(record.payload, ReplaySSMFactorBlockRef)
+                        for record in step_records
+                    ):
+                        raise ValueError("direct Factor initial State requires HBM Factors")
+                    spans = [
+                        span for record in step_records for span in record.payload.spans
+                    ]
+                    deferred_spans.extend(spans)
+                    direct_factor_blocks += len(step_records)
+                    direct_factor_tokens += sum(span.length for span in spans)
+                    factor_blocks += len(step_records)
+                    factor_tokens += sum(span.length for span in spans)
+                    continue
                 index = 0
                 while index < len(step_records):
                     if step_records[index].handle.tier != ReplaySSMReplicaTier.DRAM:
@@ -164,6 +186,9 @@ class ReplaySSMMixedRestoreExecutor:
                 continue
             raise ValueError(f"unsupported restore mode: {step.mode}")
 
+        if deferred_spans:
+            self._advance_conv_run(deferred_spans, active_slot=active_slot)
+
         return ReplaySSMMixedRestoreResult(
             target=execution.program.target,
             state_loads=state_loads,
@@ -171,6 +196,8 @@ class ReplaySSMMixedRestoreExecutor:
             factor_tokens=factor_tokens,
             recompute_blocks=recompute_blocks,
             recompute_tokens=recompute_tokens,
+            direct_factor_blocks=direct_factor_blocks,
+            direct_factor_tokens=direct_factor_tokens,
         )
 
     @staticmethod
