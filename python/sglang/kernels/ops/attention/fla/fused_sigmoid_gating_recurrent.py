@@ -426,6 +426,7 @@ def fused_sigmoid_gating_delta_rule_update(
     factor_k: Optional[torch.Tensor] = None,
     factor_g: Optional[torch.Tensor] = None,
     factor_page_indices: Optional[torch.Tensor] = None,
+    block_v: Optional[int] = None,
 ):
     """
     Fused triton implementation of sigmoid gating delta rule update.
@@ -450,7 +451,11 @@ def fused_sigmoid_gating_delta_rule_update(
     stride_a = a.stride()[1] if a.ndim == 4 else a.stride()[-2]
     HV = v.shape[2]
     N = B if cu_seqlens is None else len(cu_seqlens) - 1
-    BK, BV = triton.next_power_of_2(K), min(triton.next_power_of_2(V), 32)
+    BK = triton.next_power_of_2(K)
+    max_bv = triton.next_power_of_2(V)
+    BV = min(max_bv, 32) if block_v is None else block_v
+    if BV < 1 or BV > max_bv or BV & (BV - 1):
+        raise ValueError(f"invalid recurrent value tile BV={BV} for V={V}")
     NK, NV = triton.cdiv(K, BK), triton.cdiv(V, BV)
     assert NK == 1, "NK > 1 is not supported yet"
     num_stages = 3
