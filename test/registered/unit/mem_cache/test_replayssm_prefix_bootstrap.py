@@ -7,6 +7,7 @@ import torch
 
 from sglang.srt.mem_cache.allocator.mamba import ReplaySSMFactorPageAllocator
 from sglang.srt.mem_cache.replayssm_prefix_bootstrap import (
+    apply_replayssm_mixed_prefix_extend,
     build_replayssm_prefix_restore_requests,
     build_replayssm_segmented_factor_capture_requests,
     replayssm_runtime_compatibility,
@@ -115,6 +116,108 @@ def test_static_bootstrap_can_force_recompute_without_factor_capture():
     assert request.desired_layout.factor_replicas == {}
     assert request.execution.program.steps[1].mode == ReplaySSMRestoreMode.RECOMPUTE
     request.execution.release()
+
+
+def test_mixed_prefix_extend_truncates_recompute_restore_to_root():
+    temporal = torch.zeros(1, 2, 1, 1, 1)
+    conv = [torch.zeros(1, 2, 1, 3)]
+    runtime = ReplaySSMPrefixRuntime(
+        prefix_block_size=16,
+        state_stride=64,
+        state_capacity=1,
+        factor_allocator=ReplaySSMFactorPageAllocator(size=4),
+        active_temporal=temporal,
+        active_conv=conv,
+    )
+    token_ids = list(range(16))
+    req = SimpleNamespace(
+        prefix_indices=1000 + torch.arange(16),
+        get_fill_ids=lambda: token_ids,
+        extra_key=None,
+        mamba_pool_idx=torch.tensor(1),
+        req_pool_idx=0,
+    )
+    model_runner = SimpleNamespace(
+        server_args=SimpleNamespace(
+            enable_linear_replayssm_prefix_runtime=True,
+            enable_linear_replayssm_mixed_prefix_extend=True,
+            disable_overlap_schedule=True,
+            linear_replayssm_prefix_static_policy="recompute",
+            model_path="qwen3.5-9b",
+            mamba_ssm_dtype="float32",
+            tp_size=1,
+        ),
+        model_config=SimpleNamespace(hf_config=SimpleNamespace(_commit_hash="r1")),
+        ps=SimpleNamespace(tp_rank=0),
+        req_to_token_pool=SimpleNamespace(
+            replayssm_prefix_runtime=runtime,
+            translate_mamba_indices=lambda indices: indices,
+        ),
+    )
+    batch = SimpleNamespace(forward_mode=ForwardMode.EXTEND, reqs=[req])
+    request = build_replayssm_prefix_restore_requests(batch, model_runner)[0]
+    assert request.execution.program.target.token_length == 0
+    assert request.mixed_extend_start_length == 0
+    assert request.attention_prefix_length == 16
+    assert all(
+        step.mode != ReplaySSMRestoreMode.RECOMPUTE
+        for step in request.execution.program.steps
+    )
+    request.execution.release()
+
+
+def test_mixed_prefix_extend_rewrites_one_text_forward_batch():
+    req = SimpleNamespace(get_fill_ids=lambda: list(range(10)))
+    batch = SimpleNamespace(reqs=[req], multimodal_inputs=[None])
+    restore = SimpleNamespace(
+        mixed_extend_start_length=2,
+        attention_prefix_length=6,
+        kv_indices=100 + torch.arange(6),
+    )
+    forward_batch = SimpleNamespace(
+        replayssm_prefix_restore_requests=[restore],
+        forward_mode=ForwardMode.EXTEND,
+        spec_info=None,
+        input_embeds=None,
+        replace_embeds=None,
+        global_num_tokens_cpu=None,
+        mamba_track_indices=None,
+        mamba_track_mask=None,
+        mamba_track_seqlens=None,
+        seq_lens_cpu=torch.tensor([10]),
+        seq_lens=torch.tensor([10]),
+        input_ids=torch.tensor([6, 7, 8, 9]),
+        out_cache_loc=torch.tensor([106, 107, 108, 109]),
+        positions=torch.arange(6, 10, dtype=torch.int32),
+        extend_logprob_start_lens_cpu=[3],
+        num_token_non_padded_cpu=4,
+        num_token_non_padded=torch.tensor(4, dtype=torch.int32),
+    )
+    model_runner = SimpleNamespace(
+        server_args=SimpleNamespace(tp_size=1, pp_size=1),
+        model_config=SimpleNamespace(model_is_mrope=True),
+        req_to_token_pool=SimpleNamespace(
+            replayssm_prefix_runtime=SimpleNamespace(
+                record_mixed_extend=lambda **kwargs: setattr(
+                    forward_batch, "recorded_replay_tokens", kwargs["replay_tokens"]
+                )
+            )
+        ),
+    )
+    apply_replayssm_mixed_prefix_extend(forward_batch, batch, model_runner)
+    assert forward_batch.input_ids.tolist() == list(range(2, 10))
+    assert forward_batch.out_cache_loc.tolist() == list(range(102, 110))
+    assert forward_batch.extend_num_tokens == 8
+    assert forward_batch.extend_seq_lens.tolist() == [8]
+    assert forward_batch.extend_prefix_lens.tolist() == [2]
+    assert forward_batch.extend_seq_lens_cpu == [8]
+    assert forward_batch.extend_prefix_lens_cpu == [2]
+    assert forward_batch.positions.tolist() == list(range(2, 10))
+    assert forward_batch.extend_logprob_start_lens_cpu == [7]
+    assert forward_batch.num_token_non_padded_cpu == 8
+    assert int(forward_batch.num_token_non_padded) == 8
+    assert forward_batch.mrope_positions.shape == (3, 8)
+    assert forward_batch.recorded_replay_tokens == 4
 
 
 def test_static_all_factor_respects_physical_persistent_page_capacity():

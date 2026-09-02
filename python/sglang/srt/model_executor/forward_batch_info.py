@@ -482,6 +482,8 @@ class ForwardBatch(ForwardBatchDeepSeekMHAMixin):
     replayssm_prefix_recompute: bool = False
     replayssm_prefix_restore_requests: Optional[List[Any]] = None
     replayssm_segmented_factor_capture_requests: Optional[List[Any]] = None
+    replayssm_mixed_extend_start_length: Optional[int] = None
+    replayssm_mixed_extend_attention_prefix_length: Optional[int] = None
 
     # For input embeddings
     input_embeds: Optional[torch.Tensor] = None
@@ -1077,6 +1079,13 @@ class ForwardBatch(ForwardBatchDeepSeekMHAMixin):
                 )
             else:
                 ret._compute_mrope_positions(model_runner, batch)
+
+        if server_args.enable_linear_replayssm_mixed_prefix_extend:
+            from sglang.srt.mem_cache.replayssm_prefix_bootstrap import (
+                apply_replayssm_mixed_prefix_extend,
+            )
+
+            apply_replayssm_mixed_prefix_extend(ret, batch, model_runner)
 
         # Init lora information
         if model_runner.server_args.enable_lora:

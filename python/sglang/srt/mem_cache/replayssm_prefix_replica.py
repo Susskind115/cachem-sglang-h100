@@ -281,6 +281,8 @@ class ReplaySSMPrefixRuntimeTelemetry:
     factor_tokens_folded: int
     recompute_blocks: int
     recompute_tokens: int
+    mixed_extend_forwards: int
+    mixed_extend_replay_tokens: int
     replicas_hbm: int
     replicas_dram: int
     state_replicas_hbm: int
@@ -672,6 +674,8 @@ class ReplaySSMPrefixRuntime:
             "factor_tokens_folded": 0,
             "recompute_blocks": 0,
             "recompute_tokens": 0,
+            "mixed_extend_forwards": 0,
+            "mixed_extend_replay_tokens": 0,
         }
         if all(
             tensor is not None for tensor in (factor_d, factor_k, factor_g, conv_inputs)
@@ -1640,6 +1644,12 @@ class ReplaySSMPrefixRuntime:
             dram_factor_pipeline_blocks=pipeline["blocks"],
             dram_factor_pipeline_fallbacks=pipeline["fallbacks"],
         )
+
+    def record_mixed_extend(self, *, replay_tokens: int) -> None:
+        if replay_tokens < 1:
+            raise ValueError("mixed extend must absorb at least one replay token")
+        self._telemetry["mixed_extend_forwards"] += 1
+        self._telemetry["mixed_extend_replay_tokens"] += replay_tokens
 
     def clear(self) -> None:
         if self.online_planner is not None:

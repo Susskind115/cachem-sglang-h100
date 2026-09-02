@@ -44,6 +44,12 @@ def chunk_gated_delta_rule_fwd(
     initial_state_indices: torch.Tensor,
     cu_seqlens: Optional[torch.LongTensor] = None,
     chunk_indices: torch.LongTensor | None = None,
+    factor_d: Optional[torch.Tensor] = None,
+    factor_k: Optional[torch.Tensor] = None,
+    factor_g: Optional[torch.Tensor] = None,
+    factor_page_indices: Optional[torch.Tensor] = None,
+    factor_offsets: Optional[torch.Tensor] = None,
+    factor_lengths: Optional[torch.Tensor] = None,
 ):
     g = chunk_local_cumsum(
         g, chunk_size=CHUNK_SIZE, cu_seqlens=cu_seqlens, chunk_indices=chunk_indices
@@ -68,6 +74,12 @@ def chunk_gated_delta_rule_fwd(
         initial_state_indices=initial_state_indices,
         cu_seqlens=cu_seqlens,
         chunk_indices=chunk_indices,
+        factor_d=factor_d,
+        factor_k=factor_k,
+        factor_g=factor_g,
+        factor_page_indices=factor_page_indices,
+        factor_offsets=factor_offsets,
+        factor_lengths=factor_lengths,
     )
     o = chunk_fwd_o(
         q=q,
@@ -101,6 +113,12 @@ class ChunkGatedDeltaRuleFunction(torch.autograd.Function):
         initial_state_indices: torch.Tensor,
         cu_seqlens: Optional[torch.LongTensor] = None,
         use_qk_l2norm_in_kernel: bool = False,
+        factor_d: Optional[torch.Tensor] = None,
+        factor_k: Optional[torch.Tensor] = None,
+        factor_g: Optional[torch.Tensor] = None,
+        factor_page_indices: Optional[torch.Tensor] = None,
+        factor_offsets: Optional[torch.Tensor] = None,
+        factor_lengths: Optional[torch.Tensor] = None,
     ):
         q_orig = q
         k_orig = k
@@ -125,6 +143,12 @@ class ChunkGatedDeltaRuleFunction(torch.autograd.Function):
             initial_state_indices=initial_state_indices,
             cu_seqlens=cu_seqlens,
             chunk_indices=chunk_indices,
+            factor_d=factor_d,
+            factor_k=factor_k,
+            factor_g=factor_g,
+            factor_page_indices=factor_page_indices,
+            factor_offsets=factor_offsets,
+            factor_lengths=factor_lengths,
         )
         return o.to(q.dtype), h
 
@@ -142,6 +166,12 @@ def chunk_gated_delta_rule(
     cu_seqlens: Optional[torch.LongTensor] = None,
     head_first: bool = False,
     use_qk_l2norm_in_kernel: bool = False,
+    factor_d: Optional[torch.Tensor] = None,
+    factor_k: Optional[torch.Tensor] = None,
+    factor_g: Optional[torch.Tensor] = None,
+    factor_page_indices: Optional[torch.Tensor] = None,
+    factor_offsets: Optional[torch.Tensor] = None,
+    factor_lengths: Optional[torch.Tensor] = None,
 ):
     r"""
     Args:
@@ -256,6 +286,12 @@ def chunk_gated_delta_rule(
         initial_state_indices,
         cu_seqlens,
         use_qk_l2norm_in_kernel,
+        factor_d,
+        factor_k,
+        factor_g,
+        factor_page_indices,
+        factor_offsets,
+        factor_lengths,
     )
     if head_first:
         o = rearrange(o, "b t h ... -> b h t ...")

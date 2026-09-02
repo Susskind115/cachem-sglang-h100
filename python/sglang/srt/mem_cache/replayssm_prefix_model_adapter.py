@@ -32,6 +32,8 @@ class ReplaySSMModelRestoreRequest:
     token_ids: torch.Tensor
     kv_indices: torch.Tensor
     desired_layout: ReplaySSMDesiredLayout | None = None
+    attention_prefix_length: int | None = None
+    mixed_extend_start_length: int | None = None
 
     def __post_init__(self) -> None:
         if self.active_slot < 1 or self.req_pool_index < 0:
@@ -42,6 +44,21 @@ class ReplaySSMModelRestoreRequest:
             raise ValueError("restore token IDs and KV indices must have equal length")
         if self.execution.program.target.token_length > self.token_ids.shape[0]:
             raise ValueError("restore payload does not cover the program target")
+        if self.mixed_extend_start_length is not None:
+            if self.attention_prefix_length is None:
+                raise ValueError("mixed extend requires an Attention prefix length")
+            if not (
+                0
+                <= self.mixed_extend_start_length
+                < self.attention_prefix_length
+                <= self.token_ids.shape[0]
+            ):
+                raise ValueError("mixed extend prefix bounds are invalid")
+            if (
+                self.execution.program.target.token_length
+                != self.mixed_extend_start_length
+            ):
+                raise ValueError("mixed extend must restore exactly to its start")
 
 
 @dataclass(frozen=True)

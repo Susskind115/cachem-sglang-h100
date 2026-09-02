@@ -6,6 +6,9 @@ from sglang.kernels.ops.attention.fla.chunk import chunk_gated_delta_rule
 from sglang.kernels.ops.attention.fla.fused_recurrent import (
     fused_recurrent_gated_delta_rule,
 )
+from sglang.kernels.ops.attention.fla.replayssm_factor_recovery import (
+    recover_replayssm_factor_run_all_layers,
+)
 from sglang.srt.utils import get_device, is_hip
 from sglang.test.ci.ci_register import (
     register_amd_ci,
@@ -73,6 +76,112 @@ class TestChunkGatedDeltaRule(unittest.TestCase):
             use_qk_l2norm_in_kernel=True,
         )
         return o, pool
+
+    def _check_factor_initial(self, factor_pages: int, partial_last: bool = False):
+        device = get_device()
+        dtype = torch.bfloat16
+        active_tokens, hk, hv, dim = 128, 16, 32, 128
+        page_tokens = 16
+        torch.manual_seed(41 + factor_pages)
+        state_indices = torch.tensor([1], dtype=torch.int32, device=device)
+        pool_init = torch.randn(
+            2, hv, dim, dim, dtype=torch.float32, device=device
+        )
+        factor_d = torch.randn(
+            factor_pages + 1,
+            hv,
+            page_tokens,
+            dim,
+            dtype=torch.float32,
+            device=device,
+        )
+        factor_k = torch.randn(
+            factor_pages + 1,
+            hk,
+            page_tokens,
+            dim,
+            dtype=torch.float32,
+            device=device,
+        )
+        factor_g = -torch.rand(
+            factor_pages + 1,
+            hv,
+            page_tokens,
+            dtype=torch.float32,
+            device=device,
+        )
+        pages = torch.arange(
+            1, factor_pages + 1, dtype=torch.int32, device=device
+        )
+        offsets = torch.zeros(factor_pages, dtype=torch.int32, device=device)
+        lengths = torch.full(
+            (factor_pages,), page_tokens, dtype=torch.int32, device=device
+        )
+        if partial_last:
+            offsets[-1] = 3
+            lengths[-1] = 7
+
+        q = torch.randn(
+            1, active_tokens, hk, dim, dtype=dtype, device=device
+        )
+        k = torch.randn_like(q)
+        v = torch.randn(
+            1, active_tokens, hv, dim, dtype=dtype, device=device
+        )
+        g = torch.nn.functional.logsigmoid(
+            torch.randn(1, active_tokens, hv, dtype=dtype, device=device)
+        )
+        beta = torch.sigmoid(
+            torch.randn(1, active_tokens, hv, dtype=dtype, device=device)
+        )
+        cu_seqlens = torch.tensor(
+            [0, active_tokens], dtype=torch.int32, device=device
+        )
+
+        reference_pool = pool_init.clone().unsqueeze(0)
+        recover_replayssm_factor_run_all_layers(
+            checkpoint_state=reference_pool,
+            d_cache=factor_d.unsqueeze(0),
+            k_cache=factor_k.unsqueeze(0),
+            g_cache=factor_g.unsqueeze(0),
+            state_indices=state_indices,
+            factor_page_indices=pages,
+            factor_offsets=offsets,
+            factor_lengths=lengths,
+            dot_dtype=torch.float32,
+        )
+        reference_output, _, _ = chunk_gated_delta_rule(
+            q=q,
+            k=k,
+            v=v,
+            g=g,
+            beta=beta,
+            initial_state=reference_pool[0],
+            initial_state_indices=state_indices,
+            cu_seqlens=cu_seqlens,
+            use_qk_l2norm_in_kernel=True,
+        )
+
+        fused_pool = pool_init.clone()
+        fused_output, _, _ = chunk_gated_delta_rule(
+            q=q,
+            k=k,
+            v=v,
+            g=g,
+            beta=beta,
+            initial_state=fused_pool,
+            initial_state_indices=state_indices,
+            cu_seqlens=cu_seqlens,
+            use_qk_l2norm_in_kernel=True,
+            factor_d=factor_d,
+            factor_k=factor_k,
+            factor_g=factor_g,
+            factor_page_indices=pages.unsqueeze(0),
+            factor_offsets=offsets.unsqueeze(0),
+            factor_lengths=lengths.unsqueeze(0),
+        )
+        torch.testing.assert_close(fused_output, reference_output, rtol=0, atol=0)
+        torch.testing.assert_close(fused_pool, reference_pool[0], rtol=0, atol=0)
 
     def _check_shape(
         self, B, T_per_seq, H, K, V, pool_size, sequential_indices=False, seed=42
@@ -148,6 +257,15 @@ class TestChunkGatedDeltaRule(unittest.TestCase):
     # ------------------------------------------------------------------
     def test_batch_1(self):
         self._check_shape(B=1, T_per_seq=128, H=16, K=128, V=128, pool_size=32)
+
+    def test_factor_initial_one_page(self):
+        self._check_factor_initial(1)
+
+    def test_factor_initial_two_pages(self):
+        self._check_factor_initial(2)
+
+    def test_factor_initial_three_pages_with_partial_tail(self):
+        self._check_factor_initial(3, partial_last=True)
 
     def test_batch_2(self):
         self._check_shape(B=2, T_per_seq=128, H=16, K=128, V=128, pool_size=32)

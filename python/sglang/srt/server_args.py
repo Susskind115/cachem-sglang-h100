@@ -2630,6 +2630,13 @@ class ServerArgs:
         "versioned desired-layout, replica-catalog, and restore-program contracts.",
         NS("exec.mamba"),
     ] = False
+    enable_linear_replayssm_mixed_prefix_extend: A[
+        bool,
+        "Merge the recurrent replay tail and new prompt suffix into one "
+        "experimental EXTEND forward after restoring the longest contiguous "
+        "State/Factor prefix.",
+        NS("exec.mamba"),
+    ] = False
     linear_replayssm_prefix_seed_only: A[
         bool,
         "Allocate only Planner-owned prefix States. Factor rings, pages, shared "
@@ -6705,6 +6712,7 @@ class ServerArgs:
             or self.linear_replayssm_prefix_state_stride is not None
             or self.linear_replayssm_prefix_hbm_pool_budget_mb is not None
             or self.linear_replayssm_prefix_seed_only
+            or self.enable_linear_replayssm_mixed_prefix_extend
             or self.linear_replayssm_prefix_static_policy != "all_factor"
         ):
             raise ValueError(

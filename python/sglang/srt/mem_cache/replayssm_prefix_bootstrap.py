@@ -20,6 +20,7 @@ from sglang.srt.mem_cache.replayssm_prefix_runtime import (
     ReplaySSMLogicalNodeId,
     ReplaySSMReplicaTier,
     ReplaySSMRestoreCosts,
+    ReplaySSMRestoreMode,
     ReplaySSMStaticLayoutAdapter,
     ReplaySSMStaticPolicy,
 )
@@ -33,6 +34,30 @@ _ONLINE_PLANNER_POLICIES = frozenset(
         "planner_v3_cluster_milp_advisory",
     }
 )
+
+
+def _mixed_prefix_extend_eligible(batch, model_runner, policy_name: str) -> bool:
+    args = model_runner.server_args
+    if not getattr(args, "enable_linear_replayssm_mixed_prefix_extend", False):
+        return False
+    if (
+        len(batch.reqs) != 1
+        or not batch.forward_mode.is_extend()
+        or batch.forward_mode.is_target_verify()
+        or getattr(batch, "spec_info", None) is not None
+        or policy_name in _ONLINE_PLANNER_POLICIES
+        or getattr(args, "tp_size", 1) != 1
+        or getattr(args, "pp_size", 1) != 1
+        or not getattr(args, "disable_overlap_schedule", False)
+        or getattr(args, "enable_dp_attention", False)
+    ):
+        return False
+    req = batch.reqs[0]
+    return (
+        getattr(req, "multimodal_inputs", None) is None
+        and getattr(req, "input_embeds", None) is None
+        and getattr(req, "positional_embed_overrides", None) is None
+    )
 
 
 def _prefix_hash(token_ids: list[int], length: int) -> str:
@@ -247,13 +272,42 @@ def build_replayssm_prefix_restore_requests(batch, model_runner):
                 tier=tier,
             )
             layout = _cap_physical_hbm_layout(layout, runtime, tier)
-        runtime.reconcile(layout)
+        realization = runtime.reconcile(layout)
         execution = runtime.compile_restore(
             root=nodes[0],
             edges=edges,
             compatibility=compatibility,
             costs=costs,
         )
+        mixed_extend_start_length = None
+        if realization.complete and _mixed_prefix_extend_eligible(
+            batch, model_runner, policy_name
+        ):
+            first_recompute = next(
+                (
+                    step
+                    for step in execution.program.steps
+                    if step.mode == ReplaySSMRestoreMode.RECOMPUTE
+                ),
+                None,
+            )
+            if (
+                first_recompute is not None
+                and first_recompute.start.token_length < target_length
+            ):
+                mixed_extend_start_length = first_recompute.start.token_length
+                execution.release()
+                prefix_edges = tuple(
+                    edge
+                    for edge in edges
+                    if edge.child.token_length <= mixed_extend_start_length
+                )
+                execution = runtime.compile_restore(
+                    root=nodes[0],
+                    edges=prefix_edges,
+                    compatibility=compatibility,
+                    costs=costs,
+                )
         active_slot = int(
             model_runner.req_to_token_pool.translate_mamba_indices(
                 req.mamba_pool_idx.view(1)
@@ -267,9 +321,99 @@ def build_replayssm_prefix_restore_requests(batch, model_runner):
                 token_ids=torch.tensor(token_ids, dtype=torch.int64),
                 kv_indices=req.prefix_indices[:target_length].detach().clone(),
                 desired_layout=layout,
+                attention_prefix_length=(
+                    target_length if mixed_extend_start_length is not None else None
+                ),
+                mixed_extend_start_length=mixed_extend_start_length,
             )
         )
     return requests or None
+
+
+def apply_replayssm_mixed_prefix_extend(forward_batch, batch, model_runner) -> None:
+    """Merge a recurrent replay tail into the request's normal EXTEND forward."""
+    requests = forward_batch.replayssm_prefix_restore_requests
+    if not requests or len(requests) != 1 or len(batch.reqs) != 1:
+        return
+    request = requests[0]
+    start = request.mixed_extend_start_length
+    attention_prefix = request.attention_prefix_length
+    if start is None or attention_prefix is None:
+        return
+    if (
+        not forward_batch.forward_mode.is_extend()
+        or forward_batch.forward_mode.is_target_verify()
+        or forward_batch.spec_info is not None
+    ):
+        raise RuntimeError("ReplaySSM mixed prefix extend requires plain EXTEND")
+    if model_runner.server_args.tp_size != 1 or model_runner.server_args.pp_size != 1:
+        raise RuntimeError("ReplaySSM mixed prefix extend requires TP=PP=1")
+    if batch.multimodal_inputs and batch.multimodal_inputs[0] is not None:
+        raise RuntimeError("ReplaySSM mixed prefix extend currently requires text input")
+    if forward_batch.input_embeds is not None or forward_batch.replace_embeds is not None:
+        raise RuntimeError("ReplaySSM mixed prefix extend does not support input embeds")
+    if forward_batch.global_num_tokens_cpu is not None:
+        raise RuntimeError("ReplaySSM mixed prefix extend does not support DP attention")
+    if any(
+        value is not None
+        for value in (
+            forward_batch.mamba_track_indices,
+            forward_batch.mamba_track_mask,
+            forward_batch.mamba_track_seqlens,
+        )
+    ):
+        raise RuntimeError("ReplaySSM mixed prefix extend does not support State tracking")
+
+    end = int(forward_batch.seq_lens_cpu[0])
+    if not 0 <= start < attention_prefix < end:
+        raise RuntimeError("ReplaySSM mixed prefix extend has invalid sequence bounds")
+    req = batch.reqs[0]
+    fill_ids = req.get_fill_ids()
+    if len(fill_ids) < end:
+        raise RuntimeError("ReplaySSM mixed prefix extend token payload is incomplete")
+    old_extend = end - attention_prefix
+    if forward_batch.input_ids.shape[0] != old_extend:
+        raise RuntimeError("ReplaySSM mixed prefix extend saw an unexpected input size")
+    replay_kv = request.kv_indices[start:attention_prefix].to(
+        forward_batch.out_cache_loc.device, non_blocking=True
+    )
+    forward_batch.input_ids = forward_batch.input_ids.new_tensor(fill_ids[start:end])
+    forward_batch.out_cache_loc = torch.cat(
+        (replay_kv, forward_batch.out_cache_loc)
+    )
+    active_tokens = end - start
+    device = forward_batch.seq_lens.device
+    forward_batch.extend_num_tokens = active_tokens
+    forward_batch.extend_seq_lens = torch.tensor(
+        [active_tokens], dtype=torch.int32, device=device
+    )
+    forward_batch.extend_prefix_lens = torch.tensor(
+        [start], dtype=torch.int32, device=device
+    )
+    forward_batch.extend_seq_lens_cpu = [active_tokens]
+    forward_batch.extend_prefix_lens_cpu = [start]
+    forward_batch.extend_start_loc = torch.zeros(1, dtype=torch.int32, device=device)
+    forward_batch.positions = torch.arange(
+        start, end, dtype=forward_batch.positions.dtype, device=device
+    )
+    if forward_batch.extend_logprob_start_lens_cpu is not None:
+        forward_batch.extend_logprob_start_lens_cpu = [
+            forward_batch.extend_logprob_start_lens_cpu[0]
+            + attention_prefix
+            - start
+        ]
+    forward_batch.num_token_non_padded_cpu = active_tokens
+    if forward_batch.num_token_non_padded is not None:
+        forward_batch.num_token_non_padded.fill_(active_tokens)
+    if model_runner.model_config.model_is_mrope:
+        forward_batch.mrope_positions = forward_batch.positions.unsqueeze(0).expand(
+            3, -1
+        )
+        forward_batch.replayssm_text_mrope_from_positions = True
+    forward_batch.replayssm_mixed_extend_start_length = start
+    forward_batch.replayssm_mixed_extend_attention_prefix_length = attention_prefix
+    runtime = model_runner.req_to_token_pool.replayssm_prefix_runtime
+    runtime.record_mixed_extend(replay_tokens=attention_prefix - start)
 
 
 def build_replayssm_segmented_factor_capture_requests(batch, model_runner):

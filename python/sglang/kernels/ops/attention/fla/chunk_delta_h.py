@@ -61,6 +61,22 @@ def chunk_gated_delta_rule_fwd_kernel_h_blockdim64(
     initial_state,
     initial_state_indices,
     stride_init_state,
+    factor_d,
+    factor_k,
+    factor_g,
+    factor_page_indices,
+    factor_offsets,
+    factor_lengths,
+    stride_factor_meta_seq,
+    stride_factor_d_page,
+    stride_factor_d_head,
+    stride_factor_d_token,
+    stride_factor_k_page,
+    stride_factor_k_head,
+    stride_factor_k_token,
+    stride_factor_g_page,
+    stride_factor_g_head,
+    stride_factor_g_token,
     cu_seqlens,
     chunk_offsets,
     T,
@@ -73,6 +89,9 @@ def chunk_gated_delta_rule_fwd_kernel_h_blockdim64(
     USE_G: tl.constexpr,
     USE_GK: tl.constexpr,
     USE_INITIAL_STATE: tl.constexpr,
+    USE_FACTOR_INITIAL: tl.constexpr,
+    MAX_FACTOR_PAGES: tl.constexpr,
+    FACTOR_PAGE_TOKENS: tl.constexpr,
     INPLACE_UPDATE: tl.constexpr,
     SAVE_NEW_VALUE: tl.constexpr,
     IS_VARLEN: tl.constexpr,
@@ -148,6 +167,122 @@ def chunk_gated_delta_rule_fwd_kernel_h_blockdim64(
                 h0, (V, K), (K, 1), (i_v * BV, 192), (BV, 64), (1, 0)
             )
             b_h4 += tl.load(p_h0_4, boundary_check=(0, 1)).to(tl.float32)
+
+    if USE_FACTOR_INITIAL and valid_state:
+        factor_pos_in_page = tl.arange(0, FACTOR_PAGE_TOKENS)
+        for factor_slot in tl.static_range(0, MAX_FACTOR_PAGES):
+            meta_offset = i_n * stride_factor_meta_seq + factor_slot
+            factor_page = tl.load(factor_page_indices + meta_offset).to(tl.int64)
+            factor_offset = tl.load(factor_offsets + meta_offset).to(tl.int32)
+            factor_length = tl.load(factor_lengths + meta_offset).to(tl.int32)
+            safe_page = tl.maximum(factor_page, 0)
+            factor_token = factor_offset + factor_pos_in_page
+            factor_valid = (
+                (factor_page > 0)
+                & (factor_pos_in_page < factor_length)
+                & (factor_token < FACTOR_PAGE_TOKENS)
+            )
+            p_factor_g = (
+                factor_g
+                + safe_page * stride_factor_g_page
+                + i_h * stride_factor_g_head
+                + factor_token * stride_factor_g_token
+            )
+            b_factor_g = tl.load(
+                p_factor_g, mask=factor_valid, other=0.0
+            ).to(tl.float32)
+            b_factor_g_prefix = tl.cumsum(b_factor_g, axis=0)
+            b_factor_g_total = tl.sum(b_factor_g, axis=0)
+            b_factor_decay = tl.where(
+                factor_valid,
+                tl.exp(b_factor_g_total - b_factor_g_prefix),
+                0.0,
+            )
+            b_factor_gamma = tl.exp(b_factor_g_total)
+
+            o_factor_v = i_v * BV + tl.arange(0, BV)
+            p_factor_d = (
+                factor_d
+                + safe_page * stride_factor_d_page
+                + i_h * stride_factor_d_head
+                + factor_token[None, :] * stride_factor_d_token
+                + o_factor_v[:, None]
+            )
+            b_factor_d = tl.load(
+                p_factor_d,
+                mask=(o_factor_v[:, None] < V) & factor_valid[None, :],
+                other=0.0,
+            ).to(tl.float32)
+            b_factor_d = b_factor_d * b_factor_decay[None, :]
+
+            i_hg = i_h // (H // Hg)
+            o_factor_k = tl.arange(0, 64)
+            p_factor_k1 = (
+                factor_k
+                + safe_page * stride_factor_k_page
+                + i_hg * stride_factor_k_head
+                + factor_token[:, None] * stride_factor_k_token
+                + o_factor_k[None, :]
+            )
+            b_factor_k1 = tl.load(
+                p_factor_k1,
+                mask=factor_valid[:, None] & (o_factor_k[None, :] < K),
+                other=0.0,
+            ).to(tl.float32)
+            b_h1 = b_h1 * b_factor_gamma + tl.dot(
+                b_factor_d, b_factor_k1
+            ).to(tl.float32)
+            if K > 64:
+                o_factor_k2 = 64 + o_factor_k
+                p_factor_k2 = (
+                    factor_k
+                    + safe_page * stride_factor_k_page
+                    + i_hg * stride_factor_k_head
+                    + factor_token[:, None] * stride_factor_k_token
+                    + o_factor_k2[None, :]
+                )
+                b_factor_k2 = tl.load(
+                    p_factor_k2,
+                    mask=factor_valid[:, None] & (o_factor_k2[None, :] < K),
+                    other=0.0,
+                ).to(tl.float32)
+                b_h2 = b_h2 * b_factor_gamma + tl.dot(
+                    b_factor_d, b_factor_k2
+                ).to(tl.float32)
+            if K > 128:
+                o_factor_k3 = 128 + o_factor_k
+                p_factor_k3 = (
+                    factor_k
+                    + safe_page * stride_factor_k_page
+                    + i_hg * stride_factor_k_head
+                    + factor_token[:, None] * stride_factor_k_token
+                    + o_factor_k3[None, :]
+                )
+                b_factor_k3 = tl.load(
+                    p_factor_k3,
+                    mask=factor_valid[:, None] & (o_factor_k3[None, :] < K),
+                    other=0.0,
+                ).to(tl.float32)
+                b_h3 = b_h3 * b_factor_gamma + tl.dot(
+                    b_factor_d, b_factor_k3
+                ).to(tl.float32)
+            if K > 192:
+                o_factor_k4 = 192 + o_factor_k
+                p_factor_k4 = (
+                    factor_k
+                    + safe_page * stride_factor_k_page
+                    + i_hg * stride_factor_k_head
+                    + factor_token[:, None] * stride_factor_k_token
+                    + o_factor_k4[None, :]
+                )
+                b_factor_k4 = tl.load(
+                    p_factor_k4,
+                    mask=factor_valid[:, None] & (o_factor_k4[None, :] < K),
+                    other=0.0,
+                ).to(tl.float32)
+                b_h4 = b_h4 * b_factor_gamma + tl.dot(
+                    b_factor_d, b_factor_k4
+                ).to(tl.float32)
 
     # main recurrence
     for i_t in range(NT):
@@ -325,6 +460,12 @@ def chunk_gated_delta_rule_fwd_h(
     cu_seqlens: Optional[torch.LongTensor] = None,
     chunk_indices: Optional[torch.LongTensor] = None,
     use_exp2: bool = False,
+    factor_d: Optional[torch.Tensor] = None,
+    factor_k: Optional[torch.Tensor] = None,
+    factor_g: Optional[torch.Tensor] = None,
+    factor_page_indices: Optional[torch.Tensor] = None,
+    factor_offsets: Optional[torch.Tensor] = None,
+    factor_lengths: Optional[torch.Tensor] = None,
 ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     assert not (
         use_exp2 and g is not None
@@ -332,6 +473,57 @@ def chunk_gated_delta_rule_fwd_h(
     B, T, Hg, K, V = *k.shape, u.shape[-1]
     H = u.shape[-2]
     BT = CHUNK_SIZE
+    factor_args = (
+        factor_d,
+        factor_k,
+        factor_g,
+        factor_page_indices,
+        factor_offsets,
+        factor_lengths,
+    )
+    use_factor_initial = any(arg is not None for arg in factor_args)
+    if use_factor_initial:
+        if not all(arg is not None for arg in factor_args):
+            raise ValueError("Factor initial State requires all Factor tensors")
+        if initial_state is None or initial_state_indices is None:
+            raise ValueError("Factor initial State requires an anchor State")
+        if factor_d.ndim != 4 or factor_k.ndim != 4 or factor_g.ndim != 3:
+            raise ValueError("Factor caches must be per-layer paged tensors")
+        if factor_page_indices.ndim != 2:
+            raise ValueError("Factor page metadata must have shape [N, pages]")
+        if (
+            factor_offsets.shape != factor_page_indices.shape
+            or factor_lengths.shape != factor_page_indices.shape
+        ):
+            raise ValueError("Factor offset and length metadata shapes must match")
+        if factor_page_indices.shape[1] not in (1, 2, 3):
+            raise ValueError("direct Factor initial State supports one to three pages")
+        if (
+            factor_page_indices.dtype != torch.int32
+            or factor_offsets.dtype != torch.int32
+            or factor_lengths.dtype != torch.int32
+        ):
+            raise ValueError("Factor metadata must use int32")
+        if factor_d.dtype != torch.float32 or factor_k.dtype != torch.float32:
+            raise ValueError("direct Factor initial State requires FP32 d/k")
+        if factor_g.dtype != torch.float32:
+            raise ValueError("direct Factor initial State requires FP32 gates")
+        if factor_d.shape[1:] != (H, factor_d.shape[-2], V):
+            raise ValueError("Factor d cache does not match the GDN value shape")
+        if factor_k.shape[1] != Hg or factor_k.shape[-1] != K:
+            raise ValueError("Factor k cache does not match the GDN key shape")
+        if factor_g.shape[1:] != (H, factor_d.shape[-2]):
+            raise ValueError("Factor gate cache does not match the GDN shape")
+        if factor_k.shape[-2] != factor_d.shape[-2]:
+            raise ValueError("Factor cache page lengths must match")
+        max_factor_pages = factor_page_indices.shape[1]
+        factor_page_tokens = factor_d.shape[-2]
+    else:
+        factor_d = factor_k = initial_state
+        factor_g = initial_state
+        factor_page_indices = factor_offsets = factor_lengths = initial_state_indices
+        max_factor_pages = 1
+        factor_page_tokens = 1
 
     if chunk_indices is None and cu_seqlens is not None:
         chunk_indices = prepare_chunk_indices(cu_seqlens, CHUNK_SIZE)
@@ -366,6 +558,24 @@ def chunk_gated_delta_rule_fwd_h(
         # Envelope-strided state pools (page-major / unified memory) have a
         # per-slot pitch != H*V*K; contiguous pools pass exactly H*V*K.
         stride_init_state=(initial_state.stride(0) if initial_state is not None else 0),
+        factor_d=factor_d,
+        factor_k=factor_k,
+        factor_g=factor_g,
+        factor_page_indices=factor_page_indices,
+        factor_offsets=factor_offsets,
+        factor_lengths=factor_lengths,
+        stride_factor_meta_seq=(
+            factor_page_indices.stride(0) if use_factor_initial else 0
+        ),
+        stride_factor_d_page=(factor_d.stride(0) if use_factor_initial else 0),
+        stride_factor_d_head=(factor_d.stride(1) if use_factor_initial else 0),
+        stride_factor_d_token=(factor_d.stride(2) if use_factor_initial else 0),
+        stride_factor_k_page=(factor_k.stride(0) if use_factor_initial else 0),
+        stride_factor_k_head=(factor_k.stride(1) if use_factor_initial else 0),
+        stride_factor_k_token=(factor_k.stride(2) if use_factor_initial else 0),
+        stride_factor_g_page=(factor_g.stride(0) if use_factor_initial else 0),
+        stride_factor_g_head=(factor_g.stride(1) if use_factor_initial else 0),
+        stride_factor_g_token=(factor_g.stride(2) if use_factor_initial else 0),
         cu_seqlens=cu_seqlens,
         chunk_offsets=chunk_offsets,
         T=T,
@@ -377,6 +587,9 @@ def chunk_gated_delta_rule_fwd_h(
         USE_G=g is not None,
         USE_GK=gk is not None,
         USE_INITIAL_STATE=initial_state is not None,
+        USE_FACTOR_INITIAL=use_factor_initial,
+        MAX_FACTOR_PAGES=max_factor_pages,
+        FACTOR_PAGE_TOKENS=factor_page_tokens,
         INPLACE_UPDATE=True,
         SAVE_NEW_VALUE=v_new is not None,
         IS_VARLEN=cu_seqlens is not None,
