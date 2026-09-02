@@ -325,3 +325,60 @@ def test_conv_capture_uses_dynamic_page_and_position_metadata():
     torch.testing.assert_close(conv_inputs[3, :, 1], raw_packed[3])
     torch.testing.assert_close(base_conv[1], conv_states[3])
     torch.testing.assert_close(base_conv[3], conv_states[2])
+
+
+def test_conv_capture_splits_long_prefill_across_factor_pages():
+    from types import SimpleNamespace
+
+    from sglang.srt.layers.attention.linear.gdn_backend import (
+        _capture_replayssm_conv_packed,
+    )
+
+    batch_size, tokens, channels, page_tokens, window = 2, 10, 5, 6, 3
+    conv_inputs = torch.zeros(5, channels, page_tokens)
+    base_conv = torch.full((5, channels, window), -1.0)
+    layer_cache = SimpleNamespace(
+        replayssm_conv_inputs=conv_inputs,
+        replayssm_base_conv=base_conv,
+    )
+    conv_states = torch.arange(
+        3 * channels * window, dtype=torch.float32
+    ).reshape(3, channels, window)
+    raw_packed = 100 + torch.arange(
+        batch_size * tokens * channels, dtype=torch.float32
+    ).reshape(batch_size * tokens, channels)
+    token_offsets = torch.arange(tokens, dtype=torch.int64)[:, None]
+    token_indices = token_offsets + torch.tensor([[0, tokens]], dtype=torch.int64)
+    page_indices = torch.tensor([[1, 2], [3, 4]], dtype=torch.int32)
+
+    _capture_replayssm_conv_packed(
+        layer_cache=layer_cache,
+        raw_mixed_qkv=raw_packed,
+        page_indices=page_indices,
+        token_indices=token_indices,
+        write_pos=token_offsets.expand(-1, batch_size).to(torch.int32),
+        conv_states=conv_states,
+        conv_indices=torch.tensor([1, 2], dtype=torch.int32),
+    )
+
+    torch.testing.assert_close(
+        conv_inputs[1, :, :page_tokens], raw_packed[:page_tokens].T
+    )
+    torch.testing.assert_close(
+        conv_inputs[2, :, : tokens - page_tokens], raw_packed[page_tokens:tokens].T
+    )
+    torch.testing.assert_close(
+        conv_inputs[3, :, :page_tokens],
+        raw_packed[tokens : tokens + page_tokens].T,
+    )
+    torch.testing.assert_close(
+        conv_inputs[4, :, : tokens - page_tokens],
+        raw_packed[tokens + page_tokens :].T,
+    )
+    torch.testing.assert_close(base_conv[1], conv_states[1])
+    torch.testing.assert_close(base_conv[2], raw_packed[page_tokens - window : page_tokens].T)
+    torch.testing.assert_close(base_conv[3], conv_states[2])
+    torch.testing.assert_close(
+        base_conv[4],
+        raw_packed[tokens + page_tokens - window : tokens + page_tokens].T,
+    )

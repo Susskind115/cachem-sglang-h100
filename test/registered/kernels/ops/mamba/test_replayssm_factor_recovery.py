@@ -459,3 +459,88 @@ def test_gdn_factor_capture_reconstructs_every_partial_prefix_and_offset():
         torch.testing.assert_close(
             recovered[0, 1], canonical_states[end], rtol=1e-3, atol=2e-3
         )
+
+
+def test_gdn_multi_page_factor_capture_reconstructs_long_extend():
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA is required")
+
+    from sglang.kernels.ops.attention.fla.fused_sigmoid_gating_recurrent import (
+        fused_sigmoid_gating_delta_rule_update,
+    )
+
+    torch.manual_seed(47)
+    tokens, heads, value_heads = 37, 1, 2
+    k_dim, v_dim, cache_len, pages = 32, 16, 16, 4
+    device = "cuda"
+    query = torch.randn(1, tokens, heads, k_dim, device=device)
+    key = torch.randn_like(query)
+    value = torch.randn(1, tokens, value_heads, v_dim, device=device)
+    a = torch.randn(tokens, value_heads, device=device)
+    b = torch.randn_like(a)
+    a_log = torch.randn(value_heads, device=device) * 0.2
+    dt_bias = torch.randn(value_heads, device=device) * 0.1
+    state_indices = torch.tensor([1], device=device, dtype=torch.int32)
+    cu_seqlens = torch.tensor([0, tokens], device=device, dtype=torch.int32)
+    checkpoint = torch.randn(2, value_heads, v_dim, k_dim, device=device)
+    materialized = checkpoint.clone()
+    captured = checkpoint.clone()
+
+    expected_output = fused_sigmoid_gating_delta_rule_update(
+        A_log=a_log,
+        a=a,
+        dt_bias=dt_bias,
+        softplus_beta=1.0,
+        softplus_threshold=20.0,
+        q=query,
+        k=key,
+        v=value,
+        b=b,
+        initial_state_source=materialized,
+        initial_state_indices=state_indices,
+        cu_seqlens=cu_seqlens,
+        use_qk_l2norm_in_kernel=True,
+    )
+    factor_d = torch.zeros(pages, value_heads, cache_len, v_dim, device=device)
+    factor_k = torch.zeros(pages, heads, cache_len, k_dim, device=device)
+    factor_g = torch.zeros(pages, value_heads, cache_len, device=device)
+    factor_pages = torch.tensor([[1, 2, 3]], device=device, dtype=torch.int32)
+    captured_output = fused_sigmoid_gating_delta_rule_update(
+        A_log=a_log,
+        a=a,
+        dt_bias=dt_bias,
+        softplus_beta=1.0,
+        softplus_threshold=20.0,
+        q=query,
+        k=key,
+        v=value,
+        b=b,
+        initial_state_source=captured,
+        initial_state_indices=state_indices,
+        cu_seqlens=cu_seqlens,
+        use_qk_l2norm_in_kernel=True,
+        cache_factor=True,
+        factor_d=factor_d,
+        factor_k=factor_k,
+        factor_g=factor_g,
+        factor_page_indices=factor_pages,
+    )
+
+    torch.testing.assert_close(captured_output, expected_output, rtol=0, atol=0)
+    torch.testing.assert_close(captured, materialized, rtol=0, atol=0)
+    recovered = checkpoint.clone().unsqueeze(0)
+    recover_replayssm_factor_run_all_layers(
+        checkpoint_state=recovered,
+        d_cache=factor_d.unsqueeze(0),
+        k_cache=factor_k.unsqueeze(0),
+        g_cache=factor_g.unsqueeze(0),
+        state_indices=state_indices,
+        factor_page_indices=factor_pages.flatten(),
+        factor_lengths=torch.tensor(
+            [cache_len, cache_len, tokens - 2 * cache_len],
+            device=device,
+            dtype=torch.int32,
+        ),
+        dot_dtype=torch.float32,
+    )
+    torch.testing.assert_close(recovered[0, 1], materialized[1], rtol=1e-3, atol=2e-3)

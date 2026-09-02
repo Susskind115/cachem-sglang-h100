@@ -473,6 +473,8 @@ class ForwardBatch(ForwardBatchDeepSeekMHAMixin):
     # Non-None keeps an exact matched checkpoint immutable while the equal-length
     # short extend publishes an endpoint-private factor page.
     mamba_factor_capture_tokens: Optional[int] = None
+    # Optional [batch, pages-per-sequence] override for one-forward segmented capture.
+    mamba_factor_capture_page_indices: Optional[torch.Tensor] = None
     # Planner capture records Factors while advancing the ordinary active State.
     mamba_factor_capture_update_state: bool = False
     # Internal exact-prefix recompute reads existing attention KV but must not

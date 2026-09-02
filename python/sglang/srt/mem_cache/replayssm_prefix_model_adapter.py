@@ -90,17 +90,28 @@ class ReplaySSMModelRecomputeAdapter(ReplaySSMRecomputeAdapter):
             raise ValueError("recompute active State slot changed after compilation")
         capture_edges = self._capture_edges_within(start, end)
         cursor = start
-        for edge in capture_edges:
+        index = 0
+        while index < len(capture_edges):
+            edge = capture_edges[index]
             if cursor.token_length < edge.parent.token_length:
                 self._run_forward(cursor, edge.parent)
-            self._recompute_with_capture(edge.parent, edge.child)
-            cursor = edge.child
+            run_end = index + 1
+            while (
+                run_end < len(capture_edges)
+                and capture_edges[run_end].parent == capture_edges[run_end - 1].child
+            ):
+                run_end += 1
+            run = capture_edges[index:run_end]
+            if len(run) == 1:
+                self._recompute_with_capture(edge.parent, edge.child)
+            else:
+                self._recompute_with_capture_run(run)
+            cursor = run[-1].child
+            index = run_end
         if cursor.token_length < end.token_length:
             self._run_forward(cursor, end)
 
-    def capture_factor(
-        self, edge: ReplaySSMLogicalEdgeId, *, active_slot: int
-    ) -> None:
+    def capture_factor(self, edge: ReplaySSMLogicalEdgeId, *, active_slot: int) -> None:
         if active_slot != self.request.active_slot:
             raise ValueError("Factor capture active State slot changed")
         if self.request.execution.program.target != edge.parent:
@@ -116,9 +127,13 @@ class ReplaySSMModelRecomputeAdapter(ReplaySSMRecomputeAdapter):
         end: ReplaySSMLogicalNodeId,
         *,
         capture_tokens: int | None = None,
+        capture_page_indices: torch.Tensor | None = None,
+        capture_update_state: bool = False,
     ) -> None:
         forward_batch = self.build_forward_batch(start=start, end=end)
         forward_batch.mamba_factor_capture_tokens = capture_tokens
+        forward_batch.mamba_factor_capture_page_indices = capture_page_indices
+        forward_batch.mamba_factor_capture_update_state = capture_update_state
         self.init_forward_metadata(forward_batch)
         self.run_model(forward_batch)
 
@@ -244,6 +259,80 @@ class ReplaySSMModelRecomputeAdapter(ReplaySSMRecomputeAdapter):
             pool.req_index_to_replayssm_factor_page_mapping[
                 self.request.req_pool_index
             ] = old_page
+
+    def _recompute_with_capture_run(
+        self, edges: tuple[ReplaySSMLogicalEdgeId, ...]
+    ) -> None:
+        pool = self.req_to_token_pool
+        allocator = pool.replayssm_factor_page_allocator
+        cache = pool.mamba_pool.mamba_cache
+        page_size = cache.replayssm_d.shape[-2]
+        if any(edge.token_length > page_size for edge in edges):
+            for edge in edges:
+                self._recompute_with_capture(edge.parent, edge.child)
+            return
+
+        layout = self.request.desired_layout
+        assert layout is not None
+        mutable_pages = []
+        allocations = []
+        for edge in edges:
+            endpoint = edge in layout.endpoint_factors
+            if endpoint:
+                if (
+                    not layout.block.is_boundary(edge.parent)
+                    or edge.token_length >= layout.block.block_size
+                ):
+                    raise ValueError("invalid endpoint Factor in capture run")
+            else:
+                layout.block.validate_factor_block(edge)
+            owner = (
+                "prefix-recompute-run",
+                self.request.req_pool_index,
+                edge.parent.token_length,
+                edge.child.token_length,
+            )
+            pages = allocator.alloc(1, owner=owner)
+            if pages is None:
+                self.prefix_runtime.evict_hbm_factor_replicas(min_pages=1)
+                pages = allocator.alloc(1, owner=owner)
+            if pages is None:
+                if mutable_pages:
+                    allocator.free(mutable_pages)
+                self._run_forward(edges[0].parent, edges[-1].child)
+                return
+            page = pages[0]
+            mutable_pages.append(page)
+            allocations.append((edge, page, owner, endpoint))
+
+        try:
+            page_indices = torch.tensor(
+                [[page for _edge, page, _owner, _endpoint in allocations]],
+                dtype=torch.int32,
+                device=cache.replayssm_d.device,
+            )
+            self._run_forward(
+                edges[0].parent,
+                edges[-1].child,
+                capture_tokens=edges[-1].child.token_length
+                - edges[0].parent.token_length,
+                capture_page_indices=page_indices,
+                capture_update_state=True,
+            )
+            for edge, page, owner, endpoint in allocations:
+                span = allocator.freeze(page, owner=owner, length=edge.token_length)
+                mutable_pages.remove(page)
+                self.prefix_runtime.offer_factor_block(
+                    edge=edge,
+                    compatibility=layout.compatibility,
+                    spans=(span,),
+                    adopt_cache_refs=True,
+                    endpoint=endpoint,
+                )
+        except Exception:
+            if mutable_pages:
+                allocator.free(mutable_pages)
+            raise
 
     def build_forward_batch(
         self,

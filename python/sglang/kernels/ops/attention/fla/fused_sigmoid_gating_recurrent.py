@@ -5,7 +5,7 @@ import triton
 import triton.language as tl
 
 
-@triton.jit(do_not_specialize=["T"])
+@triton.jit(do_not_specialize=["T", "FACTOR_PAGES_PER_SEQUENCE"])
 def fused_sigmoid_gating_delta_rule_update_kernel(
     A_log,
     a,
@@ -73,6 +73,7 @@ def fused_sigmoid_gating_delta_rule_update_kernel(
     stride_factor_k_page: tl.constexpr = 0,
     stride_factor_g_page: tl.constexpr = 0,
     MAX_CACHE_LEN: tl.constexpr = 0,
+    FACTOR_PAGES_PER_SEQUENCE=1,
     CACHE_RING: tl.constexpr = False,
     CACHE_FACTOR: tl.constexpr = False,
 ):
@@ -276,14 +277,22 @@ def fused_sigmoid_gating_delta_rule_update_kernel(
             b_k = b_k / (tl.sqrt(tl.sum(b_k * b_k) + 1e-6))
 
         if CACHE_FACTOR:
-            factor_page = tl.load(factor_page_indices + i_n).to(tl.int64)
-            factor_valid = factor_page >= 0 and step_idx < MAX_CACHE_LEN
+            factor_page_slot = step_idx // MAX_CACHE_LEN
+            factor_page = tl.load(
+                factor_page_indices
+                + i_n * FACTOR_PAGES_PER_SEQUENCE
+                + factor_page_slot,
+                mask=factor_page_slot < FACTOR_PAGES_PER_SEQUENCE,
+                other=-1,
+            ).to(tl.int64)
+            factor_pos = step_idx % MAX_CACHE_LEN
+            factor_valid = factor_page >= 0
             if i_v == 0:
                 tl.store(
                     factor_g
                     + factor_page * stride_factor_g_page
                     + i_hv * MAX_CACHE_LEN
-                    + step_idx,
+                    + factor_pos,
                     b_g,
                     mask=factor_valid,
                 )
@@ -292,7 +301,7 @@ def fused_sigmoid_gating_delta_rule_update_kernel(
                         factor_k
                         + factor_page * stride_factor_k_page
                         + i_h * MAX_CACHE_LEN * K
-                        + step_idx * K
+                        + factor_pos * K
                         + o_k,
                         b_k.to(factor_k.dtype.element_ty),
                         mask=factor_valid & mask_k,
@@ -316,13 +325,21 @@ def fused_sigmoid_gating_delta_rule_update_kernel(
         b_h += b_k[:, None] * b_v[None, :]
 
         if CACHE_FACTOR:
-            factor_page = tl.load(factor_page_indices + i_n).to(tl.int64)
-            factor_valid = factor_page >= 0 and step_idx < MAX_CACHE_LEN
+            factor_page_slot = step_idx // MAX_CACHE_LEN
+            factor_page = tl.load(
+                factor_page_indices
+                + i_n * FACTOR_PAGES_PER_SEQUENCE
+                + factor_page_slot,
+                mask=factor_page_slot < FACTOR_PAGES_PER_SEQUENCE,
+                other=-1,
+            ).to(tl.int64)
+            factor_pos = step_idx % MAX_CACHE_LEN
+            factor_valid = factor_page >= 0
             tl.store(
                 factor_d
                 + factor_page * stride_factor_d_page
                 + i_hv * MAX_CACHE_LEN * V
-                + step_idx * V
+                + factor_pos * V
                 + o_v,
                 b_v.to(factor_d.dtype.element_ty),
                 mask=factor_valid & mask_v,
@@ -470,6 +487,7 @@ def fused_sigmoid_gating_delta_rule_update(
 
     # ring strides (per-slot rings are contiguous [num_slots, heads, L, dim];
     # the kernel offsets within a slot with MAX_CACHE_LEN and the dim extents).
+    factor_pages_per_sequence = 1
     if cache_ring:
         # stride(0) is used as the slot pitch, so a tensor still carrying the
         # layer dim would scribble outside its slot. The gate ring is the one
@@ -500,11 +518,26 @@ def fused_sigmoid_gating_delta_rule_update(
         assert factor_d.dim() == 4 and factor_k.dim() == 4 and factor_g.dim() == 3, (
             "GDN factor buffers must be per-layer [page, head, token, dim] views"
         )
-        assert factor_page_indices.shape == (N,), (
-            f"factor_page_indices must have shape {(N,)}, "
-            f"got {tuple(factor_page_indices.shape)}"
-        )
+        if factor_page_indices.ndim == 1:
+            assert factor_page_indices.shape == (N,), (
+                f"factor_page_indices must have shape {(N,)}, "
+                f"got {tuple(factor_page_indices.shape)}"
+            )
+            factor_pages_per_sequence = 1
+        elif factor_page_indices.ndim == 2:
+            assert factor_page_indices.shape[0] == N, (
+                "multi-page factor indices must have one row per sequence"
+            )
+            assert factor_page_indices.is_contiguous(), (
+                "multi-page factor indices must be contiguous"
+            )
+            factor_pages_per_sequence = factor_page_indices.shape[1]
+        else:
+            raise ValueError("factor_page_indices must be one- or two-dimensional")
         max_cache_len = factor_d.shape[-2]
+        assert T <= factor_pages_per_sequence * max_cache_len, (
+            "Factor capture pages do not cover the recurrent sequence"
+        )
         assert factor_k.shape[-2] == max_cache_len
         assert factor_g.shape[-1] == max_cache_len
         stride_factor_d_page = factor_d.stride(0)
@@ -583,6 +616,7 @@ def fused_sigmoid_gating_delta_rule_update(
         stride_factor_k_page=stride_factor_k_page,
         stride_factor_g_page=stride_factor_g_page,
         MAX_CACHE_LEN=max_cache_len,
+        FACTOR_PAGES_PER_SEQUENCE=factor_pages_per_sequence,
         CACHE_RING=cache_ring,
         CACHE_FACTOR=cache_factor,
         num_warps=num_warps,

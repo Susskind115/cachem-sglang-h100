@@ -515,3 +515,89 @@ def test_model_recompute_lazily_captures_factor_pages_and_restores_mapping(
     assert runtime.reconcile(layout).complete
     record = runtime.snapshot().records[0]
     assert record.payload.token_length == 8
+
+
+def test_model_recompute_captures_contiguous_factor_edges_in_one_forward(monkeypatch):
+    allocator = ReplaySSMFactorPageAllocator(size=3)
+    temporal = torch.zeros(1, 2, 1, 1, 1)
+    conv = [torch.zeros(1, 2, 1, 3)]
+    factor_d = torch.zeros(1, 4, 1, 4, 1)
+    factor_k = torch.ones(1, 4, 1, 4, 1)
+    factor_g = torch.zeros(1, 4, 1, 4)
+    conv_inputs = torch.zeros(1, 4, 1, 4)
+    runtime = ReplaySSMPrefixRuntime(
+        prefix_block_size=4,
+        state_capacity=1,
+        factor_allocator=allocator,
+        active_temporal=temporal,
+        active_conv=conv,
+        factor_d=factor_d,
+        factor_k=factor_k,
+        factor_g=factor_g,
+        conv_inputs=conv_inputs,
+    )
+    edges = (
+        ReplaySSMLogicalEdgeId(_node(0), _node(4)),
+        ReplaySSMLogicalEdgeId(_node(4), _node(8)),
+    )
+    layout = ReplaySSMDesiredLayout(
+        epoch=1,
+        namespace="model-replay",
+        compatibility=_execution().program.compatibility,
+        block=ReplaySSMPrefixBlockConfig(4),
+        state_replicas={},
+        factor_replicas={edge: frozenset({ReplaySSMReplicaTier.HBM}) for edge in edges},
+    )
+    request = ReplaySSMModelRestoreRequest(
+        execution=_execution(target_length=8),
+        active_slot=1,
+        req_pool_index=0,
+        token_ids=torch.arange(8),
+        kv_indices=100 + torch.arange(8),
+        desired_layout=layout,
+    )
+    mapping = torch.tensor([0], dtype=torch.int32)
+    cache = SimpleNamespace(
+        temporal=temporal,
+        replayssm_d=factor_d,
+        replayssm_k=factor_k,
+        replayssm_g=factor_g,
+    )
+    req_pool = SimpleNamespace(
+        replayssm_factor_page_allocator=allocator,
+        req_index_to_replayssm_factor_page_mapping=mapping,
+        mamba_pool=SimpleNamespace(mamba_cache=cache),
+    )
+    forwards = []
+
+    def run_model(batch):
+        forwards.append(batch)
+        pages = batch.mamba_factor_capture_page_indices.flatten().tolist()
+        for page in pages:
+            factor_d[:, page].fill_(1)
+        temporal[:, 1].add_(8)
+
+    monkeypatch.setattr(
+        "sglang.kernels.ops.attention.fla.replayssm_factor_recovery."
+        "recover_replayssm_factor_suffix_all_layers",
+        lambda **kwargs: pytest.fail("multi-page capture must not recover per page"),
+    )
+    adapter = ReplaySSMModelRecomputeAdapter(
+        request=request,
+        device="cpu",
+        init_forward_metadata=lambda batch: None,
+        run_model=run_model,
+        model_is_mrope=False,
+        req_to_token_pool=req_pool,
+        prefix_runtime=runtime,
+    )
+    adapter.recompute(start=_node(0), end=_node(8), active_slot=1)
+
+    assert len(forwards) == 1
+    assert forwards[0].mamba_factor_capture_tokens == 8
+    assert forwards[0].mamba_factor_capture_page_indices.shape == (1, 2)
+    assert forwards[0].mamba_factor_capture_update_state
+    assert temporal[:, 1].item() == 8
+    assert mapping.tolist() == [0]
+    assert runtime.reconcile(layout).complete
+    assert len(runtime.snapshot().records) == 2

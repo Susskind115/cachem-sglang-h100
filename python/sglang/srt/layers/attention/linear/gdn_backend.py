@@ -132,14 +132,52 @@ def _capture_replayssm_conv_packed(
     if conv_inputs is None:
         return
     pages = page_indices.to(torch.long).clamp(0, conv_inputs.shape[0] - 1)
-    expanded_pages = pages.unsqueeze(0).expand_as(write_pos).reshape(-1)
-    positions = write_pos.reshape(-1).to(torch.long).clamp(0, conv_inputs.shape[-1] - 1)
+    if pages.ndim == 1:
+        expanded_pages = pages.unsqueeze(0).expand_as(write_pos).reshape(-1)
+        positions = (
+            write_pos.reshape(-1).to(torch.long).clamp(0, conv_inputs.shape[-1] - 1)
+        )
+    elif pages.ndim == 2:
+        batch_size = pages.shape[0]
+        page_tokens = conv_inputs.shape[-1]
+        page_slots = torch.div(write_pos, page_tokens, rounding_mode="floor")
+        page_slots = page_slots.clamp(0, pages.shape[1] - 1).to(torch.long)
+        rows = torch.arange(batch_size, device=pages.device).unsqueeze(0)
+        expanded_pages = pages[rows, page_slots].reshape(-1)
+        positions = torch.remainder(write_pos, page_tokens).reshape(-1).to(torch.long)
+    else:
+        raise ValueError("packed Factor pages must be one- or two-dimensional")
     tokens = token_indices.reshape(-1).to(torch.long)
     conv_inputs[expanded_pages, :, positions] = raw_mixed_qkv[tokens]
-    start_columns = (write_pos == 0).any(dim=0)
-    old_base = base_conv[pages]
     source_base = conv_states[conv_indices.to(torch.long)]
-    base_conv[pages] = torch.where(start_columns[:, None, None], source_base, old_base)
+    if pages.ndim == 1:
+        start_columns = (write_pos == 0).any(dim=0)
+        old_base = base_conv[pages]
+        base_conv[pages] = torch.where(
+            start_columns[:, None, None], source_base, old_base
+        )
+        return
+
+    base_conv[pages[:, 0]] = source_base
+    conv_window = base_conv.shape[-1]
+    if pages.shape[1] > 1:
+        sequence_tokens = token_indices.shape[0]
+        sequence_starts = (
+            torch.arange(pages.shape[0], device=pages.device, dtype=torch.long)[
+                :, None, None
+            ]
+            * sequence_tokens
+        )
+        page_starts = (
+            torch.arange(1, pages.shape[1], device=pages.device, dtype=torch.long)
+            * conv_inputs.shape[-1]
+        )[None, :, None]
+        window_offsets = torch.arange(
+            -conv_window, 0, device=pages.device, dtype=torch.long
+        )[None, None, :]
+        base_tokens = sequence_starts + page_starts + window_offsets
+        prior_inputs = raw_mixed_qkv[base_tokens]
+        base_conv[pages[:, 1:]] = prior_inputs.transpose(-1, -2)
 
 
 def flashinfer_gdn_prefill_default(model_runner: ModelRunner) -> Optional[str]:
@@ -480,6 +518,9 @@ class GDNAttnBackend(MambaAttnBackendBase):
                     forward_batch.mamba_logical_factor_lengths
                 )
         capture_tokens = forward_batch.mamba_factor_capture_tokens
+        capture_pages = forward_batch.mamba_factor_capture_page_indices
+        if capture_pages is not None:
+            self.forward_metadata.replayssm_factor_page_indices = capture_pages
         if (
             capture_tokens is not None
             and self.kernel_dispatcher.supports_factor_capture_extend
