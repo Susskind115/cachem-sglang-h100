@@ -537,12 +537,12 @@ def fused_sigmoid_gating_delta_rule_update(
                 "multi-page factor indices must be contiguous"
             )
             factor_pages_per_sequence = factor_page_indices.shape[1]
+            assert T <= factor_pages_per_sequence * factor_d.shape[-2], (
+                "Factor capture pages do not cover the recurrent sequence"
+            )
         else:
             raise ValueError("factor_page_indices must be one- or two-dimensional")
         max_cache_len = factor_d.shape[-2]
-        assert T <= factor_pages_per_sequence * max_cache_len, (
-            "Factor capture pages do not cover the recurrent sequence"
-        )
         assert factor_k.shape[-2] == max_cache_len
         assert factor_g.shape[-1] == max_cache_len
         stride_factor_d_page = factor_d.stride(0)

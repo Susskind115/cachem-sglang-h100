@@ -574,3 +574,49 @@ def test_gdn_multi_page_factor_capture_reconstructs_long_extend():
         dot_dtype=torch.float32,
     )
     torch.testing.assert_close(recovered[0, 1], materialized[1], rtol=1e-3, atol=2e-3)
+
+
+def test_single_page_factor_capture_allows_a_longer_recurrent_extend():
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA is required")
+
+    from sglang.kernels.ops.attention.fla.fused_sigmoid_gating_recurrent import (
+        fused_sigmoid_gating_delta_rule_update,
+    )
+
+    torch.manual_seed(59)
+    tokens, cache_len, heads, value_heads = 37, 16, 1, 2
+    key_dim, value_dim = 32, 16
+    query = torch.randn(1, tokens, heads, key_dim, device="cuda")
+    key = torch.randn_like(query)
+    value = torch.randn(1, tokens, value_heads, value_dim, device="cuda")
+    a = torch.randn(tokens, value_heads, device="cuda")
+    b = torch.randn_like(a)
+    state = torch.randn(2, value_heads, value_dim, key_dim, device="cuda")
+    factor_d = torch.zeros(2, value_heads, cache_len, value_dim, device="cuda")
+    factor_k = torch.zeros(2, heads, cache_len, key_dim, device="cuda")
+    factor_g = torch.zeros(2, value_heads, cache_len, device="cuda")
+    output = fused_sigmoid_gating_delta_rule_update(
+        A_log=torch.randn(value_heads, device="cuda"),
+        a=a,
+        dt_bias=torch.randn(value_heads, device="cuda"),
+        softplus_beta=1.0,
+        softplus_threshold=20.0,
+        q=query,
+        k=key,
+        v=value,
+        b=b,
+        initial_state_source=state,
+        initial_state_indices=torch.tensor([1], device="cuda", dtype=torch.int32),
+        cu_seqlens=torch.tensor([0, tokens], device="cuda", dtype=torch.int32),
+        use_qk_l2norm_in_kernel=True,
+        cache_factor=True,
+        factor_d=factor_d,
+        factor_k=factor_k,
+        factor_g=factor_g,
+        factor_page_indices=torch.tensor([1], device="cuda", dtype=torch.int32),
+        block_v=8,
+    )
+
+    assert output.shape == value.shape
+    assert torch.count_nonzero(factor_d[1]).item() > 0
