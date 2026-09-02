@@ -496,6 +496,19 @@ def test_static_recompute_policy_requests_no_persistent_replicas():
     assert layout.factor_replicas == {}
 
 
+def test_static_prefix_factor_half_covers_only_the_first_half_of_chain():
+    edges = tuple(_edge(start, start + 16) for start in range(0, 128, 16))
+    layout = ReplaySSMStaticLayoutAdapter.build(
+        policy=ReplaySSMStaticPolicy.PREFIX_FACTOR_HALF,
+        epoch=7,
+        block=ReplaySSMPrefixBlockConfig(16, state_stride=64),
+        edges=edges,
+        compatibility=_compat(),
+    )
+    assert layout.state_replicas == {}
+    assert set(layout.factor_replicas) == set(edges[:4])
+
+
 class _RealizationAdapter:
     def __init__(self, *, pending_payloads=()):
         self.pending_payloads = set(pending_payloads)

@@ -222,7 +222,7 @@ def build_replayssm_prefix_restore_requests(batch, model_runner):
         previous = runtime.desired_store.get(namespace, compatibility)
         if (
             (
-                policy_name == "all_factor"
+                policy_name in ("all_factor", "prefix_factor_half")
                 or policy_name in _ONLINE_PLANNER_POLICIES
             )
             and previous is not None

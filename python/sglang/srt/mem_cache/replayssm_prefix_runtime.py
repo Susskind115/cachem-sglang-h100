@@ -531,6 +531,7 @@ class ReplaySSMReplicaCatalog:
 class ReplaySSMStaticPolicy(str, Enum):
     ALL_STATE = "all_state"
     ALL_FACTOR = "all_factor"
+    PREFIX_FACTOR_HALF = "prefix_factor_half"
     PERIODIC = "periodic"
     RECOMPUTE = "recompute"
 
@@ -562,6 +563,7 @@ class ReplaySSMStaticLayoutAdapter:
         factors = {}
         endpoint_states = set()
         endpoint_factors = set()
+        factor_prefix_end = edges[-1].child.token_length // 2
         for edge in edges:
             partial = edge.token_length < block.block_size
             if edge.token_length > block.block_size:
@@ -583,7 +585,10 @@ class ReplaySSMStaticLayoutAdapter:
                 states[edge.child] = frozenset({tier})
                 if partial:
                     endpoint_states.add(edge.child)
-            elif policy != ReplaySSMStaticPolicy.RECOMPUTE:
+            elif policy != ReplaySSMStaticPolicy.RECOMPUTE and (
+                policy != ReplaySSMStaticPolicy.PREFIX_FACTOR_HALF
+                or edge.child.token_length <= factor_prefix_end
+            ):
                 factors[edge] = frozenset({tier})
                 if partial:
                     endpoint_factors.add(edge)

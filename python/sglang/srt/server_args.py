@@ -2664,6 +2664,7 @@ class ServerArgs:
         Literal[
             "all_factor",
             "all_state",
+            "prefix_factor_half",
             "recompute",
             "planner_v2",
             "planner_v3_cluster",
