@@ -7,7 +7,6 @@ from dataclasses import dataclass
 from typing import Protocol
 
 import torch
-
 from sglang.srt.mem_cache.replayssm_prefix_replica import (
     ReplaySSMFactorBlockRef,
     ReplaySSMFactorBlockStore,
@@ -106,17 +105,27 @@ class ReplaySSMMixedRestoreExecutor:
                 state_loads += 1
                 continue
             if step.mode == ReplaySSMRestoreMode.FOLD_FACTORS:
-                step_records = [self._record(records, handle) for handle in step.replicas]
+                step_records = [
+                    self._record(records, handle) for handle in step.replicas
+                ]
                 index = 0
                 while index < len(step_records):
                     if step_records[index].handle.tier != ReplaySSMReplicaTier.DRAM:
-                        factor_tokens += self._fold_factor(
-                            step_records[index],
+                        run_end = index + 1
+                        while (
+                            run_end < len(step_records)
+                            and step_records[run_end].handle.tier
+                            == ReplaySSMReplicaTier.HBM
+                        ):
+                            run_end += 1
+                        run = step_records[index:run_end]
+                        factor_tokens += self._fold_hbm_factor_run(
+                            run,
                             active_slot=active_slot,
                             dot_dtype=dot_dtype,
                         )
-                        factor_blocks += 1
-                        index += 1
+                        factor_blocks += len(run)
+                        index = run_end
                         continue
                     run_end = index + 1
                     while (
@@ -242,9 +251,7 @@ class ReplaySSMMixedRestoreExecutor:
         session = self.dram_factor_pool.begin_staging_session()
         if session is None:
             return sum(
-                self._fold_factor(
-                    record, active_slot=active_slot, dot_dtype=dot_dtype
-                )
+                self._fold_factor(record, active_slot=active_slot, dot_dtype=dot_dtype)
                 for record in records
             )
         from sglang.srt.mem_cache.replayssm_prefix_dram import (
@@ -283,20 +290,114 @@ class ReplaySSMMixedRestoreExecutor:
         active_slot: int,
         dot_dtype: torch.dtype | None,
     ) -> int:
-        fold = self._factor_fold
-        if fold is None:
-            from sglang.kernels.ops.attention.fla.replayssm_factor_recovery import (
-                recover_replayssm_factor_suffix_all_layers,
-            )
+        return self._fold_hbm_spans(
+            payload.spans,
+            active_slot=active_slot,
+            dot_dtype=dot_dtype,
+        )
 
-            fold = recover_replayssm_factor_suffix_all_layers
+    def _fold_hbm_factor_run(
+        self,
+        records: list[ReplaySSMReplicaRecord],
+        *,
+        active_slot: int,
+        dot_dtype: torch.dtype | None,
+    ) -> int:
+        spans = []
+        token_length = 0
+        for record in records:
+            if not isinstance(record.payload, ReplaySSMFactorBlockRef):
+                raise TypeError("HBM Factor run contains an invalid payload")
+            spans.extend(record.payload.spans)
+            token_length += record.payload.token_length
+        folded = self._fold_hbm_spans(
+            tuple(spans), active_slot=active_slot, dot_dtype=dot_dtype
+        )
+        if folded != token_length:
+            raise RuntimeError("HBM Factor run folded the wrong token count")
+        return folded
+
+    def _fold_hbm_spans(
+        self,
+        spans,
+        *,
+        active_slot: int,
+        dot_dtype: torch.dtype | None,
+    ) -> int:
+        if not spans:
+            return 0
         device = self.factor_d.device
-        for span in payload.spans:
+        if self._factor_fold is not None:
+            fold = self._factor_fold
+            for span in spans:
+                state_indices = torch.tensor(
+                    [active_slot], dtype=torch.long, device=device
+                )
+                pages = torch.tensor([span.page_id], dtype=torch.int32, device=device)
+                offsets = torch.tensor([span.offset], dtype=torch.int32, device=device)
+                lengths = torch.tensor([span.length], dtype=torch.int32, device=device)
+                fold(
+                    checkpoint_state=self.state_pool.active_temporal,
+                    d_cache=self.factor_d,
+                    k_cache=self.factor_k,
+                    g_cache=self.factor_g,
+                    state_indices=state_indices,
+                    factor_page_indices=pages,
+                    factor_offsets=offsets,
+                    factor_lengths=lengths,
+                    is_kda=False,
+                    dot_dtype=dot_dtype,
+                )
+                self._advance_conv(span, active_slot=active_slot)
+            return sum(span.length for span in spans)
+
+        from sglang.kernels.ops.attention.fla.replayssm_factor_recovery import (
+            recover_replayssm_factor_run_all_layers,
+        )
+
+        state_indices = torch.tensor([active_slot], dtype=torch.long, device=device)
+        pages = torch.tensor(
+            [span.page_id for span in spans], dtype=torch.int32, device=device
+        )
+        offsets = torch.tensor(
+            [span.offset for span in spans], dtype=torch.int32, device=device
+        )
+        lengths = torch.tensor(
+            [span.length for span in spans], dtype=torch.int32, device=device
+        )
+        recover_replayssm_factor_run_all_layers(
+            checkpoint_state=self.state_pool.active_temporal,
+            d_cache=self.factor_d,
+            k_cache=self.factor_k,
+            g_cache=self.factor_g,
+            state_indices=state_indices,
+            factor_page_indices=pages,
+            factor_offsets=offsets,
+            factor_lengths=lengths,
+            is_kda=False,
+            dot_dtype=dot_dtype,
+        )
+        self._advance_conv_run(spans, active_slot=active_slot)
+        return sum(span.length for span in spans)
+
+    def _fold_hbm_spans_legacy(
+        self,
+        spans,
+        *,
+        active_slot: int,
+        dot_dtype: torch.dtype | None,
+    ) -> int:
+        from sglang.kernels.ops.attention.fla.replayssm_factor_recovery import (
+            recover_replayssm_factor_suffix_all_layers,
+        )
+
+        device = self.factor_d.device
+        for span in spans:
             state_indices = torch.tensor([active_slot], dtype=torch.long, device=device)
             pages = torch.tensor([span.page_id], dtype=torch.int32, device=device)
             offsets = torch.tensor([span.offset], dtype=torch.int32, device=device)
             lengths = torch.tensor([span.length], dtype=torch.int32, device=device)
-            fold(
+            recover_replayssm_factor_suffix_all_layers(
                 checkpoint_state=self.state_pool.active_temporal,
                 d_cache=self.factor_d,
                 k_cache=self.factor_k,
@@ -309,7 +410,7 @@ class ReplaySSMMixedRestoreExecutor:
                 dot_dtype=dot_dtype,
             )
             self._advance_conv(span, active_slot=active_slot)
-        return payload.token_length
+        return sum(span.length for span in spans)
 
     def _advance_conv(self, span, *, active_slot: int) -> None:
         if len(self.active_conv) != 1:
@@ -325,4 +426,25 @@ class ReplaySSMMixedRestoreExecutor:
             raw_inputs=raw_inputs,
             split_offset=raw_inputs.shape[-1],
         )
+        base.copy_(recovered, non_blocking=True)
+
+    def _advance_conv_run(self, spans, *, active_slot: int) -> None:
+        if len(self.active_conv) != 1:
+            raise ValueError(
+                "GDN mixed restore currently expects one conv State tensor"
+            )
+        base = self.active_conv[0][:, active_slot]
+        remaining = base.shape[-1]
+        pieces = []
+        for span in reversed(spans):
+            take = min(span.length, remaining)
+            end = span.offset + span.length
+            pieces.append(self.conv_inputs[:, span.page_id, :, end - take : end])
+            remaining -= take
+            if remaining == 0:
+                break
+        pieces.reverse()
+        if remaining:
+            pieces.insert(0, base[..., -remaining:])
+        recovered = pieces[0] if len(pieces) == 1 else torch.cat(pieces, dim=-1)
         base.copy_(recovered, non_blocking=True)

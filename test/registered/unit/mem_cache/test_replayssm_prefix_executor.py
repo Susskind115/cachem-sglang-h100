@@ -112,6 +112,88 @@ def test_executor_fuses_contiguous_recompute_edges_into_one_forward_run():
     assert result.recompute_tokens == 16
 
 
+def test_executor_coalesces_contiguous_hbm_factor_records():
+    block_size = 4
+    active_temporal = torch.zeros(1, 2, 1, 1, 1)
+    active_conv = [torch.zeros(1, 2, 1, 3)]
+    allocator = ReplaySSMFactorPageAllocator(size=3)
+    factor_d = torch.zeros(1, 4, 1, block_size, 1)
+    factor_k = torch.ones(1, 4, 1, block_size, 1)
+    factor_g = torch.zeros(1, 4, 1, block_size)
+    conv_inputs = torch.zeros(1, 4, 1, block_size)
+    runtime = ReplaySSMPrefixRuntime(
+        prefix_block_size=block_size,
+        state_capacity=1,
+        factor_allocator=allocator,
+        active_temporal=active_temporal,
+        active_conv=active_conv,
+    )
+    edges = tuple(
+        ReplaySSMLogicalEdgeId(_node(start), _node(start + block_size))
+        for start in range(0, 3 * block_size, block_size)
+    )
+    allocated_pages = []
+    for index, edge in enumerate(edges, start=1):
+        allocation = allocator.alloc(1, owner=f"run-{index}")
+        assert allocation is not None
+        page = allocation[0]
+        allocated_pages.append(page)
+        factor_d[:, page].fill_(index)
+        conv_inputs[:, page, 0] = torch.arange(
+            index * block_size, (index + 1) * block_size
+        )
+        span = allocator.freeze(page, owner=f"run-{index}", length=block_size)
+        runtime.offer_factor_block(
+            edge=edge,
+            compatibility=_compat(),
+            spans=(span,),
+            adopt_cache_refs=True,
+        )
+    layout = ReplaySSMDesiredLayout(
+        epoch=1,
+        namespace="mixed-epoch",
+        compatibility=_compat(),
+        block=ReplaySSMPrefixBlockConfig(block_size),
+        state_replicas={},
+        factor_replicas={edge: frozenset({ReplaySSMReplicaTier.HBM}) for edge in edges},
+    )
+    assert runtime.reconcile(layout).complete
+    execution = runtime.compile_restore(
+        root=_node(0),
+        edges=edges,
+        compatibility=_compat(),
+        costs=ReplaySSMRestoreCosts(0.1, 1.0, 0.2, 0.5, 2.0),
+    )
+    calls = []
+
+    def record_fold(**kwargs):
+        calls.append(int(kwargs["factor_page_indices"][0]))
+        _additive_factor_fold(**kwargs)
+
+    executor = ReplaySSMMixedRestoreExecutor(
+        state_pool=runtime._state_pool,
+        active_conv=active_conv,
+        factor_d=factor_d,
+        factor_k=factor_k,
+        factor_g=factor_g,
+        conv_inputs=conv_inputs,
+        factor_store=runtime._factor_store,
+        factor_fold=record_fold,
+    )
+    result = executor.execute(
+        execution,
+        active_slot=1,
+        recompute=_RecordRecomputeRuns(),
+        dot_dtype=torch.float32,
+    )
+    execution.release()
+
+    assert calls == allocated_pages
+    assert result.factor_blocks == 3
+    assert result.factor_tokens == 12
+    assert active_conv[0][:, 1].flatten().tolist() == [13, 14, 15]
+
+
 def _additive_factor_fold(**kwargs):
     state = kwargs["checkpoint_state"]
     d_cache = kwargs["d_cache"]

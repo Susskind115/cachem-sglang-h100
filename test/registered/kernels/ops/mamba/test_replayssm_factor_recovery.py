@@ -1,6 +1,7 @@
 import pytest
 import torch
 from sglang.kernels.ops.attention.fla.replayssm_factor_recovery import (
+    recover_replayssm_factor_run_all_layers,
     recover_replayssm_factor_suffix_all_layers,
 )
 
@@ -95,6 +96,74 @@ def test_replayssm_factor_recovery(kda, use_offsets):
         is_kda=kda,
     )
     torch.testing.assert_close(checkpoint, expected, rtol=2e-4, atol=2e-4)
+
+
+@pytest.mark.parametrize("span_count", [1, 4, 8])
+def test_replayssm_factor_run_matches_ordered_single_span_recovery(span_count):
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA is required")
+    torch.manual_seed(41 + span_count)
+    layers, slots, pages = 2, 3, span_count + 1
+    hv, heads, cache_len, v_dim, k_dim = 4, 2, 16, 24, 32
+    initial = torch.randn(
+        layers, slots, hv, v_dim, k_dim, device="cuda", dtype=torch.float32
+    )
+    expected = initial.clone()
+    actual = initial.clone()
+    d_cache = (
+        torch.randn(
+            layers, pages, hv, cache_len, v_dim, device="cuda", dtype=torch.float32
+        )
+        * 0.03
+    )
+    k_cache = (
+        torch.randn(
+            layers, pages, heads, cache_len, k_dim, device="cuda", dtype=torch.float32
+        )
+        * 0.03
+    )
+    g_cache = (
+        -torch.rand(layers, pages, hv, cache_len, device="cuda", dtype=torch.float32)
+        * 0.03
+    )
+    state_indices = torch.tensor([1], device="cuda", dtype=torch.int64)
+    factor_pages = torch.arange(1, span_count + 1, device="cuda", dtype=torch.int32)
+    offsets = torch.tensor(
+        [index % 3 for index in range(span_count)],
+        device="cuda",
+        dtype=torch.int32,
+    )
+    lengths = torch.tensor(
+        [cache_len - int(offset) for offset in offsets.tolist()],
+        device="cuda",
+        dtype=torch.int32,
+    )
+
+    for index in range(span_count):
+        recover_replayssm_factor_suffix_all_layers(
+            checkpoint_state=expected,
+            d_cache=d_cache,
+            k_cache=k_cache,
+            g_cache=g_cache,
+            state_indices=state_indices,
+            factor_page_indices=factor_pages[index : index + 1],
+            factor_offsets=offsets[index : index + 1],
+            factor_lengths=lengths[index : index + 1],
+            dot_dtype=torch.float32,
+        )
+    recover_replayssm_factor_run_all_layers(
+        checkpoint_state=actual,
+        d_cache=d_cache,
+        k_cache=k_cache,
+        g_cache=g_cache,
+        state_indices=state_indices,
+        factor_page_indices=factor_pages,
+        factor_offsets=offsets,
+        factor_lengths=lengths,
+        dot_dtype=torch.float32,
+    )
+
+    torch.testing.assert_close(actual, expected, rtol=0, atol=0)
 
 
 def test_gdn_factor_capture_reconstructs_materialized_state():
@@ -344,11 +413,12 @@ def test_gdn_factor_capture_reconstructs_every_partial_prefix_and_offset():
             delta = factor_d[1, value_head, token]
             normalized_key = factor_k[1, key_head, token]
             current[value_head] = (
-                current[value_head] * decay
-                + delta[:, None] * normalized_key[None, :]
+                current[value_head] * decay + delta[:, None] * normalized_key[None, :]
             )
         canonical_states.append(current.clone())
-    torch.testing.assert_close(canonical_states[-1], materialized[1], rtol=1e-4, atol=1e-4)
+    torch.testing.assert_close(
+        canonical_states[-1], materialized[1], rtol=1e-4, atol=1e-4
+    )
 
     for length in range(1, tokens + 1):
         recovered = checkpoint.clone().unsqueeze(0)
