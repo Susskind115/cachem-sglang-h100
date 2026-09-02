@@ -84,7 +84,7 @@ class TritonGDNKernel(LinearAttnKernelBase):
             factor_k=factor_k,
             factor_g=factor_g,
             factor_page_indices=factor_page_indices,
-            block_v=min(4, v.shape[-1]),
+            block_v=min(8, v.shape[-1]),
         )
 
     def factor_short_extend(

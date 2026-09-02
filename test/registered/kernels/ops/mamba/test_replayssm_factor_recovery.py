@@ -525,11 +525,11 @@ def test_gdn_multi_page_factor_capture_reconstructs_long_extend():
         factor_g=factor_g,
         factor_page_indices=factor_pages,
     )
-    captured_bv4 = checkpoint.clone()
-    factor_d_bv4 = torch.zeros_like(factor_d)
-    factor_k_bv4 = torch.zeros_like(factor_k)
-    factor_g_bv4 = torch.zeros_like(factor_g)
-    captured_output_bv4 = fused_sigmoid_gating_delta_rule_update(
+    captured_bv8 = checkpoint.clone()
+    factor_d_bv8 = torch.zeros_like(factor_d)
+    factor_k_bv8 = torch.zeros_like(factor_k)
+    factor_g_bv8 = torch.zeros_like(factor_g)
+    captured_output_bv8 = fused_sigmoid_gating_delta_rule_update(
         A_log=a_log,
         a=a,
         dt_bias=dt_bias,
@@ -539,25 +539,25 @@ def test_gdn_multi_page_factor_capture_reconstructs_long_extend():
         k=key,
         v=value,
         b=b,
-        initial_state_source=captured_bv4,
+        initial_state_source=captured_bv8,
         initial_state_indices=state_indices,
         cu_seqlens=cu_seqlens,
         use_qk_l2norm_in_kernel=True,
         cache_factor=True,
-        factor_d=factor_d_bv4,
-        factor_k=factor_k_bv4,
-        factor_g=factor_g_bv4,
+        factor_d=factor_d_bv8,
+        factor_k=factor_k_bv8,
+        factor_g=factor_g_bv8,
         factor_page_indices=factor_pages,
-        block_v=4,
+        block_v=8,
     )
 
     torch.testing.assert_close(captured_output, expected_output, rtol=0, atol=0)
     torch.testing.assert_close(captured, materialized, rtol=0, atol=0)
-    torch.testing.assert_close(captured_output_bv4, captured_output, rtol=0, atol=0)
-    torch.testing.assert_close(captured_bv4, captured, rtol=0, atol=0)
-    torch.testing.assert_close(factor_d_bv4, factor_d, rtol=0, atol=0)
-    torch.testing.assert_close(factor_k_bv4, factor_k, rtol=0, atol=0)
-    torch.testing.assert_close(factor_g_bv4, factor_g, rtol=0, atol=0)
+    torch.testing.assert_close(captured_output_bv8, captured_output, rtol=0, atol=0)
+    torch.testing.assert_close(captured_bv8, captured, rtol=0, atol=0)
+    torch.testing.assert_close(factor_d_bv8, factor_d, rtol=0, atol=0)
+    torch.testing.assert_close(factor_k_bv8, factor_k, rtol=0, atol=0)
+    torch.testing.assert_close(factor_g_bv8, factor_g, rtol=0, atol=0)
     recovered = checkpoint.clone().unsqueeze(0)
     recover_replayssm_factor_run_all_layers(
         checkpoint_state=recovered,
