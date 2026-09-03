@@ -88,7 +88,7 @@ def _layout_horizon(layout: ReplaySSMDesiredLayout) -> int:
     return max(lengths, default=0)
 
 
-def _direct_hbm_factor_spans(execution) -> tuple:
+def _hbm_factor_spans(execution, *, max_spans: int | None = None) -> tuple:
     records = {record.handle: record for record in execution.records}
     spans = []
     for step in execution.program.steps:
@@ -103,7 +103,13 @@ def _direct_hbm_factor_spans(execution) -> tuple:
             ):
                 return ()
             spans.extend(record.payload.spans)
-    return tuple(spans) if 1 <= len(spans) <= 3 else ()
+    if not spans or (max_spans is not None and len(spans) > max_spans):
+        return ()
+    return tuple(spans)
+
+
+def _direct_hbm_factor_spans(execution) -> tuple:
+    return _hbm_factor_spans(execution, max_spans=3)
 
 
 def _async_hbm_factor_initial_eligible(execution) -> bool:
@@ -316,6 +322,7 @@ def build_replayssm_prefix_restore_requests(batch, model_runner):
         )
         mixed_extend_start_length = None
         direct_factor_spans = ()
+        factor_native_spans = ()
         async_factor_initial = False
         if realization.complete and _mixed_prefix_extend_eligible(
             batch, model_runner, policy_name
@@ -353,6 +360,12 @@ def build_replayssm_prefix_restore_requests(batch, model_runner):
                     direct_factor_spans = _direct_hbm_factor_spans(execution)
                 if getattr(
                     model_runner.server_args,
+                    "enable_linear_replayssm_factor_native_scan",
+                    False,
+                ):
+                    factor_native_spans = _hbm_factor_spans(execution)
+                if getattr(
+                    model_runner.server_args,
                     "enable_linear_replayssm_async_factor_initial",
                     False,
                 ):
@@ -378,6 +391,7 @@ def build_replayssm_prefix_restore_requests(batch, model_runner):
                 ),
                 mixed_extend_start_length=mixed_extend_start_length,
                 direct_factor_spans=direct_factor_spans,
+                factor_native_spans=factor_native_spans,
                 async_factor_initial=async_factor_initial,
             )
         )
@@ -465,19 +479,21 @@ def apply_replayssm_mixed_prefix_extend(forward_batch, batch, model_runner) -> N
         )
         forward_batch.replayssm_text_mrope_from_positions = True
     direct_factor_spans = getattr(request, "direct_factor_spans", ())
-    if direct_factor_spans:
+    factor_native_spans = getattr(request, "factor_native_spans", ())
+    factor_spans = direct_factor_spans or factor_native_spans
+    if factor_spans:
         forward_batch.replayssm_direct_factor_pages = torch.tensor(
-            [[span.page_id for span in direct_factor_spans]],
+            [[span.page_id for span in factor_spans]],
             dtype=torch.int32,
             device=device,
         )
         forward_batch.replayssm_direct_factor_offsets = torch.tensor(
-            [[span.offset for span in direct_factor_spans]],
+            [[span.offset for span in factor_spans]],
             dtype=torch.int32,
             device=device,
         )
         forward_batch.replayssm_direct_factor_lengths = torch.tensor(
-            [[span.length for span in direct_factor_spans]],
+            [[span.length for span in factor_spans]],
             dtype=torch.int32,
             device=device,
         )

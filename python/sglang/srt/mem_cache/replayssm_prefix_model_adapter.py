@@ -37,6 +37,7 @@ class ReplaySSMModelRestoreRequest:
     attention_prefix_length: int | None = None
     mixed_extend_start_length: int | None = None
     direct_factor_spans: tuple[ReplaySSMFactorSpan, ...] = ()
+    factor_native_spans: tuple[ReplaySSMFactorSpan, ...] = ()
     async_factor_initial: bool = False
 
     def __post_init__(self) -> None:
@@ -70,6 +71,16 @@ class ReplaySSMModelRestoreRequest:
                 raise ValueError("direct Factor initial State supports at most three spans")
         if self.async_factor_initial and self.mixed_extend_start_length is None:
             raise ValueError("async Factor initial State requires mixed prefix extend")
+        if self.factor_native_spans and self.mixed_extend_start_length is None:
+            raise ValueError("Factor-native scan requires mixed prefix extend")
+        if sum(
+            (
+                bool(self.direct_factor_spans),
+                bool(self.factor_native_spans),
+                self.async_factor_initial,
+            )
+        ) > 1:
+            raise ValueError("Factor initial execution modes are mutually exclusive")
 
 
 @dataclass(frozen=True)

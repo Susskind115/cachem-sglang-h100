@@ -1977,9 +1977,18 @@ class ModelRunner:
                     direct_factor_spans = getattr(
                         request, "direct_factor_spans", ()
                     )
+                    factor_native_spans = getattr(
+                        request, "factor_native_spans", ()
+                    )
+                    deferred_factor_kind = (
+                        "native" if factor_native_spans else "direct"
+                    )
                     direct_factor_kwargs = (
-                        {"defer_hbm_factors": True}
-                        if direct_factor_spans
+                        {
+                            "defer_hbm_factors": True,
+                            "deferred_factor_kind": deferred_factor_kind,
+                        }
+                        if direct_factor_spans or factor_native_spans
                         else {}
                     )
                     if getattr(request, "async_factor_initial", False):

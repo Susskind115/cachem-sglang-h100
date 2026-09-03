@@ -170,7 +170,7 @@ def chunk_gated_delta_rule_fwd_kernel_h_blockdim64(
 
     if USE_FACTOR_INITIAL and valid_state:
         factor_pos_in_page = tl.arange(0, FACTOR_PAGE_TOKENS)
-        for factor_slot in tl.static_range(0, MAX_FACTOR_PAGES):
+        for factor_slot in tl.range(0, MAX_FACTOR_PAGES):
             meta_offset = i_n * stride_factor_meta_seq + factor_slot
             factor_page = tl.load(factor_page_indices + meta_offset).to(tl.int64)
             factor_offset = tl.load(factor_offsets + meta_offset).to(tl.int32)
@@ -496,8 +496,8 @@ def chunk_gated_delta_rule_fwd_h(
             or factor_lengths.shape != factor_page_indices.shape
         ):
             raise ValueError("Factor offset and length metadata shapes must match")
-        if factor_page_indices.shape[1] not in (1, 2, 3):
-            raise ValueError("direct Factor initial State supports one to three pages")
+        if factor_page_indices.shape[1] < 1:
+            raise ValueError("Factor initial State requires at least one page")
         if (
             factor_page_indices.dtype != torch.int32
             or factor_offsets.dtype != torch.int32

@@ -2651,6 +2651,13 @@ class ServerArgs:
         "prefix extend.",
         NS("exec.mamba"),
     ] = False
+    enable_linear_replayssm_factor_native_scan: A[
+        bool,
+        "Consume an HBM Factor prefix as virtual resolved transitions inside "
+        "the GDN chunk State scan without materializing an intermediate State. "
+        "Requires mixed prefix extend.",
+        NS("exec.mamba"),
+    ] = False
     linear_replayssm_prefix_seed_only: A[
         bool,
         "Allocate only Planner-owned prefix States. Factor rings, pages, shared "
@@ -6565,18 +6572,30 @@ class ServerArgs:
                     "--enable-linear-replayssm-mixed-prefix-extend"
                 )
             if (
+                self.enable_linear_replayssm_factor_native_scan
+                and not self.enable_linear_replayssm_mixed_prefix_extend
+            ):
+                raise ValueError(
+                    "--enable-linear-replayssm-factor-native-scan requires "
+                    "--enable-linear-replayssm-mixed-prefix-extend"
+                )
+            if (
                 self.enable_linear_replayssm_async_factor_initial
                 and self.device != "cuda"
             ):
                 raise ValueError(
                     "--enable-linear-replayssm-async-factor-initial requires CUDA"
                 )
-            if (
-                self.enable_linear_replayssm_async_factor_initial
-                and self.enable_linear_replayssm_direct_factor_initial
-            ):
+            if sum(
+                (
+                    self.enable_linear_replayssm_direct_factor_initial,
+                    self.enable_linear_replayssm_async_factor_initial,
+                    self.enable_linear_replayssm_factor_native_scan,
+                )
+            ) > 1:
                 raise ValueError(
-                    "direct and async ReplaySSM Factor initial paths are mutually exclusive"
+                    "ReplaySSM direct, async, and Factor-native initial paths "
+                    "are mutually exclusive"
                 )
             if (
                 self.enable_linear_replayssm_direct_factor_initial
@@ -6759,6 +6778,7 @@ class ServerArgs:
             or self.enable_linear_replayssm_mixed_prefix_extend
             or self.enable_linear_replayssm_direct_factor_initial
             or self.enable_linear_replayssm_async_factor_initial
+            or self.enable_linear_replayssm_factor_native_scan
             or self.linear_replayssm_prefix_static_policy != "all_factor"
         ):
             raise ValueError(

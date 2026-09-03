@@ -287,6 +287,8 @@ class ReplaySSMPrefixRuntimeTelemetry:
     direct_factor_initial_tokens: int
     async_factor_initial_forwards: int
     async_factor_initial_tokens: int
+    factor_native_scan_forwards: int
+    factor_native_scan_tokens: int
     replicas_hbm: int
     replicas_dram: int
     state_replicas_hbm: int
@@ -684,6 +686,8 @@ class ReplaySSMPrefixRuntime:
             "direct_factor_initial_tokens": 0,
             "async_factor_initial_forwards": 0,
             "async_factor_initial_tokens": 0,
+            "factor_native_scan_forwards": 0,
+            "factor_native_scan_tokens": 0,
         }
         if all(
             tensor is not None for tensor in (factor_d, factor_k, factor_g, conv_inputs)
@@ -1442,6 +1446,7 @@ class ReplaySSMPrefixRuntime:
         recompute,
         dot_dtype=None,
         defer_hbm_factors: bool = False,
+        deferred_factor_kind: str = "direct",
     ):
         if self._executor is None:
             raise RuntimeError("ReplaySSM mixed restore executor is not configured")
@@ -1465,10 +1470,18 @@ class ReplaySSMPrefixRuntime:
         self._telemetry["recompute_blocks"] += result.recompute_blocks
         self._telemetry["recompute_tokens"] += result.recompute_tokens
         if result.direct_factor_tokens:
-            self._telemetry["direct_factor_initial_forwards"] += 1
-            self._telemetry["direct_factor_initial_tokens"] += (
-                result.direct_factor_tokens
-            )
+            if deferred_factor_kind == "native":
+                self._telemetry["factor_native_scan_forwards"] += 1
+                self._telemetry["factor_native_scan_tokens"] += (
+                    result.direct_factor_tokens
+                )
+            elif deferred_factor_kind == "direct":
+                self._telemetry["direct_factor_initial_forwards"] += 1
+                self._telemetry["direct_factor_initial_tokens"] += (
+                    result.direct_factor_tokens
+                )
+            else:
+                raise ValueError("unsupported deferred Factor telemetry kind")
         return result
 
     def try_execute_hbm_state_load_batch(self, requests) -> bool:

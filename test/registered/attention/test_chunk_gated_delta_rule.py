@@ -267,6 +267,9 @@ class TestChunkGatedDeltaRule(unittest.TestCase):
     def test_factor_initial_three_pages_with_partial_tail(self):
         self._check_factor_initial(3, partial_last=True)
 
+    def test_factor_initial_sixteen_pages(self):
+        self._check_factor_initial(16)
+
     def test_batch_2(self):
         self._check_shape(B=2, T_per_seq=128, H=16, K=128, V=128, pool_size=32)
 

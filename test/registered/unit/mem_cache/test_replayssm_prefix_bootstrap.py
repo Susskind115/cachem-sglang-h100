@@ -173,8 +173,10 @@ def test_mixed_prefix_extend_rewrites_one_text_forward_batch():
         mixed_extend_start_length=2,
         attention_prefix_length=6,
         kv_indices=100 + torch.arange(6),
-        direct_factor_spans=(
+        direct_factor_spans=(),
+        factor_native_spans=(
             SimpleNamespace(page_id=7, offset=3, length=4),
+            SimpleNamespace(page_id=8, offset=0, length=16),
         ),
     )
     forward_batch = SimpleNamespace(
@@ -220,9 +222,9 @@ def test_mixed_prefix_extend_rewrites_one_text_forward_batch():
     assert forward_batch.num_token_non_padded_cpu == 8
     assert int(forward_batch.num_token_non_padded) == 8
     assert forward_batch.mrope_positions.shape == (3, 8)
-    assert forward_batch.replayssm_direct_factor_pages.tolist() == [[7]]
-    assert forward_batch.replayssm_direct_factor_offsets.tolist() == [[3]]
-    assert forward_batch.replayssm_direct_factor_lengths.tolist() == [[4]]
+    assert forward_batch.replayssm_direct_factor_pages.tolist() == [[7, 8]]
+    assert forward_batch.replayssm_direct_factor_offsets.tolist() == [[3, 0]]
+    assert forward_batch.replayssm_direct_factor_lengths.tolist() == [[4, 16]]
     assert forward_batch.recorded_replay_tokens == 4
 
 
