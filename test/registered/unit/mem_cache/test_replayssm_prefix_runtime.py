@@ -713,7 +713,7 @@ def test_desired_layout_store_tracks_scopes_before_realization_completes():
         )
 
 
-def test_realization_promotes_before_atomically_retiring_old_tier():
+def test_realization_promotes_before_atomically_retiring_old_tier(monkeypatch):
     edge = _edge(0, 64)
     released_payloads = []
     catalog = ReplaySSMReplicaCatalog(
@@ -754,10 +754,40 @@ def test_realization_promotes_before_atomically_retiring_old_tier():
     assert released_payloads == ["hbm-source"]
 
     stable_epoch = catalog.epoch
+    original_snapshot = catalog.snapshot
+    snapshot_calls = 0
+
+    def counted_snapshot():
+        nonlocal snapshot_calls
+        snapshot_calls += 1
+        return original_snapshot()
+
+    monkeypatch.setattr(catalog, "snapshot", counted_snapshot)
     repeated = manager.reconcile(layout)
     assert repeated.complete
     assert repeated.commit is None
     assert catalog.epoch == stable_epoch
+    assert snapshot_calls == 0
+
+    catalog.apply(
+        ReplaySSMReplicaUpdate(
+            publishes=(
+                _spec(
+                    ReplaySSMReplicaKind.STATE,
+                    _node(64),
+                    ReplaySSMReplicaTier.HBM,
+                    "external-state",
+                ),
+            )
+        )
+    )
+    invalidated = manager.reconcile(layout)
+    assert invalidated.complete
+    assert snapshot_calls > 0
+    assert all(
+        record.handle.kind == ReplaySSMReplicaKind.FACTOR
+        for record in original_snapshot().records
+    )
 
     with pytest.raises(ReplaySSMCatalogEpochError, match="backwards"):
         manager.reconcile(

@@ -661,6 +661,10 @@ class ReplaySSMRealizationManager:
             if desired_store is None
             else desired_store
         )
+        self._completed: dict[
+            tuple[str, ReplaySSMCompatibilityKey],
+            tuple[int, int, ReplaySSMRealizationResult],
+        ] = {}
 
     def diff(
         self,
@@ -725,6 +729,12 @@ class ReplaySSMRealizationManager:
 
     def reconcile(self, layout: ReplaySSMDesiredLayout) -> ReplaySSMRealizationResult:
         self.desired_store.publish(layout)
+        scope = layout.namespace, layout.compatibility
+        completed = self._completed.get(scope)
+        if completed is not None:
+            desired_epoch, catalog_epoch, result = completed
+            if desired_epoch == layout.epoch and catalog_epoch == self.catalog.epoch:
+                return result
         commits = []
         desired = self._desired_keys(layout)
         snapshot = self.catalog.snapshot()
@@ -807,7 +817,7 @@ class ReplaySSMRealizationManager:
         final_snapshot = self.catalog.snapshot()
         final_diff = self.diff(layout, final_snapshot)
         complete = not final_diff.creates and not final_diff.retires
-        return ReplaySSMRealizationResult(
+        result = ReplaySSMRealizationResult(
             desired_epoch=layout.epoch,
             catalog_epoch=final_snapshot.epoch,
             complete=complete,
@@ -815,9 +825,24 @@ class ReplaySSMRealizationManager:
             commit=commits[0] if len(commits) == 1 else None,
             commits=tuple(commits),
         )
+        if result.complete:
+            stable_result = ReplaySSMRealizationResult(
+                desired_epoch=layout.epoch,
+                catalog_epoch=final_snapshot.epoch,
+                complete=True,
+            )
+            self._completed[scope] = (
+                layout.epoch,
+                final_snapshot.epoch,
+                stable_result,
+            )
+        else:
+            self._completed.pop(scope, None)
+        return result
 
     def clear(self) -> None:
         self.desired_store.clear()
+        self._completed.clear()
 
     @staticmethod
     def _desired_keys(layout: ReplaySSMDesiredLayout) -> dict:
