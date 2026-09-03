@@ -143,6 +143,33 @@ def test_worker_keeps_inflight_and_coalesces_waiting_snapshots():
         client.shutdown()
 
 
+def test_worker_suspends_inflight_solve_until_resumed():
+    client = ReplaySSMMILPWorkerClient(
+        ReplaySSMMILPWorkerConfig(thread_count=1, shutdown_timeout_seconds=5)
+    )
+    try:
+        client.start()
+        _wait_for(client, lambda _values: client.telemetry.ready)
+        client.suspend()
+        client.submit(_snapshot(7))
+        time.sleep(0.05)
+
+        assert client.telemetry.suspended
+        assert client.telemetry.inflight
+        assert client.poll() == ()
+        assert client.telemetry.completed == 0
+
+        client.resume()
+        results = _wait_for(client, lambda values: len(values) == 1)
+
+        assert [result.snapshot_epoch for result in results] == [7]
+        assert client.telemetry.suspends == 1
+        assert client.telemetry.resumes == 1
+        assert not client.telemetry.suspended
+    finally:
+        client.shutdown()
+
+
 def test_worker_ignores_group_sigint_and_restarts_once_after_crash():
     client = ReplaySSMMILPWorkerClient(
         ReplaySSMMILPWorkerConfig(

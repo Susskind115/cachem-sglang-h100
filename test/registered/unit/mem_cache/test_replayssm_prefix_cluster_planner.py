@@ -2,7 +2,7 @@ import time
 from dataclasses import replace
 from itertools import product
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from sglang.srt.mem_cache.replayssm_prefix_cluster_online_runtime import (
     ReplaySSMClusterOnlinePlannerRuntime,
@@ -13,13 +13,13 @@ from sglang.srt.mem_cache.replayssm_prefix_cluster_planner import (
     ReplaySSMClusterPlannerConfig,
     solve_cluster_placement,
 )
-from sglang.srt.mem_cache.replayssm_prefix_online_runtime import (
-    ReplaySSMOnlinePlannerRuntimeConfig,
-)
 from sglang.srt.mem_cache.replayssm_prefix_milp_protocol import (
     ReplaySSMMILPPlanningSnapshot,
 )
 from sglang.srt.mem_cache.replayssm_prefix_milp_solver import solve_snapshot
+from sglang.srt.mem_cache.replayssm_prefix_online_runtime import (
+    ReplaySSMOnlinePlannerRuntimeConfig,
+)
 from sglang.srt.mem_cache.replayssm_prefix_runtime import (
     ReplaySSMCompatibilityKey,
     ReplaySSMDesiredLayoutStore,
@@ -178,6 +178,64 @@ def _online_config():
         min_plan_lifetime_epochs=0,
         horizon_hits=1.0,
     )
+
+
+def test_milp_worker_only_resumes_after_idle_grace():
+    planner = ReplaySSMClusterOnlinePlannerRuntime.__new__(
+        ReplaySSMClusterOnlinePlannerRuntime
+    )
+    planner.config = replace(_online_config(), milp_idle_grace_seconds=0.05)
+    planner._milp_worker = Mock()
+    planner._milp_idle_since = None
+    planner._milp_idle_released = False
+
+    planner.on_scheduler_busy()
+    planner._milp_worker.suspend.assert_called_once_with()
+
+    with patch(
+        "sglang.srt.mem_cache.replayssm_prefix_cluster_online_runtime.time.monotonic",
+        side_effect=(10.0, 10.04, 10.05, 10.10),
+    ):
+        planner.on_scheduler_idle()
+        planner.on_scheduler_idle()
+        planner._milp_worker.resume.assert_not_called()
+        planner.on_scheduler_idle()
+        planner.on_scheduler_idle()
+
+    planner._milp_worker.resume.assert_called_once_with()
+    planner.on_scheduler_busy()
+    assert planner._milp_worker.suspend.call_count == 2
+
+
+def test_zero_idle_grace_keeps_milp_worker_unmanaged():
+    planner = ReplaySSMClusterOnlinePlannerRuntime.__new__(
+        ReplaySSMClusterOnlinePlannerRuntime
+    )
+    planner.config = _online_config()
+    planner._milp_worker = Mock()
+    planner._milp_idle_since = None
+    planner._milp_idle_released = False
+
+    planner.on_scheduler_busy()
+    planner.on_scheduler_idle()
+
+    planner._milp_worker.suspend.assert_not_called()
+    planner._milp_worker.resume.assert_not_called()
+
+
+def test_idle_sleeper_forces_worker_resume_before_scheduler_parks():
+    planner = ReplaySSMClusterOnlinePlannerRuntime.__new__(
+        ReplaySSMClusterOnlinePlannerRuntime
+    )
+    planner.config = replace(_online_config(), milp_idle_grace_seconds=1.0)
+    planner._milp_worker = Mock()
+    planner._milp_idle_since = None
+    planner._milp_idle_released = False
+
+    planner.on_scheduler_busy()
+    planner.on_scheduler_idle(force=True)
+
+    planner._milp_worker.resume.assert_called_once_with()
 
 
 def test_seed_registration_defers_full_telemetry_refresh_until_read():

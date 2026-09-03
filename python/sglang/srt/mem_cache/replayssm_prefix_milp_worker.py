@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import signal
 import socket
 import subprocess
 import sys
@@ -33,6 +34,9 @@ class ReplaySSMMILPWorkerTelemetry:
     ready: bool = False
     inflight: bool = False
     pending: bool = False
+    suspended: bool = False
+    suspends: int = 0
+    resumes: int = 0
     last_snapshot_epoch: int = 0
     last_status: str = "none"
     last_solve_ms: float = 0.0
@@ -84,6 +88,7 @@ class ReplaySSMMILPWorkerClient:
         self.telemetry.worker_pid = process.pid
         self.telemetry.ready = False
         self.telemetry.inflight = False
+        self.telemetry.suspended = False
 
     def submit(self, snapshot: ReplaySSMMILPPlanningSnapshot) -> None:
         if self._closed:
@@ -141,6 +146,28 @@ class ReplaySSMMILPWorkerClient:
     def internal_state(self) -> dict:
         return asdict(self.telemetry)
 
+    def suspend(self) -> None:
+        """Pause worker CPU execution without discarding in-flight solve state."""
+        if self._closed or self.telemetry.suspended:
+            return
+        self._ensure_alive()
+        process = self._process
+        if process is None or process.poll() is not None:
+            return
+        os.kill(process.pid, signal.SIGSTOP)
+        self.telemetry.suspended = True
+        self.telemetry.suspends += 1
+
+    def resume(self) -> None:
+        """Resume a worker previously paused by ``suspend``."""
+        if self._closed or not self.telemetry.suspended:
+            return
+        process = self._process
+        if process is not None and process.poll() is None:
+            os.kill(process.pid, signal.SIGCONT)
+            self.telemetry.resumes += 1
+        self.telemetry.suspended = False
+
     def shutdown(self) -> None:
         if self._closed:
             return
@@ -149,6 +176,10 @@ class ReplaySSMMILPWorkerClient:
         process = self._process
         connection = self._connection
         if process is not None and process.poll() is None:
+            if self.telemetry.suspended:
+                os.kill(process.pid, signal.SIGCONT)
+                self.telemetry.resumes += 1
+                self.telemetry.suspended = False
             try:
                 if connection is not None:
                     connection.send(("stop", None))
@@ -172,6 +203,7 @@ class ReplaySSMMILPWorkerClient:
         self.telemetry.ready = False
         self.telemetry.inflight = False
         self.telemetry.pending = False
+        self.telemetry.suspended = False
         self._inflight_started = None
 
     def _dispatch_if_possible(self) -> None:
@@ -204,6 +236,7 @@ class ReplaySSMMILPWorkerClient:
         self._process = None
         self.telemetry.ready = False
         self.telemetry.inflight = False
+        self.telemetry.suspended = False
         self._inflight_started = None
         if self._restart_count >= self.config.restart_limit:
             self.telemetry.last_status = "disabled"

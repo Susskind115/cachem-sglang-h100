@@ -150,6 +150,8 @@ class ReplaySSMClusterOnlinePlannerRuntime:
         self._milp_last_submitted_fingerprint = None
         self._milp_last_submitted_topology = None
         self._milp_last_submit_control_epoch = -(1 << 60)
+        self._milp_idle_since = None
+        self._milp_idle_released = False
         self._milp_worker = None
         if self._milp_shadow or self._milp_advisory:
             self._milp_worker = ReplaySSMMILPWorkerClient(
@@ -173,6 +175,8 @@ class ReplaySSMClusterOnlinePlannerRuntime:
         self._milp_last_submitted_fingerprint = None
         self._milp_last_submitted_topology = None
         self._milp_last_submit_control_epoch = -(1 << 60)
+        self._milp_idle_since = None
+        self._milp_idle_released = False
         if self._milp_worker is not None:
             self._milp_worker.invalidate_pending()
 
@@ -615,6 +619,34 @@ class ReplaySSMClusterOnlinePlannerRuntime:
         )
         for result in results:
             self._handle_milp_result(result)
+
+    def on_scheduler_busy(self) -> None:
+        worker = self._milp_worker
+        if worker is None or self.config.milp_idle_grace_seconds <= 0:
+            return
+        self._milp_idle_since = None
+        self._milp_idle_released = False
+        worker.suspend()
+
+    def on_scheduler_idle(self, *, force: bool = False) -> None:
+        worker = self._milp_worker
+        if worker is None or self.config.milp_idle_grace_seconds <= 0:
+            return
+        now = time.monotonic()
+        if self._milp_idle_since is None:
+            self._milp_idle_since = now
+            if not force:
+                return
+        if (
+            not self._milp_idle_released
+            and (
+                force
+                or now - self._milp_idle_since
+                >= self.config.milp_idle_grace_seconds
+            )
+        ):
+            worker.resume()
+            self._milp_idle_released = True
 
     def _submit_milp_shadow(self, clusters) -> None:
         worker = self._milp_worker

@@ -2825,6 +2825,11 @@ class ServerArgs:
         "CPU thread limit for the owned asynchronous MILP worker.",
         NS("exec.mamba"),
     ] = 8
+    linear_replayssm_planner_milp_idle_grace_ms: A[
+        float,
+        "Continuous scheduler-idle time before a suspended MILP worker may resume.",
+        NS("exec.mamba"),
+    ] = 0.0
     linear_replayssm_planner_milp_small_problem_limit: A[
         int,
         "Placement-variable estimate selecting the short MILP deadline.",
@@ -6737,6 +6742,8 @@ class ServerArgs:
                     self.linear_replayssm_planner_milp_max_snapshot_age_epochs,
                 ) < 1:
                     raise ValueError("MILP worker limits must be positive")
+                if self.linear_replayssm_planner_milp_idle_grace_ms < 0:
+                    raise ValueError("MILP idle grace must be non-negative")
                 if min(
                     self.linear_replayssm_planner_milp_small_time_limit_ms,
                     self.linear_replayssm_planner_milp_medium_time_limit_ms,

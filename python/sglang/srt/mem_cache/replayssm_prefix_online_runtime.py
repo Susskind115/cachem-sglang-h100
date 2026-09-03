@@ -91,6 +91,7 @@ class ReplaySSMOnlinePlannerRuntimeConfig:
     sample_replan_thresholds: tuple[int, ...] = (1, 2, 4, 8)
     pressure_min_sample_mass: float = 2.0
     milp_thread_count: int = 8
+    milp_idle_grace_seconds: float = 0.0
     milp_small_problem_limit: int = 256
     milp_small_time_limit_seconds: float = 0.5
     milp_medium_time_limit_seconds: float = 3.5
@@ -160,6 +161,11 @@ class ReplaySSMOnlinePlannerRuntimeConfig:
             self.milp_max_snapshot_age_epochs,
         ) < 1:
             raise ValueError("MILP worker limits must be positive")
+        if (
+            not math.isfinite(self.milp_idle_grace_seconds)
+            or self.milp_idle_grace_seconds < 0
+        ):
+            raise ValueError("MILP idle grace must be finite and non-negative")
         if (
             not math.isfinite(self.milp_small_time_limit_seconds)
             or not math.isfinite(self.milp_medium_time_limit_seconds)

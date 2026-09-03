@@ -1294,6 +1294,9 @@ class Scheduler(
                     args.linear_replayssm_planner_hard_deadline_ms
                 ),
                 milp_thread_count=args.linear_replayssm_planner_milp_threads,
+                milp_idle_grace_seconds=(
+                    args.linear_replayssm_planner_milp_idle_grace_ms / 1000
+                ),
                 milp_small_problem_limit=(
                     args.linear_replayssm_planner_milp_small_problem_limit
                 ),
@@ -3808,6 +3811,11 @@ class Scheduler(
         """Run a batch."""
         self.forward_ct += 1
         if self.replayssm_online_planner is not None:
+            on_scheduler_busy = getattr(
+                self.replayssm_online_planner, "on_scheduler_busy", None
+            )
+            if on_scheduler_busy is not None:
+                on_scheduler_busy()
             poll_async = getattr(self.replayssm_online_planner, "poll_async", None)
             if poll_async is not None:
                 poll_async()
@@ -4269,6 +4277,13 @@ class Scheduler(
 
         if not self.is_fully_idle():
             return
+
+        if self.replayssm_online_planner is not None:
+            on_scheduler_idle = getattr(
+                self.replayssm_online_planner, "on_scheduler_idle", None
+            )
+            if on_scheduler_idle is not None:
+                on_scheduler_idle(force=self.idle_sleeper is not None)
 
         if self.enable_unified_memory:
             try:
