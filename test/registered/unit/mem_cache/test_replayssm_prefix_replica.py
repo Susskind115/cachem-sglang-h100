@@ -1166,6 +1166,7 @@ def test_prefix_runtime_server_args_accept_all_state_control_policy():
         "planner_v3_cluster",
         "planner_v3_cluster_milp_shadow",
         "planner_v3_cluster_milp_advisory",
+        "planner_v3_cluster_milp_authoritative",
     ],
 )
 def test_prefix_runtime_server_args_validate_online_planner_controls(policy):

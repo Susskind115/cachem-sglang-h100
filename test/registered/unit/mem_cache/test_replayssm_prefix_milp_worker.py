@@ -6,10 +6,15 @@ from sglang.srt.mem_cache.replayssm_prefix_cluster_planner import (
     ReplaySSMClusterPath,
 )
 from sglang.srt.mem_cache.replayssm_prefix_milp_protocol import (
+    ReplaySSMLatencyProfilePoint,
+    ReplaySSMMILPClusterCandidate,
     ReplaySSMMILPClusterSnapshot,
     ReplaySSMMILPPartialTarget,
     ReplaySSMMILPPlanningSnapshot,
+    ReplaySSMMILPRequestTarget,
     ReplaySSMMILPWorkerConfig,
+    estimate_profile_latency,
+    evaluate_latency_candidate,
 )
 from sglang.srt.mem_cache.replayssm_prefix_milp_solver import solve_snapshot
 from sglang.srt.mem_cache.replayssm_prefix_milp_worker import (
@@ -103,6 +108,164 @@ def test_milp_backend_places_exact_partial_factor_span():
     assert len(result.candidates[0].factor_edges[0][1]) == 71
 
 
+def test_latency_profile_interpolates_recovery_factor_and_suffix_axes():
+    points = tuple(
+        ReplaySSMLatencyProfilePoint(recovery, factor, suffix, False, latency)
+        for recovery, factor, suffix, latency in (
+            (16, 0, 64, 20.0),
+            (16, 16, 64, 12.0),
+            (32, 0, 64, 40.0),
+            (32, 32, 64, 16.0),
+            (16, 0, 128, 30.0),
+            (16, 16, 128, 22.0),
+            (32, 0, 128, 50.0),
+            (32, 32, 128, 26.0),
+        )
+    )
+
+    assert estimate_profile_latency(
+        points,
+        recovery_tokens=24,
+        factor_tokens=12,
+        new_tokens=96,
+        state_loaded=False,
+    ) == 27.0
+
+
+def _latency_snapshot(*, factor_budget: int, points, paths, targets, current_state):
+    return ReplaySSMMILPPlanningSnapshot(
+        snapshot_epoch=1,
+        control_epoch=1,
+        topology_hash="latency-v2",
+        cost_version=2,
+        clusters=(
+            ReplaySSMMILPClusterSnapshot(
+                "cluster",
+                paths,
+                current_state_prefixes=(current_state,),
+                request_targets=targets,
+            ),
+        ),
+        state_stride_blocks=4,
+        state_bytes=64,
+        factor_bytes=16,
+        hbm_budget_bytes=64 + factor_budget,
+        state_budget_bytes=64,
+        factor_budget_bytes=factor_budget,
+        state_load_ms=0.0,
+        factor_replay_ms=1.0,
+        recompute_ms=1.0,
+        state_admission_ms=1000.0,
+        objective_mode="latency_v2",
+        latency_profile=points,
+        time_limit_seconds=5.0,
+    )
+
+
+def test_latency_v2_prefers_factor_that_avoids_expensive_long_recompute():
+    shared = tuple(
+        tuple(range(index * 16, (index + 1) * 16)) for index in range(4)
+    )
+    short_tail = (tuple(range(1000, 1016)),)
+    long_tail = tuple(
+        tuple(range(2000 + index * 16, 2016 + index * 16)) for index in range(4)
+    )
+    short_path = ReplaySSMClusterPath(shared + short_tail, (0, 0, 0, 0, 0, 10))
+    long_path = ReplaySSMClusterPath(shared + long_tail, (0, 0, 0, 0, 0, 0, 0, 0, 1))
+    short_prefix = tuple(token for block in shared + short_tail for token in block)
+    long_prefix = tuple(token for block in shared + long_tail for token in block)
+    current_state = tuple(token for block in shared for token in block)
+    points = tuple(
+        ReplaySSMLatencyProfilePoint(recovery, factor, 0, True, latency)
+        for recovery, factor, latency in (
+            (16, 0, 5.0),
+            (16, 16, 5.0),
+            (64, 0, 100.0),
+            (64, 16, 40.0),
+            (64, 64, 20.0),
+        )
+    ) + tuple(
+        ReplaySSMLatencyProfilePoint(recovery, 0, 0, False, 1000.0)
+        for recovery in (80, 128)
+    )
+    snapshot = _latency_snapshot(
+        factor_budget=16,
+        points=points,
+        paths=(short_path, long_path),
+        targets=(
+            ReplaySSMMILPRequestTarget(short_prefix, 0, 10.0),
+            ReplaySSMMILPRequestTarget(long_prefix, 0, 1.0),
+        ),
+        current_state=current_state,
+    )
+
+    result = solve_snapshot(snapshot)
+
+    assert result.status == "optimal"
+    assert result.factor_count == 1
+    parent, child = result.candidates[0].factor_edges[0]
+    assert parent == current_state
+    assert child == current_state + long_tail[0]
+
+
+def test_latency_v2_can_stop_before_nonmonotonic_full_factor_coverage():
+    blocks = tuple(
+        tuple(range(index * 16, (index + 1) * 16)) for index in range(8)
+    )
+    path = ReplaySSMClusterPath(blocks, (0, 0, 0, 0, 0, 0, 0, 0, 1))
+    prefix = tuple(token for block in blocks for token in block)
+    current_state = tuple(token for block in blocks[:4] for token in block)
+    points = tuple(
+        ReplaySSMLatencyProfilePoint(64, factor, 0, True, latency)
+        for factor, latency in ((0, 100.0), (32, 20.0), (64, 40.0))
+    ) + (ReplaySSMLatencyProfilePoint(128, 0, 0, False, 1000.0),)
+    snapshot = _latency_snapshot(
+        factor_budget=64,
+        points=points,
+        paths=(path,),
+        targets=(ReplaySSMMILPRequestTarget(prefix, 0, 1.0),),
+        current_state=current_state,
+    )
+
+    result = solve_snapshot(snapshot)
+
+    assert result.status == "optimal"
+    assert result.factor_count == 2
+    assert result.expected_restore_ms == 20.0
+
+
+def test_latency_evaluator_does_not_credit_factor_after_a_chain_gap():
+    blocks = tuple(
+        tuple(range(index * 16, (index + 1) * 16)) for index in range(8)
+    )
+    prefix = tuple(token for block in blocks for token in block)
+    source = tuple(token for block in blocks[:4] for token in block)
+    cluster = ReplaySSMMILPClusterSnapshot(
+        "cluster",
+        (ReplaySSMClusterPath(blocks, (0, 0, 0, 0, 0, 0, 0, 0, 1)),),
+        request_targets=(ReplaySSMMILPRequestTarget(prefix, 0, 1.0),),
+    )
+    profile = tuple(
+        ReplaySSMLatencyProfilePoint(64, factor, 0, True, latency)
+        for factor, latency in ((0, 100.0), (16, 80.0), (64, 20.0))
+    )
+    candidate = ReplaySSMMILPClusterCandidate(
+        "cluster",
+        (source,),
+        ((prefix[:80], prefix[:96]),),
+    )
+
+    cost = evaluate_latency_candidate(
+        cluster,
+        candidate,
+        profile=profile,
+        state_load_ms=0.0,
+        joint_recompute_ms_per_token=1.0,
+    )
+
+    assert cost == 164.0
+
+
 def test_worker_coalesces_to_latest_before_ready_and_shuts_down():
     client = ReplaySSMMILPWorkerClient(
         ReplaySSMMILPWorkerConfig(thread_count=2, shutdown_timeout_seconds=5)
@@ -143,7 +306,7 @@ def test_worker_keeps_inflight_and_coalesces_waiting_snapshots():
         client.shutdown()
 
 
-def test_worker_suspends_inflight_solve_until_resumed():
+def test_worker_keeps_new_snapshot_pending_while_suspended():
     client = ReplaySSMMILPWorkerClient(
         ReplaySSMMILPWorkerConfig(thread_count=1, shutdown_timeout_seconds=5)
     )
@@ -155,7 +318,8 @@ def test_worker_suspends_inflight_solve_until_resumed():
         time.sleep(0.05)
 
         assert client.telemetry.suspended
-        assert client.telemetry.inflight
+        assert not client.telemetry.inflight
+        assert client.telemetry.pending
         assert client.poll() == ()
         assert client.telemetry.completed == 0
 
@@ -166,6 +330,28 @@ def test_worker_suspends_inflight_solve_until_resumed():
         assert client.telemetry.suspends == 1
         assert client.telemetry.resumes == 1
         assert not client.telemetry.suspended
+    finally:
+        client.shutdown()
+
+
+def test_worker_resumes_snapshot_that_was_already_inflight():
+    client = ReplaySSMMILPWorkerClient(
+        ReplaySSMMILPWorkerConfig(thread_count=1, shutdown_timeout_seconds=5)
+    )
+    try:
+        client.start()
+        _wait_for(client, lambda _values: client.telemetry.ready)
+        client.submit(_snapshot(8))
+        assert client.telemetry.inflight
+        client.suspend()
+        time.sleep(0.05)
+
+        assert client.telemetry.inflight
+        assert client.poll() == ()
+
+        client.resume()
+        results = _wait_for(client, lambda values: len(values) == 1)
+        assert [result.snapshot_epoch for result in results] == [8]
     finally:
         client.shutdown()
 

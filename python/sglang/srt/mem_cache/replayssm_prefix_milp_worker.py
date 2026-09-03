@@ -167,6 +167,7 @@ class ReplaySSMMILPWorkerClient:
             os.kill(process.pid, signal.SIGCONT)
             self.telemetry.resumes += 1
         self.telemetry.suspended = False
+        self._dispatch_if_possible()
 
     def shutdown(self) -> None:
         if self._closed:
@@ -209,6 +210,7 @@ class ReplaySSMMILPWorkerClient:
     def _dispatch_if_possible(self) -> None:
         if (
             not self.telemetry.ready
+            or self.telemetry.suspended
             or self.telemetry.inflight
             or self._pending_snapshot is None
             or self._connection is None

@@ -1119,6 +1119,7 @@ class Scheduler(
             "planner_v3_cluster",
             "planner_v3_cluster_milp_shadow",
             "planner_v3_cluster_milp_advisory",
+            "planner_v3_cluster_milp_authoritative",
         ):
             return
         runtime = getattr(self.req_to_token_pool, "replayssm_prefix_runtime", None)
@@ -1127,6 +1128,9 @@ class Scheduler(
 
         from sglang.srt.mem_cache.replayssm_prefix_bootstrap import (
             replayssm_runtime_compatibility,
+        )
+        from sglang.srt.mem_cache.replayssm_prefix_latency_profile import (
+            load_replayssm_latency_profile,
         )
         from sglang.srt.mem_cache.replayssm_prefix_online_runtime import (
             ReplaySSMOnlinePlannerRuntime,
@@ -1137,6 +1141,7 @@ class Scheduler(
             "planner_v3_cluster",
             "planner_v3_cluster_milp_shadow",
             "planner_v3_cluster_milp_advisory",
+            "planner_v3_cluster_milp_authoritative",
         ):
             from sglang.srt.mem_cache.replayssm_prefix_cluster_online_runtime import (
                 ReplaySSMClusterOnlinePlannerRuntime,
@@ -1219,17 +1224,27 @@ class Scheduler(
         compatibility = replayssm_runtime_compatibility(
             self.server_args, self.model_config, self.ps
         )
+        milp_latency_profile = (
+            ()
+            if args.linear_replayssm_planner_milp_latency_profile is None
+            else load_replayssm_latency_profile(
+                args.linear_replayssm_planner_milp_latency_profile
+            )
+        )
         planner_extra = (
             {
                 "milp_shadow": policy == "planner_v3_cluster_milp_shadow",
                 "milp_advisory": policy
                 == "planner_v3_cluster_milp_advisory",
+                "milp_authoritative": policy
+                == "planner_v3_cluster_milp_authoritative",
             }
             if policy
             in (
                 "planner_v3_cluster",
                 "planner_v3_cluster_milp_shadow",
                 "planner_v3_cluster_milp_advisory",
+                "planner_v3_cluster_milp_authoritative",
             )
             else {}
         )
@@ -1320,6 +1335,22 @@ class Scheduler(
                 ),
                 milp_partial_factor_min_observations=(
                     args.linear_replayssm_planner_milp_partial_factor_min_observations
+                ),
+                milp_objective_mode=(
+                    args.linear_replayssm_planner_milp_objective
+                ),
+                milp_latency_profile=milp_latency_profile,
+                milp_state_retirement_ms=(
+                    args.linear_replayssm_planner_milp_state_retirement_ms
+                ),
+                milp_factor_retirement_ms=(
+                    args.linear_replayssm_planner_milp_factor_retirement_ms
+                ),
+                milp_joint_recompute_ms_per_token=(
+                    args.linear_replayssm_planner_milp_joint_recompute_ms_per_token
+                ),
+                milp_deferred_min_tokens=(
+                    args.linear_replayssm_planner_milp_deferred_min_tokens
                 ),
             ),
             **planner_extra,

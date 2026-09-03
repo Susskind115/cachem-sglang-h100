@@ -66,6 +66,22 @@ class ReplaySSMPrefixStateBinding:
 
 
 @dataclass(frozen=True)
+class ReplaySSMDeferredPrefixBinding:
+    """Logical target reconstructed from an earlier Planner-owned State."""
+
+    target: ReplaySSMPrefixStateBinding
+    source: ReplaySSMPrefixStateBinding
+
+    def __post_init__(self) -> None:
+        if self.target.compatibility != self.source.compatibility:
+            raise ValueError("deferred prefix bindings must be compatible")
+        if self.target.node.namespace != self.source.node.namespace:
+            raise ValueError("deferred prefix bindings must share a namespace")
+        if self.target.node.token_length <= self.source.node.token_length:
+            raise ValueError("deferred prefix target must follow its source State")
+
+
+@dataclass(frozen=True)
 class ReplaySSMRadixRetirementResult:
     retired: tuple[ReplaySSMPrefixStateBinding, ...] = ()
     blocked: tuple[ReplaySSMPrefixStateBinding, ...] = ()

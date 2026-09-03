@@ -13,6 +13,8 @@ from sglang.srt.mem_cache.replayssm_prefix_milp_protocol import (
     ReplaySSMMILPClusterCandidate,
     ReplaySSMMILPPlanningResult,
     ReplaySSMMILPPlanningSnapshot,
+    estimate_profile_latency,
+    evaluate_latency_candidate,
 )
 
 
@@ -29,6 +31,7 @@ class _Problem:
     namespace: str
     nodes: tuple[_Node, ...]
     demands: tuple[tuple[int, float], ...]
+    request_demands: tuple[tuple[int, int, float], ...]
     current_state_prefixes: frozenset[tuple[int, ...]]
     current_factor_edges: frozenset[
         tuple[tuple[int, ...], tuple[int, ...]]
@@ -36,6 +39,14 @@ class _Problem:
 
 
 def solve_snapshot(
+    snapshot: ReplaySSMMILPPlanningSnapshot,
+) -> ReplaySSMMILPPlanningResult:
+    if snapshot.objective_mode == "latency_v2":
+        return _solve_latency_snapshot(snapshot)
+    return _solve_cost_snapshot(snapshot)
+
+
+def _solve_cost_snapshot(
     snapshot: ReplaySSMMILPPlanningSnapshot,
 ) -> ReplaySSMMILPPlanningResult:
     problems = tuple(_build_problem(cluster) for cluster in snapshot.clusters)
@@ -300,6 +311,346 @@ def solve_snapshot(
     )
 
 
+def _solve_latency_snapshot(
+    snapshot: ReplaySSMMILPPlanningSnapshot,
+) -> ReplaySSMMILPPlanningResult:
+    problems = tuple(_build_problem(cluster) for cluster in snapshot.clusters)
+    variable_names = []
+    objective = []
+    objective_offset = 0.0
+
+    def add_variable(name, coefficient=0.0):
+        index = len(variable_names)
+        variable_names.append(name)
+        objective.append(float(coefficient))
+        return index
+
+    rows: list[dict[int, float]] = []
+    lower: list[float] = []
+    upper: list[float] = []
+
+    def constrain(coefficients, lb=-np.inf, ub=np.inf):
+        rows.append(dict(coefficients))
+        lower.append(float(lb))
+        upper.append(float(ub))
+
+    state_vars = {}
+    factor_vars = {}
+    candidates_by_problem = []
+    for problem_index, problem in enumerate(problems):
+        states, factors = _placement_candidates(
+            problem.nodes,
+            problem.demands,
+            snapshot.state_stride_blocks,
+            problem.current_state_prefixes,
+        )
+        candidates_by_problem.append((states, factors))
+        for node in states:
+            prefix = problem.nodes[node].prefix_tokens
+            current = prefix in problem.current_state_prefixes
+            coefficient = (
+                -snapshot.state_retirement_ms
+                if current
+                else snapshot.state_admission_ms
+            )
+            if current:
+                objective_offset += snapshot.state_retirement_ms
+            state_vars[problem_index, node] = add_variable(
+                ("state", problem_index, node), coefficient
+            )
+        for edge in factors:
+            parent = problem.nodes[edge].parent_id
+            assert parent is not None
+            logical_edge = (
+                problem.nodes[parent].prefix_tokens,
+                problem.nodes[edge].prefix_tokens,
+            )
+            current = logical_edge in problem.current_factor_edges
+            coefficient = (
+                -snapshot.factor_retirement_ms
+                if current
+                else snapshot.factor_admission_ms
+            )
+            if current:
+                objective_offset += snapshot.factor_retirement_ms
+            factor_vars[problem_index, edge] = add_variable(
+                ("factor", problem_index, edge),
+                coefficient + problem.nodes[edge].depth_blocks * 1e-6,
+            )
+        for edge in factors:
+            parent = problem.nodes[edge].parent_id
+            assert parent is not None
+            usable_states = [
+                state
+                for state in states
+                if _is_ancestor(problem.nodes, state, parent)
+            ]
+            coefficients = {factor_vars[problem_index, edge]: 1.0}
+            coefficients.update(
+                {
+                    state_vars[problem_index, state]: -1.0
+                    for state in usable_states
+                }
+            )
+            constrain(coefficients, ub=0.0)
+
+        for target_index, (target, suffix_tokens, demand) in enumerate(
+            problem.request_demands
+        ):
+            sources = [0] + [
+                state
+                for state in states
+                if _is_ancestor(problem.nodes, state, target)
+            ]
+            source_vars = {}
+            for source in sources:
+                recovery_tokens = len(problem.nodes[target].prefix_tokens) - len(
+                    problem.nodes[source].prefix_tokens
+                )
+                source_var = add_variable(
+                    ("source", problem_index, target_index, source),
+                    demand
+                    * estimate_profile_latency(
+                        snapshot.latency_profile,
+                        recovery_tokens=recovery_tokens,
+                        factor_tokens=0,
+                        new_tokens=suffix_tokens,
+                        state_loaded=source != 0,
+                    )
+                    + (demand * snapshot.state_load_ms if source != 0 else 0.0),
+                )
+                objective[source_var] += (
+                    demand
+                    * recovery_tokens
+                    * snapshot.joint_recompute_ms_per_token
+                )
+                source_vars[source] = source_var
+                if source != 0:
+                    constrain(
+                        {
+                            source_var: 1.0,
+                            state_vars[problem_index, source]: -1.0,
+                        },
+                        ub=0.0,
+                    )
+                full_uses = []
+                previous_reachable = source_var
+                for edge in _path_after(problem.nodes, source, target):
+                    factor_var = factor_vars.get((problem_index, edge))
+                    if factor_var is None:
+                        break
+                    use = add_variable(
+                        ("latency_factor_use", problem_index, target_index, source, edge)
+                    )
+                    constrain({use: 1.0, factor_var: -1.0}, ub=0.0)
+                    constrain({use: 1.0, previous_reachable: -1.0}, ub=0.0)
+                    constrain(
+                        {use: 1.0, factor_var: -1.0, previous_reachable: -1.0},
+                        lb=-1.0,
+                    )
+                    edge_tokens = len(problem.nodes[edge].prefix_tokens) - len(
+                        problem.nodes[problem.nodes[edge].parent_id].prefix_tokens
+                    )
+                    if edge_tokens == 16:
+                        full_uses.append(use)
+                    else:
+                        partial_cost = estimate_profile_latency(
+                            snapshot.latency_profile,
+                            recovery_tokens=recovery_tokens,
+                            factor_tokens=edge_tokens,
+                            new_tokens=suffix_tokens,
+                            state_loaded=source != 0,
+                        )
+                        base_cost = estimate_profile_latency(
+                            snapshot.latency_profile,
+                            recovery_tokens=recovery_tokens,
+                            factor_tokens=0,
+                            new_tokens=suffix_tokens,
+                            state_loaded=source != 0,
+                        )
+                        objective[use] = demand * (partial_cost - base_cost)
+                    objective[use] -= (
+                        demand
+                        * edge_tokens
+                        * snapshot.joint_recompute_ms_per_token
+                    )
+                    previous_reachable = use
+                unary = []
+                previous = estimate_profile_latency(
+                    snapshot.latency_profile,
+                    recovery_tokens=recovery_tokens,
+                    factor_tokens=0,
+                    new_tokens=suffix_tokens,
+                    state_loaded=source != 0,
+                )
+                for count in range(1, len(full_uses) + 1):
+                    current = estimate_profile_latency(
+                        snapshot.latency_profile,
+                        recovery_tokens=recovery_tokens,
+                        factor_tokens=min(recovery_tokens, count * 16),
+                        new_tokens=suffix_tokens,
+                        state_loaded=source != 0,
+                    )
+                    unary_var = add_variable(
+                        ("latency_unary", problem_index, target_index, source, count),
+                        demand * (current - previous),
+                    )
+                    unary.append(unary_var)
+                    constrain({unary_var: 1.0, source_var: -1.0}, ub=0.0)
+                    if len(unary) > 1:
+                        constrain({unary[-1]: 1.0, unary[-2]: -1.0}, ub=0.0)
+                    previous = current
+                if full_uses:
+                    coefficients = {variable: 1.0 for variable in unary}
+                    for variable in full_uses:
+                        coefficients[variable] = coefficients.get(variable, 0.0) - 1.0
+                    constrain(coefficients, lb=0.0, ub=0.0)
+            constrain(
+                {variable: 1.0 for variable in source_vars.values()},
+                lb=1.0,
+                ub=1.0,
+            )
+
+    constrain(
+        {variable: snapshot.state_bytes for variable in state_vars.values()},
+        ub=snapshot.state_budget_bytes,
+    )
+    constrain(
+        {variable: snapshot.factor_bytes for variable in factor_vars.values()},
+        ub=snapshot.factor_budget_bytes,
+    )
+    constrain(
+        {
+            **{variable: snapshot.state_bytes for variable in state_vars.values()},
+            **{variable: snapshot.factor_bytes for variable in factor_vars.values()},
+        },
+        ub=snapshot.hbm_budget_bytes,
+    )
+    constrain(
+        {variable: 1.0 for variable in state_vars.values()},
+        ub=snapshot.state_budget_bytes // snapshot.state_bytes,
+    )
+    constrain(
+        {variable: 1.0 for variable in factor_vars.values()},
+        ub=snapshot.factor_budget_bytes // snapshot.factor_bytes,
+    )
+
+    row_indices = []
+    column_indices = []
+    matrix_values = []
+    for row_index, row in enumerate(rows):
+        for column, value in row.items():
+            row_indices.append(row_index)
+            column_indices.append(column)
+            matrix_values.append(value)
+    matrix = coo_array(
+        (matrix_values, (row_indices, column_indices)),
+        shape=(len(rows), len(variable_names)),
+    ).tocsr()
+    started = time.perf_counter()
+    result = milp(
+        c=np.asarray(objective),
+        integrality=np.ones(len(variable_names), dtype=np.uint8),
+        bounds=Bounds(np.zeros(len(variable_names)), np.ones(len(variable_names))),
+        constraints=LinearConstraint(matrix, np.asarray(lower), np.asarray(upper)),
+        options={
+            "time_limit": snapshot.time_limit_seconds,
+            "mip_rel_gap": 0.0,
+            "presolve": True,
+        },
+    )
+    solve_ms = (time.perf_counter() - started) * 1000
+    values_by_name = (
+        {}
+        if result.x is None
+        else {name: result.x[index] for index, name in enumerate(variable_names)}
+    )
+    candidates = []
+    state_count = 0
+    factor_count = 0
+    for problem_index, problem in enumerate(problems):
+        states, factors = candidates_by_problem[problem_index]
+        selected_states = tuple(
+            state
+            for state in states
+            if values_by_name.get(("state", problem_index, state), 0.0) > 0.5
+        )
+        selected_factors = tuple(
+            edge
+            for edge in factors
+            if values_by_name.get(("factor", problem_index, edge), 0.0) > 0.5
+        )
+        state_count += len(selected_states)
+        factor_count += len(selected_factors)
+        candidates.append(
+            ReplaySSMMILPClusterCandidate(
+                namespace=problem.namespace,
+                state_prefixes=tuple(
+                    sorted(
+                        (problem.nodes[node].prefix_tokens for node in selected_states),
+                        key=_prefix_key,
+                    )
+                ),
+                factor_edges=tuple(
+                    sorted(
+                        (
+                            (
+                                problem.nodes[problem.nodes[edge].parent_id].prefix_tokens,
+                                problem.nodes[edge].prefix_tokens,
+                            )
+                            for edge in selected_factors
+                        ),
+                        key=lambda edge: (_prefix_key(edge[0]), _prefix_key(edge[1])),
+                    )
+                ),
+            )
+        )
+    expected_restore = sum(
+        evaluate_latency_candidate(
+            cluster,
+            candidate,
+            profile=snapshot.latency_profile,
+            state_load_ms=snapshot.state_load_ms,
+            joint_recompute_ms_per_token=snapshot.joint_recompute_ms_per_token,
+        )
+        for cluster, candidate in zip(snapshot.clusters, candidates, strict=True)
+    )
+    churn = _evaluate_churn(problems, candidates, snapshot)
+    raw_objective = float("inf") if result.fun is None else float(result.fun)
+    objective_value = raw_objective + objective_offset
+    dual_bound = getattr(result, "mip_dual_bound", None)
+    relative_gap = getattr(result, "mip_gap", None)
+    statuses = {
+        0: "optimal",
+        1: "limit",
+        2: "infeasible",
+        3: "unbounded",
+        4: "error",
+    }
+    return ReplaySSMMILPPlanningResult(
+        snapshot_epoch=snapshot.snapshot_epoch,
+        control_epoch=snapshot.control_epoch,
+        topology_hash=snapshot.topology_hash,
+        cost_version=snapshot.cost_version,
+        status=statuses.get(result.status, f"status_{result.status}"),
+        success=bool(result.x is not None and result.status in (0, 1)),
+        priced_objective_ms=objective_value,
+        expected_restore_ms=expected_restore,
+        admission_ms=churn,
+        lower_bound_ms=(
+            objective_value
+            if dual_bound is None
+            else float(dual_bound) + objective_offset
+        ),
+        relative_gap=float("inf") if relative_gap is None else float(relative_gap),
+        solve_ms=solve_ms,
+        candidates=tuple(candidates),
+        state_count=state_count,
+        factor_count=factor_count,
+        message=str(result.message),
+    )
+
+
 def _build_problem(cluster) -> _Problem:
     nodes = [_Node(0, None, 0, ())]
     children: dict[int, dict[tuple[int, ...], int]] = {0: {}}
@@ -341,10 +692,25 @@ def _build_problem(cluster) -> _Problem:
         elif nodes[child].parent_id != parent:
             raise ValueError("MILP partial target has inconsistent parent")
         demands[child] = demands.get(child, 0.0) + partial.demand
+    if cluster.request_targets:
+        request_demands = []
+        request_totals: dict[int, float] = {}
+        for target in cluster.request_targets:
+            node = prefix_to_node.get(target.prefix)
+            if node is None:
+                raise ValueError("MILP request target is outside the block Trie")
+            request_demands.append((node, target.suffix_tokens, target.demand))
+            request_totals[node] = request_totals.get(node, 0.0) + target.demand
+        demands = request_totals
+    else:
+        request_demands = [
+            (node, 0, demand) for node, demand in sorted(demands.items())
+        ]
     return _Problem(
         namespace=cluster.namespace,
         nodes=tuple(nodes),
         demands=tuple(sorted(demands.items())),
+        request_demands=tuple(request_demands),
         current_state_prefixes=frozenset(cluster.current_state_prefixes),
         current_factor_edges=frozenset(cluster.current_factor_edges),
     )
@@ -430,6 +796,26 @@ def _evaluate_admission(problems, candidates, snapshot):
         )
         total += snapshot.factor_admission_ms * len(
             set(candidate.factor_edges) - problem.current_factor_edges
+        )
+    return total
+
+
+def _evaluate_churn(problems, candidates, snapshot):
+    total = 0.0
+    for problem, candidate in zip(problems, candidates, strict=True):
+        candidate_states = set(candidate.state_prefixes)
+        candidate_factors = set(candidate.factor_edges)
+        total += snapshot.state_admission_ms * len(
+            candidate_states - problem.current_state_prefixes
+        )
+        total += snapshot.factor_admission_ms * len(
+            candidate_factors - problem.current_factor_edges
+        )
+        total += snapshot.state_retirement_ms * len(
+            problem.current_state_prefixes - candidate_states
+        )
+        total += snapshot.factor_retirement_ms * len(
+            problem.current_factor_edges - candidate_factors
         )
     return total
 

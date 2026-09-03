@@ -69,6 +69,7 @@ class InsertParams:
     mamba_recovery_bundle: Optional[Any] = None
     mamba_virtual_state: Optional[Any] = None
     mamba_prefix_state_binding: Optional[Any] = None
+    mamba_deferred_prefix_binding: Optional[Any] = None
     mamba_planner_managed: bool = False
 
     # SWA specific

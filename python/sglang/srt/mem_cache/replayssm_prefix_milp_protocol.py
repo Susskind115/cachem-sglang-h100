@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 from sglang.srt.mem_cache.replayssm_prefix_cluster_planner import (
@@ -28,6 +29,42 @@ class ReplaySSMMILPPartialTarget:
 
 
 @dataclass(frozen=True)
+class ReplaySSMMILPRequestTarget:
+    """One observed reuse endpoint and the uncached suffix that followed it."""
+
+    prefix: tuple[int, ...]
+    suffix_tokens: int
+    demand: float
+
+    def __post_init__(self) -> None:
+        if not self.prefix:
+            raise ValueError("MILP request target prefix must be non-empty")
+        if self.suffix_tokens < 0:
+            raise ValueError("MILP request target suffix must be non-negative")
+        if not math.isfinite(self.demand) or self.demand <= 0:
+            raise ValueError("MILP request target demand must be finite and positive")
+
+
+@dataclass(frozen=True)
+class ReplaySSMLatencyProfilePoint:
+    """Measured latency for one fused recovery and new-prefill shape."""
+
+    recovery_tokens: int
+    factor_tokens: int
+    new_tokens: int
+    state_loaded: bool
+    latency_ms: float
+
+    def __post_init__(self) -> None:
+        if min(self.recovery_tokens, self.factor_tokens, self.new_tokens) < 0:
+            raise ValueError("latency profile token counts must be non-negative")
+        if self.factor_tokens > self.recovery_tokens:
+            raise ValueError("Factor coverage cannot exceed recovery tokens")
+        if not math.isfinite(self.latency_ms) or self.latency_ms < 0:
+            raise ValueError("latency profile cost must be finite and non-negative")
+
+
+@dataclass(frozen=True)
 class ReplaySSMMILPClusterSnapshot:
     namespace: str
     paths: tuple[ReplaySSMClusterPath, ...]
@@ -36,6 +73,7 @@ class ReplaySSMMILPClusterSnapshot:
         tuple[tuple[int, ...], tuple[int, ...]], ...
     ] = ()
     partial_targets: tuple[ReplaySSMMILPPartialTarget, ...] = ()
+    request_targets: tuple[ReplaySSMMILPRequestTarget, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -57,6 +95,11 @@ class ReplaySSMMILPPlanningSnapshot:
     state_admission_ms: float = 0.0
     factor_admission_ms: float = 0.0
     time_limit_seconds: float = 3.5
+    objective_mode: str = "cost_v1"
+    latency_profile: tuple[ReplaySSMLatencyProfilePoint, ...] = ()
+    state_retirement_ms: float = 0.0
+    factor_retirement_ms: float = 0.0
+    joint_recompute_ms_per_token: float = 0.0
 
     def __post_init__(self) -> None:
         if self.snapshot_epoch < 1 or self.control_epoch < 0:
@@ -79,10 +122,17 @@ class ReplaySSMMILPPlanningSnapshot:
             self.recompute_ms,
             self.state_admission_ms,
             self.factor_admission_ms,
+            self.state_retirement_ms,
+            self.factor_retirement_ms,
+            self.joint_recompute_ms_per_token,
         ) < 0:
             raise ValueError("MILP costs must be non-negative")
         if self.time_limit_seconds <= 0:
             raise ValueError("MILP time limit must be positive")
+        if self.objective_mode not in ("cost_v1", "latency_v2"):
+            raise ValueError("MILP objective must be cost_v1 or latency_v2")
+        if self.objective_mode == "latency_v2" and not self.latency_profile:
+            raise ValueError("latency_v2 requires a non-empty latency profile")
 
 
 @dataclass(frozen=True)
@@ -201,3 +251,146 @@ def evaluate_milp_candidate(
             best = min(best, costs[len(target)])
         total += demand * best
     return total
+
+
+def estimate_profile_latency(
+    points: tuple[ReplaySSMLatencyProfilePoint, ...],
+    *,
+    recovery_tokens: int,
+    factor_tokens: int,
+    new_tokens: int,
+    state_loaded: bool,
+) -> float:
+    """Interpolate a measured latency surface with bounded edge extrapolation."""
+    if not points:
+        raise ValueError("latency profile is empty")
+    if min(recovery_tokens, factor_tokens, new_tokens) < 0:
+        raise ValueError("latency query token counts must be non-negative")
+    factor_tokens = min(factor_tokens, recovery_tokens)
+    selected = tuple(point for point in points if point.state_loaded == state_loaded)
+    if state_loaded and recovery_tokens > 0:
+        measured_recoveries = {point.recovery_tokens for point in selected}
+        if recovery_tokens not in measured_recoveries:
+            no_state = tuple(point for point in points if not point.state_loaded)
+            if no_state:
+                selected = no_state
+    if not selected:
+        selected = points
+
+    suffixes = sorted({point.new_tokens for point in selected})
+
+    def at_suffix(suffix: int) -> float:
+        suffix_points = tuple(point for point in selected if point.new_tokens == suffix)
+        recoveries = sorted({point.recovery_tokens for point in suffix_points})
+
+        def at_recovery(recovery: int) -> float:
+            recovery_points = sorted(
+                (
+                    point.factor_tokens / max(point.recovery_tokens, 1),
+                    point.latency_ms,
+                )
+                for point in suffix_points
+                if point.recovery_tokens == recovery
+            )
+            fraction = factor_tokens / max(recovery_tokens, 1)
+            return _linear_interpolate(recovery_points, fraction)
+
+        values = [(recovery, at_recovery(recovery)) for recovery in recoveries]
+        return _linear_interpolate(values, recovery_tokens)
+
+    return _linear_interpolate(
+        [(suffix, at_suffix(suffix)) for suffix in suffixes], new_tokens
+    )
+
+
+def evaluate_latency_candidate(
+    cluster: ReplaySSMMILPClusterSnapshot,
+    candidate: ReplaySSMMILPClusterCandidate,
+    *,
+    profile: tuple[ReplaySSMLatencyProfilePoint, ...],
+    state_load_ms: float,
+    joint_recompute_ms_per_token: float = 0.0,
+) -> float:
+    """Evaluate the exact nonlinear latency surface for one placement."""
+    if candidate.namespace != cluster.namespace:
+        raise ValueError("MILP candidate belongs to another cluster")
+    targets = _request_targets(cluster)
+    factors = tuple(candidate.factor_edges)
+    total = 0.0
+    for target, suffix_tokens, demand in targets:
+        sources = [()] + [
+            state
+            for state in candidate.state_prefixes
+            if len(state) <= len(target) and target[: len(state)] == state
+        ]
+        best = float("inf")
+        for source in sources:
+            factors_by_parent = {
+                parent: child
+                for parent, child in factors
+                if (
+                    len(source) <= len(parent) < len(child) <= len(target)
+                    and target[: len(parent)] == parent
+                    and target[: len(child)] == child
+                )
+            }
+            cursor = source
+            factor_tokens = 0
+            while cursor in factors_by_parent:
+                child = factors_by_parent[cursor]
+                factor_tokens += len(child) - len(cursor)
+                cursor = child
+            recovery_tokens = len(target) - len(source)
+            latency = estimate_profile_latency(
+                profile,
+                recovery_tokens=recovery_tokens,
+                factor_tokens=factor_tokens,
+                new_tokens=suffix_tokens,
+                state_loaded=bool(source),
+            )
+            if source:
+                latency += state_load_ms
+            latency += (
+                recovery_tokens - factor_tokens
+            ) * joint_recompute_ms_per_token
+            best = min(best, latency)
+        total += demand * best
+    return total
+
+
+def _request_targets(cluster: ReplaySSMMILPClusterSnapshot):
+    if cluster.request_targets:
+        return tuple(
+            (target.prefix, target.suffix_tokens, target.demand)
+            for target in cluster.request_targets
+        )
+    targets: dict[tuple[int, ...], float] = {}
+    for path in cluster.paths:
+        prefix = ()
+        for boundary, block in enumerate(path.token_blocks, start=1):
+            prefix += block
+            demand = path.demand_by_boundary[boundary]
+            if demand:
+                targets[prefix] = targets.get(prefix, 0.0) + demand
+    for partial in cluster.partial_targets:
+        targets[partial.child_prefix] = (
+            targets.get(partial.child_prefix, 0.0) + partial.demand
+        )
+    return tuple((target, 0, demand) for target, demand in targets.items())
+
+
+def _linear_interpolate(points, query: float) -> float:
+    ordered = sorted(points)
+    if not ordered:
+        raise ValueError("latency profile axis is empty")
+    if query <= ordered[0][0]:
+        return float(ordered[0][1])
+    if query >= ordered[-1][0]:
+        return float(ordered[-1][1])
+    for (left_x, left_y), (right_x, right_y) in zip(ordered, ordered[1:]):
+        if left_x <= query <= right_x:
+            if right_x == left_x:
+                return float(right_y)
+            weight = (query - left_x) / (right_x - left_x)
+            return float(left_y + weight * (right_y - left_y))
+    raise AssertionError("interpolation bounds were not exhaustive")

@@ -58,6 +58,7 @@ _REPLAYSSM_FACTOR_SPAN_KEY = "replayssm_factor_span"
 _REPLAYSSM_RECOVERY_BUNDLE_KEY = "replayssm_recovery_bundle"
 _REPLAYSSM_VIRTUAL_STATE_KEY = "replayssm_virtual_state"
 _REPLAYSSM_PREFIX_STATE_BINDING_KEY = "replayssm_prefix_state_binding"
+_REPLAYSSM_DEFERRED_PREFIX_BINDING_KEY = "replayssm_deferred_prefix_binding"
 
 
 class MambaComponent(TreeComponent):
@@ -94,6 +95,7 @@ class MambaComponent(TreeComponent):
             cd.metadata.get(_REPLAYSSM_RECOVERY_BUNDLE_KEY) is not None
             or cd.metadata.get(_REPLAYSSM_VIRTUAL_STATE_KEY) is not None
             or cd.metadata.get(_REPLAYSSM_PREFIX_STATE_BINDING_KEY) is not None
+            or cd.metadata.get(_REPLAYSSM_DEFERRED_PREFIX_BINDING_KEY) is not None
         ):
             return 0
         return len(cd.value) if cd.value is not None else 0
@@ -214,6 +216,16 @@ class MambaComponent(TreeComponent):
                     self.cache.req_to_token_pool, "replayssm_prefix_runtime", None
                 )
                 return runtime is not None and runtime.has_state_binding(binding)
+            deferred = cd.metadata.get(_REPLAYSSM_DEFERRED_PREFIX_BINDING_KEY)
+            if deferred is not None:
+                runtime = getattr(
+                    self.cache.req_to_token_pool, "replayssm_prefix_runtime", None
+                )
+                planner = (
+                    None if runtime is None else getattr(runtime, "online_planner", None)
+                )
+                validate = getattr(planner, "validate_deferred_prefix_binding", None)
+                return validate is not None and validate(deferred)
             return cd.value is not None
 
         if match_device_only:
@@ -277,6 +289,16 @@ class MambaComponent(TreeComponent):
         prefix_state_binding = node.component_data[self.component_type].metadata.get(
             _REPLAYSSM_PREFIX_STATE_BINDING_KEY
         )
+        deferred_binding = node.component_data[self.component_type].metadata.get(
+            _REPLAYSSM_DEFERRED_PREFIX_BINDING_KEY
+        )
+        if deferred_binding is not None:
+            if req.mamba_pool_idx is None:
+                req.mamba_pool_idx = self._alloc_mamba_slot()[0]
+            req.replayssm_prefix_state_binding = deferred_binding.target
+            req.replayssm_deferred_prefix_binding = deferred_binding
+            req.mamba_needs_clear = False
+            return result
         if prefix_state_binding is not None:
             if req.mamba_pool_idx is None:
                 req.mamba_pool_idx = self._alloc_mamba_slot()[0]
@@ -363,6 +385,7 @@ class MambaComponent(TreeComponent):
             if params.mamba_recovery_bundle is not None
             or params.mamba_virtual_state is not None
             or params.mamba_prefix_state_binding is not None
+            or params.mamba_deferred_prefix_binding is not None
             else len(params.mamba_value)
         )
         if is_new_leaf:
@@ -378,6 +401,10 @@ class MambaComponent(TreeComponent):
             if params.mamba_prefix_state_binding is not None:
                 cd.metadata[_REPLAYSSM_PREFIX_STATE_BINDING_KEY] = (
                     params.mamba_prefix_state_binding
+                )
+            if params.mamba_deferred_prefix_binding is not None:
+                cd.metadata[_REPLAYSSM_DEFERRED_PREFIX_BINDING_KEY] = (
+                    params.mamba_deferred_prefix_binding
                 )
             self.tree_core.lru_lists[self.component_type].insert_mru(node)
             self.tree_core.component_evictable_size_[self.component_type] += (
@@ -398,6 +425,10 @@ class MambaComponent(TreeComponent):
             if params.mamba_prefix_state_binding is not None:
                 cd.metadata[_REPLAYSSM_PREFIX_STATE_BINDING_KEY] = (
                     params.mamba_prefix_state_binding
+                )
+            if params.mamba_deferred_prefix_binding is not None:
+                cd.metadata[_REPLAYSSM_DEFERRED_PREFIX_BINDING_KEY] = (
+                    params.mamba_deferred_prefix_binding
                 )
             # move from host LRU to device LRU
             host_lru = self.tree_core.host_lru_lists[self.component_type]
@@ -486,12 +517,39 @@ class MambaComponent(TreeComponent):
         parent_cd.metadata.pop(_REPLAYSSM_RECOVERY_BUNDLE_KEY, None)
         parent_cd.metadata.pop(_REPLAYSSM_VIRTUAL_STATE_KEY, None)
         parent_cd.metadata.pop(_REPLAYSSM_PREFIX_STATE_BINDING_KEY, None)
+        parent_cd.metadata.pop(_REPLAYSSM_DEFERRED_PREFIX_BINDING_KEY, None)
         # HiCache: mamba host_value stays on child (mamba = leaf-only data)
         parent_cd.host_value = None
         parent_cd.host_lock_ref = 0
 
         bundle = child_cd.metadata.get(_REPLAYSSM_RECOVERY_BUNDLE_KEY)
         child_virtual_state = child_cd.metadata.get(_REPLAYSSM_VIRTUAL_STATE_KEY)
+        child_deferred = child_cd.metadata.get(
+            _REPLAYSSM_DEFERRED_PREFIX_BINDING_KEY
+        )
+        if child_deferred is not None:
+            from sglang.srt.mem_cache.replayssm_prefix_runtime import (
+                ReplaySSMDeferredPrefixBinding,
+                ReplaySSMLogicalNodeId,
+                ReplaySSMPrefixStateBinding,
+            )
+
+            parent_length = self._node_prefix_len(new_parent)
+            source = child_deferred.source
+            if parent_length > source.node.token_length:
+                parent_target = ReplaySSMPrefixStateBinding(
+                    ReplaySSMLogicalNodeId(
+                        namespace=child_deferred.target.node.namespace,
+                        prefix_hash=self._node_prefix_hash(new_parent),
+                        token_length=parent_length,
+                    ),
+                    child_deferred.target.compatibility,
+                )
+                parent_cd.value = child_cd.value.new_zeros(1)
+                parent_cd.metadata[_REPLAYSSM_DEFERRED_PREFIX_BINDING_KEY] = (
+                    ReplaySSMDeferredPrefixBinding(parent_target, source)
+                )
+            return
         store = getattr(
             self.cache.req_to_token_pool, "replayssm_virtual_state_store", None
         )
@@ -542,6 +600,18 @@ class MambaComponent(TreeComponent):
             node = node.parent
         return length
 
+    @staticmethod
+    def _node_prefix_hash(node: UnifiedTreeNode) -> str:
+        import hashlib
+        from array import array
+
+        tokens = []
+        while node.parent is not None:
+            tokens.extend(reversed(node.key.token_ids))
+            node = node.parent
+        tokens.reverse()
+        return hashlib.sha256(array("q", tokens).tobytes()).hexdigest()
+
     def evict_component(
         self,
         node: UnifiedTreeNode,
@@ -561,6 +631,9 @@ class MambaComponent(TreeComponent):
             prefix_state_binding = cd.metadata.pop(
                 _REPLAYSSM_PREFIX_STATE_BINDING_KEY, None
             )
+            deferred_binding = cd.metadata.pop(
+                _REPLAYSSM_DEFERRED_PREFIX_BINDING_KEY, None
+            )
             if recovery_bundle is not None:
                 self.cache.req_to_token_pool.release_replayssm_recovery_bundle_cache(
                     recovery_bundle
@@ -569,13 +642,14 @@ class MambaComponent(TreeComponent):
                 self.cache.req_to_token_pool.release_replayssm_virtual_state_cache(
                     virtual_state
                 )
-            elif prefix_state_binding is None:
+            elif prefix_state_binding is None and deferred_binding is None:
                 device_frees[self.component_type].append(cd.value)
             physical_freed = (
                 0
                 if recovery_bundle is not None
                 or virtual_state is not None
                 or prefix_state_binding is not None
+                or deferred_binding is not None
                 else len(cd.value)
             )
             if getattr(self, "_evict_replayssm_factor_pages", False) and (
@@ -634,6 +708,7 @@ class MambaComponent(TreeComponent):
         recovery_bundle = cd.metadata.get(_REPLAYSSM_RECOVERY_BUNDLE_KEY)
         virtual_state = cd.metadata.get(_REPLAYSSM_VIRTUAL_STATE_KEY)
         prefix_state_binding = cd.metadata.get(_REPLAYSSM_PREFIX_STATE_BINDING_KEY)
+        deferred_binding = cd.metadata.get(_REPLAYSSM_DEFERRED_PREFIX_BINDING_KEY)
         factor_span = cd.metadata.get(_REPLAYSSM_FACTOR_SPAN_KEY)
         if getattr(self, "_evict_replayssm_factor_pages", False):
             return (
@@ -645,6 +720,7 @@ class MambaComponent(TreeComponent):
             recovery_bundle is not None
             or virtual_state is not None
             or prefix_state_binding is not None
+            or deferred_binding is not None
         ):
             return False
         bundle_pool = self.cache.req_to_token_pool.replayssm_recovery_bundle_pool
@@ -844,6 +920,7 @@ class MambaComponent(TreeComponent):
                 "planner_v3_cluster",
                 "planner_v3_cluster_milp_shadow",
                 "planner_v3_cluster_milp_advisory",
+                "planner_v3_cluster_milp_authoritative",
             )
         )
         if planner_managed:
@@ -942,6 +1019,32 @@ class MambaComponent(TreeComponent):
                     if runtime.has_state_binding(logical_binding):
                         binding = logical_binding
                     req.replayssm_segmented_factor_capture_edge = None
+                planner = (
+                    None if runtime is None else getattr(runtime, "online_planner", None)
+                )
+                prepare_deferred = getattr(
+                    planner, "prepare_deferred_prefix_binding", None
+                )
+                deferred = (
+                    None
+                    if prepare_deferred is None
+                    or binding.node.token_length >= token_ids_len
+                    else prepare_deferred(
+                        token_ids=req.origin_input_ids + req.output_ids,
+                        target_length=token_ids_len,
+                        extra_key=req.extra_key,
+                    )
+                )
+                if deferred is not None:
+                    req.replayssm_prefix_state_binding = deferred.target
+                    req.replayssm_deferred_prefix_binding = deferred
+                    insert_params.mamba_deferred_prefix_binding = deferred
+                    insert_params.mamba_value = torch.zeros(
+                        1,
+                        dtype=torch.int64,
+                        device=self.cache.req_to_token_pool.device,
+                    )
+                    return token_ids_len
                 req.replayssm_prefix_state_binding = binding
                 insert_params.mamba_prefix_state_binding = binding
                 insert_params.mamba_value = torch.zeros(
@@ -1213,6 +1316,7 @@ class MambaComponent(TreeComponent):
                     _REPLAYSSM_RECOVERY_BUNDLE_KEY,
                     _REPLAYSSM_VIRTUAL_STATE_KEY,
                     _REPLAYSSM_PREFIX_STATE_BINDING_KEY,
+                    _REPLAYSSM_DEFERRED_PREFIX_BINDING_KEY,
                 )
             ):
                 return None

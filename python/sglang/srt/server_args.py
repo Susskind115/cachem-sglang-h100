@@ -2698,6 +2698,7 @@ class ServerArgs:
             "planner_v3_cluster",
             "planner_v3_cluster_milp_shadow",
             "planner_v3_cluster_milp_advisory",
+            "planner_v3_cluster_milp_authoritative",
         ],
         "Temporary control placement used before Planner V2 is connected. "
         "The all-state policy places every eligible State candidate; recompute "
@@ -2862,6 +2863,32 @@ class ServerArgs:
         "Observed cluster requests required before partial Factor actuation.",
         NS("exec.mamba"),
     ] = 8
+    linear_replayssm_planner_milp_objective: A[
+        str,
+        "MILP objective: legacy cost_v1 or measured latency_v2.",
+        NS("exec.mamba"),
+    ] = "cost_v1"
+    linear_replayssm_planner_milp_latency_profile: A[
+        Optional[str],
+        "JSON latency profile required by the measured latency_v2 objective.",
+        NS("exec.mamba"),
+    ] = None
+    linear_replayssm_planner_milp_state_retirement_ms: A[
+        float, "Hysteresis cost for retiring one current MILP State.", NS("exec.mamba")
+    ] = 0.0
+    linear_replayssm_planner_milp_factor_retirement_ms: A[
+        float, "Hysteresis cost for retiring one current MILP Factor.", NS("exec.mamba")
+    ] = 0.0
+    linear_replayssm_planner_milp_joint_recompute_ms_per_token: A[
+        float,
+        "Measured full-model rollback cost per token for latency_v2.",
+        NS("exec.mamba"),
+    ] = 0.0
+    linear_replayssm_planner_milp_deferred_min_tokens: A[
+        int,
+        "Minimum None span before publishing a deferred logical endpoint.",
+        NS("exec.mamba"),
+    ] = 1024
     enable_linear_replayssm_prefix_dram: A[
         bool,
         "Enable pinned-DRAM State and FactorBlock replicas for the ReplaySSM prefix runtime.",
@@ -6625,6 +6652,7 @@ class ServerArgs:
                     "planner_v3_cluster",
                     "planner_v3_cluster_milp_shadow",
                     "planner_v3_cluster_milp_advisory",
+                    "planner_v3_cluster_milp_authoritative",
                 ):
                     raise ValueError(
                         "--linear-replayssm-prefix-seed-only requires an online Planner policy"
@@ -6688,6 +6716,7 @@ class ServerArgs:
                 "planner_v3_cluster",
                 "planner_v3_cluster_milp_shadow",
                 "planner_v3_cluster_milp_advisory",
+                "planner_v3_cluster_milp_authoritative",
             ):
                 if self.linear_replayssm_planner_epoch_requests < 1:
                     raise ValueError("Planner V2 epoch requests must be positive")
@@ -6764,6 +6793,24 @@ class ServerArgs:
                     < 1
                 ):
                     raise ValueError("partial Factor observations must be positive")
+                if self.linear_replayssm_planner_milp_objective not in (
+                    "cost_v1",
+                    "latency_v2",
+                ):
+                    raise ValueError("MILP objective must be cost_v1 or latency_v2")
+                if (
+                    self.linear_replayssm_planner_milp_objective == "latency_v2"
+                    and not self.linear_replayssm_planner_milp_latency_profile
+                ):
+                    raise ValueError("latency_v2 requires a MILP latency profile")
+                if min(
+                    self.linear_replayssm_planner_milp_state_retirement_ms,
+                    self.linear_replayssm_planner_milp_factor_retirement_ms,
+                    self.linear_replayssm_planner_milp_joint_recompute_ms_per_token,
+                ) < 0:
+                    raise ValueError("MILP retirement costs must be non-negative")
+                if self.linear_replayssm_planner_milp_deferred_min_tokens < 1:
+                    raise ValueError("MILP deferred minimum must be positive")
                 for budget in (
                     self.linear_replayssm_planner_hbm_budget_mb,
                     self.linear_replayssm_planner_dram_budget_mb,

@@ -33,6 +33,7 @@ _ONLINE_PLANNER_POLICIES = frozenset(
         "planner_v3_cluster",
         "planner_v3_cluster_milp_shadow",
         "planner_v3_cluster_milp_advisory",
+        "planner_v3_cluster_milp_authoritative",
     }
 )
 
@@ -46,7 +47,10 @@ def _mixed_prefix_extend_eligible(batch, model_runner, policy_name: str) -> bool
         or not batch.forward_mode.is_extend()
         or batch.forward_mode.is_target_verify()
         or getattr(batch, "spec_info", None) is not None
-        or policy_name in _ONLINE_PLANNER_POLICIES
+        or (
+            policy_name in _ONLINE_PLANNER_POLICIES
+            and policy_name != "planner_v3_cluster_milp_authoritative"
+        )
         or getattr(args, "tp_size", 1) != 1
         or getattr(args, "pp_size", 1) != 1
         or not getattr(args, "disable_overlap_schedule", False)

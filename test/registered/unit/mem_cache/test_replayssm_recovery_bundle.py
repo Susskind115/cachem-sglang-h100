@@ -4,23 +4,24 @@ from unittest import mock
 
 import pytest
 import torch
+from sglang.srt.mem_cache.allocator.mamba import ReplaySSMFactorPageAllocator
 from sglang.srt.mem_cache.base_prefix_cache import (
     InsertParams,
     InsertResult,
     MatchPrefixParams,
     MatchResult,
 )
-from sglang.srt.mem_cache.allocator.mamba import ReplaySSMFactorPageAllocator
 from sglang.srt.mem_cache.memory_pool import HybridReqToTokenPool
+from sglang.srt.mem_cache.replayssm_prefix_replica import ReplaySSMPrefixRuntime
 from sglang.srt.mem_cache.replayssm_prefix_runtime import (
     ReplaySSMCompatibilityKey,
+    ReplaySSMDeferredPrefixBinding,
     ReplaySSMDesiredLayout,
     ReplaySSMLogicalEdgeId,
     ReplaySSMLogicalNodeId,
     ReplaySSMPrefixStateBinding,
     ReplaySSMReplicaTier,
 )
-from sglang.srt.mem_cache.replayssm_prefix_replica import ReplaySSMPrefixRuntime
 from sglang.srt.mem_cache.replayssm_recovery_bundle import (
     ReplaySSMLogicalStatePool,
     ReplaySSMRecoveryBundlePool,
@@ -58,6 +59,7 @@ def _conv_recovery_pools(conv, factor_d):
         mamba_component._REPLAYSSM_RECOVERY_BUNDLE_KEY,
         mamba_component._REPLAYSSM_VIRTUAL_STATE_KEY,
         mamba_component._REPLAYSSM_PREFIX_STATE_BINDING_KEY,
+        mamba_component._REPLAYSSM_DEFERRED_PREFIX_BINDING_KEY,
     ],
 )
 def test_hicache_does_not_backup_logical_replayssm_ids_as_physical_slots(
@@ -300,6 +302,107 @@ def test_planner_seed_match_allocates_restore_slot_without_native_cow():
     assert req.mamba_cow_src_index is None
     assert not req.mamba_needs_clear
     assert req.replayssm_prefix_state_binding == binding
+
+
+def test_deferred_prefix_match_keeps_target_while_restoring_from_source():
+    source = _prefix_state_binding()
+    target = ReplaySSMPrefixStateBinding(
+        ReplaySSMLogicalNodeId("seed-chain", "prefix-96", 96),
+        source.compatibility,
+    )
+    deferred = ReplaySSMDeferredPrefixBinding(target=target, source=source)
+    node = UnifiedTreeNode((ComponentType.FULL, ComponentType.MAMBA))
+    cd = node.component_data[ComponentType.MAMBA]
+    cd.value = torch.tensor([0], dtype=torch.int64)
+    cd.metadata[mamba_component._REPLAYSSM_DEFERRED_PREFIX_BINDING_KEY] = deferred
+    planner = SimpleNamespace(
+        validate_deferred_prefix_binding=lambda candidate: candidate == deferred
+    )
+    runtime = SimpleNamespace(online_planner=planner)
+    req_pool = SimpleNamespace(
+        replayssm_prefix_runtime=runtime,
+        mamba_allocator=SimpleNamespace(alloc=lambda count: torch.tensor([3])),
+    )
+    component = object.__new__(MambaComponent)
+    component.cache = SimpleNamespace(req_to_token_pool=req_pool)
+    component.tree_core = SimpleNamespace(
+        get_component_device_value=lambda node_id, component_type: cd.value,
+        node_by_id=lambda node_id: node,
+    )
+    req = SimpleNamespace(
+        mamba_pool_idx=None,
+        mamba_needs_clear=True,
+        replayssm_prefix_state_binding=None,
+        replayssm_deferred_prefix_binding=None,
+    )
+    result = MatchResult(
+        device_indices=torch.arange(96),
+        last_device_node=node.id,
+        last_host_node=node.id,
+        best_match_node=node.id,
+    )
+
+    validator = component.create_match_validator(match_device_only=True)
+    actual = component.finalize_match_result_in_cache(
+        MatchPrefixParams(key=None, cow_mamba=True, req=req), result
+    )
+
+    assert validator(node)
+    assert actual is result
+    assert req.mamba_pool_idx.item() == 3
+    assert req.replayssm_prefix_state_binding == target
+    assert req.replayssm_deferred_prefix_binding == deferred
+
+
+def test_planner_caches_deferred_prefix_without_a_factor_payload():
+    source = _prefix_state_binding()
+    target = ReplaySSMPrefixStateBinding(
+        ReplaySSMLogicalNodeId("seed-chain", "prefix-96", 96),
+        source.compatibility,
+    )
+    deferred = ReplaySSMDeferredPrefixBinding(target=target, source=source)
+    planner = SimpleNamespace(
+        prepare_deferred_prefix_binding=lambda **kwargs: deferred
+    )
+    runtime = SimpleNamespace(
+        online_planner=planner,
+        has_state_binding=lambda binding: binding == source,
+    )
+    component = object.__new__(MambaComponent)
+    component.cache = SimpleNamespace(
+        req_to_token_pool=SimpleNamespace(
+            replayssm_prefix_runtime=runtime,
+            device=torch.device("cpu"),
+        ),
+        enable_mamba_extra_buffer=False,
+    )
+    req = SimpleNamespace(
+        origin_input_ids=list(range(96)),
+        output_ids=[],
+        extra_key=None,
+        mamba_logical_cursor=None,
+        replayssm_prefix_state_binding=source,
+        replayssm_deferred_prefix_binding=None,
+        replayssm_seed_track_idx=None,
+        replayssm_seed_track_length=None,
+        replayssm_factor_capture_edge=None,
+        replayssm_factor_capture_length=None,
+        replayssm_segmented_factor_capture_edge=None,
+    )
+    params = InsertParams()
+    args = SimpleNamespace(
+        linear_replayssm_prefix_static_policy=(
+            "planner_v3_cluster_milp_authoritative"
+        )
+    )
+
+    with mock.patch.object(mamba_component, "get_server_args", return_value=args):
+        cache_len = component.prepare_for_caching_req(req, params, 96, True)
+
+    assert cache_len == 96
+    assert params.mamba_deferred_prefix_binding == deferred
+    assert params.mamba_prefix_state_binding is None
+    assert params.mamba_value.tolist() == [0]
 
 
 def _freeze_factor(allocator: ReplaySSMFactorPageAllocator, owner: str, length: int):

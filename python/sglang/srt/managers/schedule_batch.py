@@ -936,6 +936,7 @@ class Req(ReqDllmMixin):
         self.mamba_recovery_source_key: Optional[Any] = None
         self.mamba_recovery_source_prefix_len: Optional[int] = None
         self.replayssm_prefix_state_binding: Optional[Any] = None
+        self.replayssm_deferred_prefix_binding: Optional[Any] = None
         self.replayssm_planner_lexical_matched_tokens: int = 0
         self.replayssm_seed_track_idx: Optional[torch.Tensor] = None
         self.replayssm_seed_track_length: Optional[int] = None
@@ -1704,6 +1705,7 @@ class Req(ReqDllmMixin):
         self.mamba_recovery_source_key = None
         self.mamba_recovery_source_prefix_len = None
         self.replayssm_prefix_state_binding = None
+        self.replayssm_deferred_prefix_binding = None
         self.replayssm_planner_lexical_matched_tokens = 0
         self.replayssm_seed_track_idx = None
         self.replayssm_seed_track_length = None
@@ -2453,6 +2455,7 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
                 "planner_v3_cluster",
                 "planner_v3_cluster_milp_shadow",
                 "planner_v3_cluster_milp_advisory",
+                "planner_v3_cluster_milp_authoritative",
             )
         )
 

@@ -8,6 +8,9 @@ import time
 from array import array
 from dataclasses import asdict, dataclass, replace
 
+from sglang.srt.mem_cache.replayssm_prefix_milp_protocol import (
+    ReplaySSMLatencyProfilePoint,
+)
 from sglang.srt.mem_cache.replayssm_prefix_online_control import (
     ReplaySSMChainWorkloadEstimator,
     ReplaySSMOnlineReplanCoordinator,
@@ -100,6 +103,12 @@ class ReplaySSMOnlinePlannerRuntimeConfig:
     milp_factor_min_observations: int = 8
     milp_partial_factor_min_horizon_hits: float = 128.0
     milp_partial_factor_min_observations: int = 8
+    milp_objective_mode: str = "cost_v1"
+    milp_latency_profile: tuple[ReplaySSMLatencyProfilePoint, ...] = ()
+    milp_state_retirement_ms: float = 0.0
+    milp_factor_retirement_ms: float = 0.0
+    milp_joint_recompute_ms_per_token: float = 0.0
+    milp_deferred_min_tokens: int = 1024
 
     def __post_init__(self) -> None:
         if self.epoch_opportunities < 1:
@@ -188,6 +197,18 @@ class ReplaySSMOnlinePlannerRuntimeConfig:
             self.milp_partial_factor_min_observations,
         ) < 1:
             raise ValueError("Factor observations must be positive")
+        if self.milp_objective_mode not in ("cost_v1", "latency_v2"):
+            raise ValueError("MILP objective must be cost_v1 or latency_v2")
+        if self.milp_objective_mode == "latency_v2" and not self.milp_latency_profile:
+            raise ValueError("latency_v2 requires a measured latency profile")
+        if min(
+            self.milp_state_retirement_ms,
+            self.milp_factor_retirement_ms,
+            self.milp_joint_recompute_ms_per_token,
+        ) < 0:
+            raise ValueError("MILP retirement costs must be non-negative")
+        if self.milp_deferred_min_tokens < 1:
+            raise ValueError("MILP deferred minimum must be positive")
 
 
 @dataclass(frozen=True)

@@ -18,7 +18,9 @@ from sglang.srt.mem_cache.replayssm_prefix_milp_protocol import (
     ReplaySSMMILPClusterSnapshot,
     ReplaySSMMILPPartialTarget,
     ReplaySSMMILPPlanningSnapshot,
+    ReplaySSMMILPRequestTarget,
     ReplaySSMMILPWorkerConfig,
+    evaluate_latency_candidate,
     evaluate_milp_candidate,
 )
 from sglang.srt.mem_cache.replayssm_prefix_milp_worker import (
@@ -30,6 +32,7 @@ from sglang.srt.mem_cache.replayssm_prefix_online_runtime import (
 )
 from sglang.srt.mem_cache.replayssm_prefix_runtime import (
     ReplaySSMCompatibilityKey,
+    ReplaySSMDeferredPrefixBinding,
     ReplaySSMDesiredLayout,
     ReplaySSMLogicalEdgeId,
     ReplaySSMLogicalNodeId,
@@ -87,6 +90,11 @@ class ReplaySSMClusterOnlineTelemetry:
     milp_last_relative_gain: float = 0.0
     milp_advisory_accepts: int = 0
     milp_advisory_factors_added: int = 0
+    milp_authoritative_accepts: int = 0
+    milp_authoritative_states_added: int = 0
+    milp_authoritative_states_removed: int = 0
+    milp_authoritative_factors_added: int = 0
+    milp_authoritative_factors_removed: int = 0
     milp_partial_factors_horizon_rejected: int = 0
     milp_partial_factors_observation_rejected: int = 0
     milp_factors_observation_rejected: int = 0
@@ -105,6 +113,8 @@ class _Trajectory:
     full_token_ids: tuple[int, ...]
     token_demand: dict[int, float]
     token_pending: dict[int, float]
+    request_demand: dict[tuple[int, int], float]
+    request_pending: dict[tuple[int, int], float]
     observed_requests: int = 0
 
 
@@ -131,6 +141,7 @@ class ReplaySSMClusterOnlinePlannerRuntime:
         config,
         milp_shadow: bool = False,
         milp_advisory: bool = False,
+        milp_authoritative: bool = False,
     ) -> None:
         self.runtime = runtime
         self.compatibility: ReplaySSMCompatibilityKey = compatibility
@@ -141,19 +152,22 @@ class ReplaySSMClusterOnlinePlannerRuntime:
         self._epoch_opportunities = 0
         self._control_epoch = 0
         self._last_switch_epoch = 0
-        if milp_shadow and milp_advisory:
-            raise ValueError("MILP shadow and advisory modes are mutually exclusive")
+        if sum((milp_shadow, milp_advisory, milp_authoritative)) > 1:
+            raise ValueError("MILP rollout modes are mutually exclusive")
         self._milp_shadow = bool(milp_shadow)
         self._milp_advisory = bool(milp_advisory)
+        self._milp_authoritative = bool(milp_authoritative)
         self._milp_snapshot_epoch = 0
-        self._milp_cost_version = 1
+        self._milp_cost_version = (
+            2 if config.milp_objective_mode == "latency_v2" else 1
+        )
         self._milp_last_submitted_fingerprint = None
         self._milp_last_submitted_topology = None
         self._milp_last_submit_control_epoch = -(1 << 60)
         self._milp_idle_since = None
         self._milp_idle_released = False
         self._milp_worker = None
-        if self._milp_shadow or self._milp_advisory:
+        if self._milp_shadow or self._milp_advisory or self._milp_authoritative:
             self._milp_worker = ReplaySSMMILPWorkerClient(
                 ReplaySSMMILPWorkerConfig(
                     thread_count=config.milp_thread_count,
@@ -249,6 +263,8 @@ class ReplaySSMClusterOnlinePlannerRuntime:
             full_token_ids=tokens,
             token_demand={},
             token_pending={},
+            request_demand={},
+            request_pending={},
         )
         cluster.trajectories[trajectory_id] = trajectory
         self._mark_cluster_topology_changed(cluster)
@@ -317,6 +333,10 @@ class ReplaySSMClusterOnlinePlannerRuntime:
                 trajectory.token_pending[exact_lexical] = (
                     trajectory.token_pending.get(exact_lexical, 0.0) + 1.0
                 )
+                request_key = (exact_lexical, len(full_tokens))
+                trajectory.request_pending[request_key] = (
+                    trajectory.request_pending.get(request_key, 0.0) + 1.0
+                )
             if lexical >= block_size:
                 boundary = min(lexical // block_size, len(trajectory.pending) - 1)
                 trajectory.pending[boundary] += 1.0
@@ -357,6 +377,21 @@ class ReplaySSMClusterOnlinePlannerRuntime:
                     > 1e-12
                 }
                 trajectory.token_pending.clear()
+                request_shapes = (
+                    trajectory.request_demand.keys()
+                    | trajectory.request_pending.keys()
+                )
+                trajectory.request_demand = {
+                    shape: value
+                    for shape in request_shapes
+                    if (
+                        value := self.config.estimator_decay
+                        * trajectory.request_demand.get(shape, 0.0)
+                        + trajectory.request_pending.get(shape, 0.0)
+                    )
+                    > 1e-12
+                }
+                trajectory.request_pending.clear()
             if cluster.dirty and sample_mass >= self.config.min_sample_mass:
                 active.append((sample_mass, cluster))
             cluster.dirty = False
@@ -599,11 +634,82 @@ class ReplaySSMClusterOnlinePlannerRuntime:
         cluster = self._clusters_by_namespace.get(layout.namespace)
         if cluster is not None:
             cluster.pending_layout = layout
+            target = cluster.target_layout
+            if target is not None and set(layout.state_replicas) == set(
+                target.state_replicas
+            ):
+                finalized = _with_epoch(target, self.runtime.allocate_plan_epoch())
+                self.runtime.reconcile(finalized)
+                cluster.target_layout = finalized
+                cluster.pending_layout = finalized
 
     def register_seed_plan(self, *, chain, node) -> None:
         if chain.namespace != node.namespace:
             raise ValueError("cluster seed belongs to another namespace")
         self.telemetry.bootstrap_plans_registered += 1
+
+    def prepare_deferred_prefix_binding(
+        self, *, token_ids, target_length: int, extra_key
+    ) -> ReplaySSMDeferredPrefixBinding | None:
+        if not self._milp_authoritative or target_length < 1:
+            return None
+        tokens = tuple(int(token) for token in token_ids[:target_length])
+        regular = len(tokens) - len(tokens) % self.runtime.block.factor_block_size
+        if regular < self.runtime.block.factor_block_size:
+            return None
+        chain = self.resolve_chain(tokens, regular, extra_key)
+        cluster = self._clusters_by_namespace[chain.namespace]
+        target_layout = cluster.target_layout
+        if target_layout is None:
+            return None
+        sources = [
+            node
+            for node in target_layout.state_replicas
+            if node.token_length < target_length
+            and node.prefix_hash == _prefix_hash(tokens[: node.token_length])
+        ]
+        if not sources:
+            return None
+        source_node = max(sources, key=lambda node: node.token_length)
+        if (
+            target_length - source_node.token_length
+            < self.config.milp_deferred_min_tokens
+        ):
+            return None
+        target_node = self._logical_node(cluster.namespace, tokens)
+        compatibility = self.compatibility
+        return ReplaySSMDeferredPrefixBinding(
+            target=ReplaySSMPrefixStateBinding(target_node, compatibility),
+            source=ReplaySSMPrefixStateBinding(source_node, compatibility),
+        )
+
+    def validate_deferred_prefix_binding(
+        self, binding: ReplaySSMDeferredPrefixBinding
+    ) -> bool:
+        if not self._milp_authoritative:
+            return False
+        cluster = self._clusters_by_namespace.get(binding.target.node.namespace)
+        target_layout = None if cluster is None else cluster.target_layout
+        if (
+            target_layout is None
+            or binding.source.node not in target_layout.state_replicas
+            or binding.target.compatibility != self.compatibility
+        ):
+            return False
+        if not self.runtime.has_state_binding(binding.source):
+            return False
+        target = binding.target.node
+        source = binding.source.node
+        for trajectory in cluster.trajectories.values():
+            tokens = trajectory.full_token_ids
+            if len(tokens) < target.token_length:
+                continue
+            if (
+                _prefix_hash(tokens[: target.token_length]) == target.prefix_hash
+                and _prefix_hash(tokens[: source.token_length]) == source.prefix_hash
+            ):
+                return True
+        return False
 
     def poll_async(self) -> None:
         worker = self._milp_worker
@@ -691,14 +797,17 @@ class ReplaySSMClusterOnlinePlannerRuntime:
                 for cluster in eligible_clusters
             ),
         )
-        if fingerprint == self._milp_last_submitted_fingerprint:
+        refresh_interval = max(1, 2 * self.config.milp_max_snapshot_age_epochs)
+        refresh_due = (
+            self._control_epoch - self._milp_last_submit_control_epoch
+            >= refresh_interval
+        )
+        if fingerprint == self._milp_last_submitted_fingerprint and not refresh_due:
             self.telemetry.milp_duplicate_snapshot_skips += 1
             return
-        refresh_interval = max(1, 2 * self.config.milp_max_snapshot_age_epochs)
         if (
             topology_fingerprint == self._milp_last_submitted_topology
-            and self._control_epoch - self._milp_last_submit_control_epoch
-            < refresh_interval
+            and not refresh_due
         ):
             self.telemetry.milp_refresh_deferred += 1
             return
@@ -720,6 +829,35 @@ class ReplaySSMClusterOnlinePlannerRuntime:
         )
         self._milp_snapshot_epoch += 1
         assert self.runtime.block.state_stride is not None
+        selected_namespaces = {cluster.namespace for cluster in cluster_snapshots}
+        outside_states = 0
+        outside_factors = 0
+        for record in self.runtime.snapshot().records:
+            if (
+                record.compatibility != self.compatibility
+                or self._logical_namespace(record.logical_id) in selected_namespaces
+            ):
+                continue
+            if record.handle.kind == ReplaySSMReplicaKind.STATE:
+                outside_states += 1
+            else:
+                outside_factors += 1
+        available_state_budget = max(
+            0,
+            self.config.hbm_state_budget_bytes
+            - outside_states * self.config.state_bytes,
+        )
+        available_factor_budget = max(
+            0,
+            self.config.hbm_factor_budget_bytes
+            - outside_factors * self.config.factor_bytes,
+        )
+        available_hbm_budget = max(
+            0,
+            self.config.hbm_budget_bytes
+            - outside_states * self.config.state_bytes
+            - outside_factors * self.config.factor_bytes,
+        )
         snapshot = ReplaySSMMILPPlanningSnapshot(
             snapshot_epoch=self._milp_snapshot_epoch,
             control_epoch=self._control_epoch,
@@ -732,9 +870,9 @@ class ReplaySSMClusterOnlinePlannerRuntime:
             ),
             state_bytes=self.config.state_bytes,
             factor_bytes=self.config.factor_bytes,
-            hbm_budget_bytes=self.config.hbm_budget_bytes,
-            state_budget_bytes=self.config.hbm_state_budget_bytes,
-            factor_budget_bytes=self.config.hbm_factor_budget_bytes,
+            hbm_budget_bytes=available_hbm_budget,
+            state_budget_bytes=available_state_budget,
+            factor_budget_bytes=available_factor_budget,
             state_load_ms=self.config.state_hbm_ms,
             factor_replay_ms=self.config.factor_hbm_ms,
             recompute_ms=self.config.recompute_ms,
@@ -745,6 +883,13 @@ class ReplaySSMClusterOnlinePlannerRuntime:
                 self.config.recompute_ms / max(self.config.horizon_hits, 1.0)
             ),
             time_limit_seconds=time_limit,
+            objective_mode=self.config.milp_objective_mode,
+            latency_profile=self.config.milp_latency_profile,
+            state_retirement_ms=self.config.milp_state_retirement_ms,
+            factor_retirement_ms=self.config.milp_factor_retirement_ms,
+            joint_recompute_ms_per_token=(
+                self.config.milp_joint_recompute_ms_per_token
+            ),
         )
         worker.submit(snapshot)
         self._milp_last_submitted_fingerprint = fingerprint
@@ -800,20 +945,10 @@ class ReplaySSMClusterOnlinePlannerRuntime:
                 state_prefixes=snapshot.current_state_prefixes,
                 factor_edges=snapshot.current_factor_edges,
             )
-            fast_objective += evaluate_milp_candidate(
-                snapshot,
-                current_candidate,
-                state_load_ms=self.config.state_hbm_ms,
-                factor_replay_ms=self.config.factor_hbm_ms,
-                recompute_ms=self.config.recompute_ms,
+            fast_objective += self._evaluate_milp_candidate(
+                snapshot, current_candidate
             )
-            candidate_objective += evaluate_milp_candidate(
-                snapshot,
-                candidate,
-                state_load_ms=self.config.state_hbm_ms,
-                factor_replay_ms=self.config.factor_hbm_ms,
-                recompute_ms=self.config.recompute_ms,
-            )
+            candidate_objective += self._evaluate_milp_candidate(snapshot, candidate)
         self.telemetry.milp_last_fast_objective_ms = fast_objective
         self.telemetry.milp_last_candidate_objective_ms = candidate_objective
         self.telemetry.milp_last_relative_gain = (
@@ -822,13 +957,18 @@ class ReplaySSMClusterOnlinePlannerRuntime:
             else max(0.0, fast_objective - candidate_objective) / fast_objective
         )
         if (
-            self._milp_advisory
+            (self._milp_advisory or self._milp_authoritative)
             and self.telemetry.milp_last_relative_gain
             >= self.config.min_relative_gain
         ):
-            self._apply_milp_factor_advisory(
-                current_snapshots, candidate_by_namespace
-            )
+            if self._milp_authoritative:
+                self._apply_milp_authoritative(
+                    current_snapshots, candidate_by_namespace
+                )
+            else:
+                self._apply_milp_factor_advisory(
+                    current_snapshots, candidate_by_namespace
+                )
 
     def _apply_milp_factor_advisory(
         self, current_snapshots, candidate_by_namespace
@@ -868,16 +1008,13 @@ class ReplaySSMClusterOnlinePlannerRuntime:
                     if parent in reachable and child not in reachable:
                         reachable.add(child)
                         changed = True
-            baseline = evaluate_milp_candidate(
+            baseline = self._evaluate_milp_candidate(
                 snapshot,
                 ReplaySSMMILPClusterCandidate(
                     namespace=snapshot.namespace,
                     state_prefixes=snapshot.current_state_prefixes,
                     factor_edges=snapshot.current_factor_edges,
                 ),
-                state_load_ms=self.config.state_hbm_ms,
-                factor_replay_ms=self.config.factor_hbm_ms,
-                recompute_ms=self.config.recompute_ms,
             )
             for edge in set(candidate.factor_edges) - current_factors:
                 parent, _child = edge
@@ -900,16 +1037,13 @@ class ReplaySSMClusterOnlinePlannerRuntime:
                     ):
                         self.telemetry.milp_partial_factors_observation_rejected += 1
                         continue
-                objective = evaluate_milp_candidate(
+                objective = self._evaluate_milp_candidate(
                     snapshot,
                     ReplaySSMMILPClusterCandidate(
                         namespace=snapshot.namespace,
                         state_prefixes=snapshot.current_state_prefixes,
                         factor_edges=tuple(current_factors | {edge}),
                     ),
-                    state_load_ms=self.config.state_hbm_ms,
-                    factor_replay_ms=self.config.factor_hbm_ms,
-                    recompute_ms=self.config.recompute_ms,
                 )
                 gain = baseline - objective
                 if gain > 1e-12:
@@ -964,9 +1098,144 @@ class ReplaySSMClusterOnlinePlannerRuntime:
         self.telemetry.milp_advisory_accepts += 1
         self.telemetry.milp_advisory_factors_added += len(selected)
 
+    def _apply_milp_authoritative(
+        self, current_snapshots, candidate_by_namespace
+    ) -> None:
+        changes = []
+        for snapshot in current_snapshots:
+            candidate = candidate_by_namespace[snapshot.namespace]
+            if (
+                candidate.state_prefixes == snapshot.current_state_prefixes
+                and candidate.factor_edges == snapshot.current_factor_edges
+            ):
+                continue
+            cluster = self._clusters_by_namespace[snapshot.namespace]
+            target = self._candidate_layout(cluster, candidate)
+            current = self.runtime.desired_store.get(
+                snapshot.namespace, self.compatibility
+            )
+            if current is None:
+                current_states = {}
+                current_factors = {}
+                current_endpoints = frozenset()
+            else:
+                current_states = dict(current.state_replicas)
+                current_factors = dict(current.factor_replicas)
+                current_endpoints = current.endpoint_states
+            transition_states = dict(current_states)
+            transition_states.update(target.state_replicas)
+            retained_factors = {
+                edge: tiers
+                for edge, tiers in current_factors.items()
+                if edge in target.factor_replicas
+            }
+            generation = self.runtime.allocate_plan_epoch()
+            prune = ReplaySSMDesiredLayout(
+                epoch=generation,
+                namespace=target.namespace,
+                compatibility=target.compatibility,
+                block=target.block,
+                state_replicas=transition_states,
+                factor_replicas=retained_factors,
+                endpoint_states=frozenset(
+                    node for node in current_endpoints if node in transition_states
+                ),
+                endpoint_factors=frozenset(
+                    edge for edge in target.endpoint_factors if edge in retained_factors
+                ),
+            )
+            self.runtime.reconcile(prune)
+            transition = ReplaySSMDesiredLayout(
+                epoch=self.runtime.allocate_plan_epoch(),
+                namespace=target.namespace,
+                compatibility=target.compatibility,
+                block=target.block,
+                state_replicas=transition_states,
+                factor_replicas=target.factor_replicas,
+                endpoint_states=prune.endpoint_states,
+                endpoint_factors=target.endpoint_factors,
+            )
+            self.runtime.reconcile(transition)
+            cluster.target_layout = _with_epoch(target, transition.epoch)
+            cluster.pending_layout = transition
+            changes.append(
+                (
+                    len(set(target.state_replicas) - set(current_states)),
+                    len(set(current_states) - set(target.state_replicas)),
+                    len(set(target.factor_replicas) - set(current_factors)),
+                    len(set(current_factors) - set(target.factor_replicas)),
+                )
+            )
+            self.telemetry.layouts_published += 2
+        if not changes:
+            return
+        self.telemetry.milp_authoritative_accepts += 1
+        self.telemetry.milp_authoritative_states_added += sum(
+            change[0] for change in changes
+        )
+        self.telemetry.milp_authoritative_states_removed += sum(
+            change[1] for change in changes
+        )
+        self.telemetry.milp_authoritative_factors_added += sum(
+            change[2] for change in changes
+        )
+        self.telemetry.milp_authoritative_factors_removed += sum(
+            change[3] for change in changes
+        )
+
+    def _candidate_layout(self, cluster, candidate):
+        states = {
+            self._logical_node(cluster.namespace, prefix): frozenset(
+                {ReplaySSMReplicaTier.HBM}
+            )
+            for prefix in candidate.state_prefixes
+        }
+        factors = {}
+        endpoint_factors = set()
+        for parent, child in candidate.factor_edges:
+            edge = ReplaySSMLogicalEdgeId(
+                self._logical_node(cluster.namespace, parent),
+                self._logical_node(cluster.namespace, child),
+            )
+            factors[edge] = frozenset({ReplaySSMReplicaTier.HBM})
+            if edge.token_length < self.runtime.block.factor_block_size:
+                endpoint_factors.add(edge)
+        return ReplaySSMDesiredLayout(
+            epoch=0,
+            namespace=cluster.namespace,
+            compatibility=self.compatibility,
+            block=self.runtime.block,
+            state_replicas=states,
+            factor_replicas=factors,
+            endpoint_factors=frozenset(endpoint_factors),
+        )
+
+    def _evaluate_milp_candidate(self, snapshot, candidate) -> float:
+        if self.config.milp_objective_mode == "latency_v2":
+            return evaluate_latency_candidate(
+                snapshot,
+                candidate,
+                profile=self.config.milp_latency_profile,
+                state_load_ms=self.config.state_hbm_ms,
+                joint_recompute_ms_per_token=(
+                    self.config.milp_joint_recompute_ms_per_token
+                ),
+            )
+        return evaluate_milp_candidate(
+            snapshot,
+            candidate,
+            state_load_ms=self.config.state_hbm_ms,
+            factor_replay_ms=self.config.factor_hbm_ms,
+            recompute_ms=self.config.recompute_ms,
+        )
+
     def _milp_cluster_snapshot(self, cluster):
-        paths, partial_targets = self._milp_inputs(cluster)
-        if not paths or (not partial_targets and not any(any(path.demand_by_boundary) for path in paths)):
+        paths, partial_targets, request_targets = self._milp_inputs(cluster)
+        if not paths or (
+            not request_targets
+            and not partial_targets
+            and not any(any(path.demand_by_boundary) for path in paths)
+        ):
             return None
         layout = self.runtime.desired_store.get(
             cluster.namespace, self.compatibility
@@ -978,12 +1247,14 @@ class ReplaySSMClusterOnlinePlannerRuntime:
             current_state_prefixes=states,
             current_factor_edges=factors,
             partial_targets=partial_targets,
+            request_targets=request_targets,
         )
 
     def _milp_inputs(self, cluster):
         block_size = self.runtime.block.factor_block_size
         paths = []
         partial_targets = []
+        request_targets = []
         for trajectory in cluster.trajectories.values():
             regular_length = len(trajectory.token_ids)
             blocks = tuple(
@@ -1004,7 +1275,18 @@ class ReplaySSMClusterOnlinePlannerRuntime:
                         )
                     )
             paths.append(ReplaySSMClusterPath(blocks, tuple(demand)))
-        return tuple(paths), tuple(partial_targets)
+            for (prefix_length, total_length), value in sorted(
+                trajectory.request_demand.items()
+            ):
+                if prefix_length <= len(trajectory.full_token_ids):
+                    request_targets.append(
+                        ReplaySSMMILPRequestTarget(
+                            prefix=trajectory.full_token_ids[:prefix_length],
+                            suffix_tokens=max(0, total_length - prefix_length),
+                            demand=value,
+                        )
+                    )
+        return tuple(paths), tuple(partial_targets), tuple(request_targets)
 
     def _layout_prefixes(self, cluster, layout):
         if layout is None:
@@ -1087,12 +1369,16 @@ class ReplaySSMClusterOnlinePlannerRuntime:
         return {
             **asdict(self.telemetry),
             "strategy": (
-                "planner_v3_cluster_milp_advisory"
-                if self._milp_advisory
+                "planner_v3_cluster_milp_authoritative"
+                if self._milp_authoritative
                 else (
-                    "planner_v3_cluster_milp_shadow"
-                    if self._milp_shadow
-                    else "planner_v3_cluster"
+                    "planner_v3_cluster_milp_advisory"
+                    if self._milp_advisory
+                    else (
+                        "planner_v3_cluster_milp_shadow"
+                        if self._milp_shadow
+                        else "planner_v3_cluster"
+                    )
                 )
             ),
             "milp_worker": (
@@ -1148,6 +1434,14 @@ class ReplaySSMClusterOnlinePlannerRuntime:
     @staticmethod
     def _logical_node(namespace, prefix):
         return ReplaySSMLogicalNodeId(namespace, _prefix_hash(prefix), len(prefix))
+
+    @staticmethod
+    def _logical_namespace(logical_id):
+        return (
+            logical_id.parent.namespace
+            if isinstance(logical_id, ReplaySSMLogicalEdgeId)
+            else logical_id.namespace
+        )
 
     @staticmethod
     def _layout_objects(layout):

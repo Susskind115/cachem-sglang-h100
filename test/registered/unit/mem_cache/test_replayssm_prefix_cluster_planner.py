@@ -14,6 +14,8 @@ from sglang.srt.mem_cache.replayssm_prefix_cluster_planner import (
     solve_cluster_placement,
 )
 from sglang.srt.mem_cache.replayssm_prefix_milp_protocol import (
+    ReplaySSMMILPClusterCandidate,
+    ReplaySSMMILPClusterSnapshot,
     ReplaySSMMILPPlanningSnapshot,
 )
 from sglang.srt.mem_cache.replayssm_prefix_milp_solver import solve_snapshot
@@ -478,6 +480,105 @@ def test_milp_advisory_adds_factor_without_changing_state_placement():
         planner.shutdown()
 
 
+def test_milp_authoritative_prunes_factors_before_state_swap_and_finalizes():
+    runtime = _Runtime()
+    planner = ReplaySSMClusterOnlinePlannerRuntime(
+        runtime=runtime,
+        compatibility=_compatibility(),
+        config=replace(_online_config(), milp_factor_min_observations=1),
+        milp_authoritative=True,
+    )
+    tokens = tuple(sum((_block(index * 100) for index in range(8)), ()))
+    try:
+        chain = planner.resolve_chain(tokens, len(tokens), None)
+        cluster = planner._clusters_by_namespace[chain.namespace]
+        state_64 = tokens[:64]
+        state_128 = tokens[:128]
+        factor = (state_64, tokens[:80])
+        current = ReplaySSMMILPClusterCandidate(
+            namespace=cluster.namespace,
+            state_prefixes=(state_64,),
+            factor_edges=(factor,),
+        )
+        runtime.reconcile(planner._candidate_layout(cluster, current))
+        snapshot = ReplaySSMMILPClusterSnapshot(
+            namespace=cluster.namespace,
+            paths=(),
+            current_state_prefixes=current.state_prefixes,
+            current_factor_edges=current.factor_edges,
+        )
+        target = ReplaySSMMILPClusterCandidate(
+            namespace=cluster.namespace,
+            state_prefixes=(state_128,),
+            factor_edges=(),
+        )
+
+        planner._apply_milp_authoritative(
+            (snapshot,), {cluster.namespace: target}
+        )
+
+        prune, transition = runtime.layouts[-2:]
+        assert not prune.factor_replicas
+        assert not transition.factor_replicas
+        assert {node.token_length for node in transition.state_replicas} == {64, 128}
+        prepared = planner.prepare_state_swap(layout=transition, node=next(
+            node for node in transition.state_replicas if node.token_length == 128
+        ))
+        assert prepared is not None
+        revised, victim = prepared
+        assert victim.node.token_length == 64
+        planner.commit_state_swap(layout=revised, victim=victim)
+        assert {node.token_length for node in runtime.layouts[-1].state_replicas} == {
+            128
+        }
+        assert planner.telemetry.milp_authoritative_accepts == 1
+        assert planner.telemetry.milp_authoritative_states_added == 1
+        assert planner.telemetry.milp_authoritative_states_removed == 1
+        assert planner.telemetry.milp_authoritative_factors_removed == 1
+        assert planner.internal_state()["strategy"] == (
+            "planner_v3_cluster_milp_authoritative"
+        )
+    finally:
+        planner.shutdown()
+
+
+def test_milp_authoritative_builds_and_validates_none_endpoint_binding():
+    runtime = _Runtime()
+    planner = ReplaySSMClusterOnlinePlannerRuntime(
+        runtime=runtime,
+        compatibility=_compatibility(),
+        config=replace(_online_config(), milp_deferred_min_tokens=1),
+        milp_authoritative=True,
+    )
+    tokens = tuple(sum((_block(index * 100) for index in range(8)), ()))
+    try:
+        chain = planner.resolve_chain(tokens, len(tokens), None)
+        cluster = planner._clusters_by_namespace[chain.namespace]
+        source_prefix = tokens[:64]
+        candidate = ReplaySSMMILPClusterCandidate(
+            namespace=cluster.namespace,
+            state_prefixes=(source_prefix,),
+            factor_edges=(),
+        )
+        target = planner._candidate_layout(cluster, candidate)
+        cluster.target_layout = target
+        runtime.reconcile(target)
+        runtime.has_state_binding = lambda binding: (
+            binding.node.token_length == 64
+        )
+
+        deferred = planner.prepare_deferred_prefix_binding(
+            token_ids=tokens, target_length=128, extra_key=None
+        )
+
+        assert deferred is not None
+        assert deferred.source.node.token_length == 64
+        assert deferred.target.node.token_length == 128
+        assert planner.validate_deferred_prefix_binding(deferred)
+    finally:
+        planner.shutdown()
+
+
 def test_milp_snapshot_starts_at_observation_threshold_on_changing_topology():
     runtime = _Runtime()
     planner = ReplaySSMClusterOnlinePlannerRuntime(
@@ -578,6 +679,42 @@ def test_milp_snapshot_skips_unchanged_topology_duplicates():
             + planner.telemetry.milp_refresh_deferred
             == 1
         )
+    finally:
+        planner.shutdown()
+
+
+def test_milp_snapshot_refreshes_stable_topology_after_age_interval():
+    runtime = _Runtime()
+    planner = ReplaySSMClusterOnlinePlannerRuntime(
+        runtime=runtime,
+        compatibility=_compatibility(),
+        config=replace(
+            _online_config(),
+            milp_factor_min_observations=1,
+            milp_max_snapshot_age_epochs=2,
+        ),
+        milp_shadow=True,
+    )
+    tokens = tuple(sum((_block(index * 100) for index in range(6)), ()))
+    try:
+        for _ in range(2):
+            planner.observe_request(
+                token_ids=tokens,
+                lexical_matched_tokens=len(tokens),
+                physical_recoverable_tokens=0,
+                extra_key=None,
+            )
+        assert planner.telemetry.milp_snapshots_submitted == 1
+
+        for _ in range(8):
+            planner.observe_request(
+                token_ids=tokens,
+                lexical_matched_tokens=len(tokens),
+                physical_recoverable_tokens=0,
+                extra_key=None,
+            )
+
+        assert planner.telemetry.milp_snapshots_submitted == 2
     finally:
         planner.shutdown()
 

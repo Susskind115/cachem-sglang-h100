@@ -7,6 +7,7 @@ import torch
 
 from sglang.srt.mem_cache.allocator.mamba import ReplaySSMFactorPageAllocator
 from sglang.srt.mem_cache.replayssm_prefix_bootstrap import (
+    _mixed_prefix_extend_eligible,
     apply_replayssm_mixed_prefix_extend,
     build_replayssm_prefix_restore_requests,
     build_replayssm_segmented_factor_capture_requests,
@@ -21,6 +22,36 @@ from sglang.srt.mem_cache.replayssm_prefix_runtime import (
     ReplaySSMRestoreMode,
 )
 from sglang.srt.model_executor.forward_batch_info import ForwardMode
+
+
+def test_mixed_extend_is_enabled_only_for_authoritative_online_policy():
+    batch = SimpleNamespace(
+        reqs=[
+            SimpleNamespace(
+                multimodal_inputs=None,
+                input_embeds=None,
+                positional_embed_overrides=None,
+            )
+        ],
+        forward_mode=ForwardMode.EXTEND,
+        spec_info=None,
+    )
+    model_runner = SimpleNamespace(
+        server_args=SimpleNamespace(
+            enable_linear_replayssm_mixed_prefix_extend=True,
+            tp_size=1,
+            pp_size=1,
+            disable_overlap_schedule=True,
+            enable_dp_attention=False,
+        )
+    )
+
+    assert _mixed_prefix_extend_eligible(
+        batch, model_runner, "planner_v3_cluster_milp_authoritative"
+    )
+    assert not _mixed_prefix_extend_eligible(
+        batch, model_runner, "planner_v3_cluster_milp_advisory"
+    )
 
 
 def test_static_bootstrap_splits_full_blocks_and_partial_endpoint():
