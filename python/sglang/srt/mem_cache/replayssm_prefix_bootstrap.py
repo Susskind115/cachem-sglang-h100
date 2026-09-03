@@ -373,6 +373,32 @@ def build_replayssm_prefix_restore_requests(batch, model_runner):
                         execution.program.target not in layout.state_replicas
                         and _async_hbm_factor_initial_eligible(execution)
                     )
+            elif first_recompute is None and any(
+                step.mode == ReplaySSMRestoreMode.FOLD_FACTORS
+                for step in execution.program.steps
+            ):
+                mixed_extend_start_length = target_length
+                if getattr(
+                    model_runner.server_args,
+                    "enable_linear_replayssm_direct_factor_initial",
+                    False,
+                ):
+                    direct_factor_spans = _direct_hbm_factor_spans(execution)
+                if getattr(
+                    model_runner.server_args,
+                    "enable_linear_replayssm_factor_native_scan",
+                    False,
+                ):
+                    factor_native_spans = _hbm_factor_spans(execution)
+                if getattr(
+                    model_runner.server_args,
+                    "enable_linear_replayssm_async_factor_initial",
+                    False,
+                ):
+                    async_factor_initial = (
+                        execution.program.target not in layout.state_replicas
+                        and _async_hbm_factor_initial_eligible(execution)
+                    )
         active_slot = int(
             model_runner.req_to_token_pool.translate_mamba_indices(
                 req.mamba_pool_idx.view(1)
@@ -433,7 +459,7 @@ def apply_replayssm_mixed_prefix_extend(forward_batch, batch, model_runner) -> N
         raise RuntimeError("ReplaySSM mixed prefix extend does not support State tracking")
 
     end = int(forward_batch.seq_lens_cpu[0])
-    if not 0 <= start < attention_prefix < end:
+    if not 0 <= start <= attention_prefix < end:
         raise RuntimeError("ReplaySSM mixed prefix extend has invalid sequence bounds")
     req = batch.reqs[0]
     fill_ids = req.get_fill_ids()
@@ -500,7 +526,9 @@ def apply_replayssm_mixed_prefix_extend(forward_batch, batch, model_runner) -> N
     forward_batch.replayssm_mixed_extend_start_length = start
     forward_batch.replayssm_mixed_extend_attention_prefix_length = attention_prefix
     runtime = model_runner.req_to_token_pool.replayssm_prefix_runtime
-    runtime.record_mixed_extend(replay_tokens=attention_prefix - start)
+    replay_tokens = attention_prefix - start
+    if replay_tokens:
+        runtime.record_mixed_extend(replay_tokens=replay_tokens)
 
 
 def build_replayssm_segmented_factor_capture_requests(batch, model_runner):

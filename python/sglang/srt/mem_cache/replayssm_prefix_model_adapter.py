@@ -55,7 +55,7 @@ class ReplaySSMModelRestoreRequest:
             if not (
                 0
                 <= self.mixed_extend_start_length
-                < self.attention_prefix_length
+                <= self.attention_prefix_length
                 <= self.token_ids.shape[0]
             ):
                 raise ValueError("mixed extend prefix bounds are invalid")

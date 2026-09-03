@@ -147,6 +147,21 @@ def test_async_factor_initial_requires_mixed_prefix_extend():
         )
 
 
+def test_factor_initial_accepts_suffix_only_extend():
+    request = ReplaySSMModelRestoreRequest(
+        execution=_execution(target_length=8),
+        active_slot=1,
+        req_pool_index=0,
+        token_ids=torch.arange(12),
+        kv_indices=torch.arange(12),
+        attention_prefix_length=8,
+        mixed_extend_start_length=8,
+        async_factor_initial=True,
+    )
+
+    assert request.mixed_extend_start_length == request.attention_prefix_length
+
+
 def test_model_runner_releases_deferred_factor_restore_executions():
     released = []
     runner = ModelRunner.__new__(ModelRunner)
