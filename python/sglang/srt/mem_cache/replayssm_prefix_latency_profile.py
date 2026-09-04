@@ -8,6 +8,7 @@ from pathlib import Path
 from sglang.srt.mem_cache.replayssm_prefix_milp_protocol import (
     ReplaySSMLatencyProfilePoint,
     ReplaySSMLatencyV3Model,
+    ReplaySSMMILPClusterCandidate,
 )
 
 
@@ -59,4 +60,49 @@ def load_replayssm_latency_v3_model(path: str) -> ReplaySSMLatencyV3Model:
         ),
         max_state_recovery_tokens=int(raw["max_state_recovery_tokens"]),
         p95_error_ms=float(raw["p95_error_ms"]),
+    )
+
+
+def load_replayssm_manual_layout(path: str) -> ReplaySSMMILPClusterCandidate:
+    payload = json.loads(Path(path).read_text(encoding="utf-8"))
+    raw = payload.get("best_manual_layout", payload)
+    if not isinstance(raw, dict):
+        raise TypeError("ReplaySSM manual layout must be a JSON object")
+    states = tuple(
+        tuple(int(token) for token in prefix) for prefix in raw["state_prefixes"]
+    )
+    factors = tuple(
+        (
+            tuple(int(token) for token in parent),
+            tuple(int(token) for token in child),
+        )
+        for parent, child in raw["factor_edges"]
+    )
+    if not states or any(len(prefix) % 64 for prefix in states):
+        raise ValueError(
+            "manual layout States must be non-empty 64-token boundaries"
+        )
+    if any(
+        len(child) <= len(parent)
+        or len(child) - len(parent) > 16
+        or child[: len(parent)] != parent
+        for parent, child in factors
+    ):
+        raise ValueError("manual layout contains an invalid Factor edge")
+    objects = (
+        *states,
+        *(parent for parent, _child in factors),
+        *(child for _parent, child in factors),
+    )
+    if any(len(prefix) < 16 for prefix in objects):
+        raise ValueError(
+            "manual layout objects must identify a 16-token cluster root"
+        )
+    roots = {prefix[:16] for prefix in objects}
+    if len(roots) != 1:
+        raise ValueError("manual layout objects must share one cluster root")
+    return ReplaySSMMILPClusterCandidate(
+        namespace=str(raw.get("namespace") or "manual-layout"),
+        state_prefixes=states,
+        factor_edges=factors,
     )

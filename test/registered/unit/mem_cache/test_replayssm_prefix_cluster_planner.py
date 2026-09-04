@@ -1,3 +1,4 @@
+import json
 import time
 from dataclasses import replace
 from itertools import product
@@ -13,6 +14,9 @@ from sglang.srt.mem_cache.replayssm_prefix_cluster_planner import (
     ReplaySSMClusterPlacementCosts,
     ReplaySSMClusterPlannerConfig,
     solve_cluster_placement,
+)
+from sglang.srt.mem_cache.replayssm_prefix_latency_profile import (
+    load_replayssm_manual_layout,
 )
 from sglang.srt.mem_cache.replayssm_prefix_milp_protocol import (
     ReplaySSMLatencyProfilePoint,
@@ -234,6 +238,93 @@ def test_latency_v3_objective_does_not_enable_rollout_by_itself():
         assert planner._milp_worker is None
     finally:
         planner.shutdown()
+
+
+def test_manual_layout_loader_reads_upper_bound_output(tmp_path):
+    state = tuple(range(64))
+    child = tuple(range(80))
+    path = tmp_path / "manual.json"
+    path.write_text(
+        json.dumps(
+            {
+                "best_manual_layout": {
+                    "namespace": "offline",
+                    "state_prefixes": [state],
+                    "factor_edges": [[state, child]],
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    candidate = load_replayssm_manual_layout(str(path))
+
+    assert candidate.namespace == "offline"
+    assert candidate.state_prefixes == (state,)
+    assert candidate.factor_edges == ((state, child),)
+
+
+def test_manual_layout_installs_only_on_matching_cluster_and_stays_fixed():
+    runtime = _Runtime()
+    blocks = tuple(_block(index * 100) for index in range(6))
+    state = tuple(sum(blocks[:4], ()))
+    child = state + blocks[4]
+    candidate = ReplaySSMMILPClusterCandidate(
+        namespace="offline",
+        state_prefixes=(state,),
+        factor_edges=((state, child),),
+    )
+    planner = ReplaySSMClusterOnlinePlannerRuntime(
+        runtime=runtime,
+        compatibility=_compatibility(),
+        config=_online_config(),
+        manual_candidate=candidate,
+    )
+    try:
+        planner.resolve_chain(tuple(range(10_000, 10_096)), 96, None)
+        assert planner.telemetry.manual_layout_root_misses == 1
+        assert planner.telemetry.manual_layout_installs == 0
+
+        tokens = tuple(sum(blocks, ()))
+        chain = planner.resolve_chain(tokens, len(tokens), None)
+        layout = runtime.desired_store.get(chain.namespace, _compatibility())
+        assert layout is not None
+        assert {node.token_length for node in layout.state_replicas} == {64}
+        assert {edge.child.token_length for edge in layout.factor_replicas} == {80}
+        assert planner.telemetry.manual_layout_installs == 1
+        published = len(runtime.layouts)
+
+        for _ in range(2):
+            planner.observe_request(
+                token_ids=tokens,
+                lexical_matched_tokens=80,
+                physical_recoverable_tokens=80,
+                extra_key=None,
+            )
+        assert len(runtime.layouts) == published
+        assert planner.telemetry.replans == 0
+        assert planner.internal_state()["strategy"] == "planner_v3_cluster_manual"
+        assert planner._milp_worker is None
+    finally:
+        planner.shutdown()
+
+
+def test_manual_layout_rejects_configured_budget_overflow():
+    state_a = tuple(range(64))
+    state_b = tuple(range(128))
+    candidate = ReplaySSMMILPClusterCandidate(
+        namespace="offline",
+        state_prefixes=(state_a, state_b),
+        factor_edges=(),
+    )
+
+    with pytest.raises(ValueError, match="exceeds configured HBM budgets"):
+        ReplaySSMClusterOnlinePlannerRuntime(
+            runtime=_Runtime(),
+            compatibility=_compatibility(),
+            config=_online_config(),
+            manual_candidate=candidate,
+        )
 
 
 def test_milp_worker_only_resumes_after_idle_grace():

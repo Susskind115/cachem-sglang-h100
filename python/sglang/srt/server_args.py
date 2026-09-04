@@ -2699,6 +2699,7 @@ class ServerArgs:
             "planner_v3_cluster_milp_shadow",
             "planner_v3_cluster_milp_advisory",
             "planner_v3_cluster_milp_authoritative",
+            "planner_v3_cluster_manual",
         ],
         "Temporary control placement used before Planner V2 is connected. "
         "The all-state policy places every eligible State candidate; recompute "
@@ -2878,6 +2879,11 @@ class ServerArgs:
     linear_replayssm_planner_milp_latency_profile: A[
         Optional[str],
         "JSON latency profile required by latency_v2 and latency_v3.",
+        NS("exec.mamba"),
+    ] = None
+    linear_replayssm_planner_manual_layout: A[
+        Optional[str],
+        "Experimental JSON layout used only by planner_v3_cluster_manual.",
         NS("exec.mamba"),
     ] = None
     linear_replayssm_planner_milp_state_retirement_ms: A[
@@ -6660,6 +6666,7 @@ class ServerArgs:
                     "planner_v3_cluster_milp_shadow",
                     "planner_v3_cluster_milp_advisory",
                     "planner_v3_cluster_milp_authoritative",
+                    "planner_v3_cluster_manual",
                 ):
                     raise ValueError(
                         "--linear-replayssm-prefix-seed-only requires an online Planner policy"
@@ -6731,6 +6738,7 @@ class ServerArgs:
                 "planner_v3_cluster_milp_shadow",
                 "planner_v3_cluster_milp_advisory",
                 "planner_v3_cluster_milp_authoritative",
+                "planner_v3_cluster_manual",
             ):
                 if self.linear_replayssm_planner_epoch_requests < 1:
                     raise ValueError("Planner V2 epoch requests must be positive")
@@ -6823,6 +6831,14 @@ class ServerArgs:
                     raise ValueError(
                         f"{self.linear_replayssm_planner_milp_objective} requires "
                         "a MILP latency profile"
+                    )
+                if (
+                    self.linear_replayssm_prefix_static_policy
+                    == "planner_v3_cluster_manual"
+                    and not self.linear_replayssm_planner_manual_layout
+                ):
+                    raise ValueError(
+                        "planner_v3_cluster_manual requires a manual layout JSON"
                     )
                 if min(
                     self.linear_replayssm_planner_milp_state_retirement_ms,

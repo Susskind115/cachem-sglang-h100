@@ -34,6 +34,7 @@ _ONLINE_PLANNER_POLICIES = frozenset(
         "planner_v3_cluster_milp_shadow",
         "planner_v3_cluster_milp_advisory",
         "planner_v3_cluster_milp_authoritative",
+        "planner_v3_cluster_manual",
     }
 )
 
@@ -49,7 +50,11 @@ def _mixed_prefix_extend_eligible(batch, model_runner, policy_name: str) -> bool
         or getattr(batch, "spec_info", None) is not None
         or (
             policy_name in _ONLINE_PLANNER_POLICIES
-            and policy_name != "planner_v3_cluster_milp_authoritative"
+            and policy_name
+            not in (
+                "planner_v3_cluster_milp_authoritative",
+                "planner_v3_cluster_manual",
+            )
         )
         or getattr(args, "tp_size", 1) != 1
         or getattr(args, "pp_size", 1) != 1

@@ -113,6 +113,8 @@ class ReplaySSMClusterOnlineTelemetry:
     milp_topology_deferred: int = 0
     milp_duplicate_snapshot_skips: int = 0
     milp_refresh_deferred: int = 0
+    manual_layout_installs: int = 0
+    manual_layout_root_misses: int = 0
 
 
 @dataclass
@@ -153,6 +155,7 @@ class ReplaySSMClusterOnlinePlannerRuntime:
         milp_shadow: bool = False,
         milp_advisory: bool = False,
         milp_authoritative: bool = False,
+        manual_candidate: ReplaySSMMILPClusterCandidate | None = None,
     ) -> None:
         self.runtime = runtime
         self.compatibility: ReplaySSMCompatibilityKey = compatibility
@@ -163,8 +166,15 @@ class ReplaySSMClusterOnlinePlannerRuntime:
         self._epoch_opportunities = 0
         self._control_epoch = 0
         self._last_switch_epoch = 0
-        if sum((milp_shadow, milp_advisory, milp_authoritative)) > 1:
-            raise ValueError("MILP rollout modes are mutually exclusive")
+        if sum(
+            (
+                milp_shadow,
+                milp_advisory,
+                milp_authoritative,
+                manual_candidate is not None,
+            )
+        ) > 1:
+            raise ValueError("planner rollout modes are mutually exclusive")
         if (
             milp_authoritative
             and config.milp_objective_mode == "latency_v3"
@@ -177,6 +187,22 @@ class ReplaySSMClusterOnlinePlannerRuntime:
         self._milp_shadow = bool(milp_shadow)
         self._milp_advisory = bool(milp_advisory)
         self._milp_authoritative = bool(milp_authoritative)
+        self._manual_candidate = manual_candidate
+        self._manual_root = self._manual_layout_root(manual_candidate)
+        if manual_candidate is not None:
+            state_bytes = len(manual_candidate.state_prefixes) * config.state_bytes
+            factor_bytes = len(manual_candidate.factor_edges) * config.factor_bytes
+            if (
+                state_bytes > config.hbm_state_budget_bytes
+                or factor_bytes > config.hbm_factor_budget_bytes
+                or state_bytes + factor_bytes > config.hbm_budget_bytes
+            ):
+                raise ValueError(
+                    "manual layout exceeds configured HBM budgets: "
+                    f"State {state_bytes}/{config.hbm_state_budget_bytes}, "
+                    f"Factor {factor_bytes}/{config.hbm_factor_budget_bytes}, "
+                    f"total {state_bytes + factor_bytes}/{config.hbm_budget_bytes}"
+                )
         self._milp_snapshot_epoch = 0
         self._milp_cost_version = {
             "cost_v1": 1,
@@ -241,6 +267,7 @@ class ReplaySSMClusterOnlinePlannerRuntime:
             self._clusters[key] = cluster
             self._clusters_by_namespace[namespace] = cluster
         trajectory, registry_match = self._resolve_trajectory(cluster, tokens)
+        self._install_manual_layout(cluster, tokens)
         return ReplaySSMResolvedChain(
             namespace=cluster.namespace,
             token_ids=tokens,
@@ -248,6 +275,47 @@ class ReplaySSMClusterOnlinePlannerRuntime:
             registry_matched_tokens=registry_match,
             trajectory_id=trajectory.trajectory_id,
         )
+
+    @staticmethod
+    def _manual_layout_root(candidate):
+        if candidate is None:
+            return None
+        prefixes = [*candidate.state_prefixes]
+        prefixes.extend(parent for parent, _child in candidate.factor_edges)
+        prefixes.extend(child for _parent, child in candidate.factor_edges)
+        if not prefixes or any(len(prefix) < 16 for prefix in prefixes):
+            raise ValueError(
+                "manual layout must identify one 16-token cluster root"
+            )
+        roots = {prefix[:16] for prefix in prefixes}
+        if len(roots) != 1:
+            raise ValueError("manual layout objects must share one cluster root")
+        return next(iter(roots))
+
+    def _install_manual_layout(self, cluster, tokens) -> None:
+        candidate = self._manual_candidate
+        if candidate is None or cluster.target_layout is not None:
+            return
+        if tokens[: len(self._manual_root)] != self._manual_root:
+            self.telemetry.manual_layout_root_misses += 1
+            return
+        renamed = ReplaySSMMILPClusterCandidate(
+            namespace=cluster.namespace,
+            state_prefixes=candidate.state_prefixes,
+            factor_edges=candidate.factor_edges,
+        )
+        target = _with_epoch(
+            self._candidate_layout(cluster, renamed),
+            self.runtime.allocate_plan_epoch(),
+        )
+        cluster.target_layout = target
+        cluster.pending_layout = target
+        self.runtime.reconcile(target)
+        self.telemetry.layouts_published += 1
+        self.telemetry.target_states = len(target.state_replicas)
+        self.telemetry.target_factors = len(target.factor_replicas)
+        self.telemetry.manual_layout_installs += 1
+        self._refresh_telemetry()
 
     def _resolve_trajectory(self, cluster, tokens):
         best = None
@@ -417,6 +485,9 @@ class ReplaySSMClusterOnlinePlannerRuntime:
             if cluster.dirty and sample_mass >= self.config.min_sample_mass:
                 active.append((sample_mass, cluster))
             cluster.dirty = False
+        if self._manual_candidate is not None:
+            self._refresh_telemetry()
+            return
         if not active:
             return
         active.sort(key=lambda item: (-item[0], item[1].namespace))
@@ -593,6 +664,8 @@ class ReplaySSMClusterOnlinePlannerRuntime:
         if chain.namespace != node.namespace:
             raise ValueError("cluster seed belongs to another namespace")
         states = {} if current is None else dict(current.state_replicas)
+        if self._manual_candidate is not None and node not in states:
+            return current
         if node not in states and len(states) >= self.runtime.state_capacity:
             return current
         states[node] = frozenset({ReplaySSMReplicaTier.HBM})
@@ -1470,15 +1543,19 @@ class ReplaySSMClusterOnlinePlannerRuntime:
             "milp_objective_mode": self.config.milp_objective_mode,
             "milp_cost_version": self._milp_cost_version,
             "strategy": (
-                "planner_v3_cluster_milp_authoritative"
-                if self._milp_authoritative
+                "planner_v3_cluster_manual"
+                if self._manual_candidate is not None
                 else (
-                    "planner_v3_cluster_milp_advisory"
-                    if self._milp_advisory
+                    "planner_v3_cluster_milp_authoritative"
+                    if self._milp_authoritative
                     else (
-                        "planner_v3_cluster_milp_shadow"
-                        if self._milp_shadow
-                        else "planner_v3_cluster"
+                        "planner_v3_cluster_milp_advisory"
+                        if self._milp_advisory
+                        else (
+                            "planner_v3_cluster_milp_shadow"
+                            if self._milp_shadow
+                            else "planner_v3_cluster"
+                        )
                     )
                 )
             ),

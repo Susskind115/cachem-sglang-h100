@@ -2456,6 +2456,7 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
                 "planner_v3_cluster_milp_shadow",
                 "planner_v3_cluster_milp_advisory",
                 "planner_v3_cluster_milp_authoritative",
+                "planner_v3_cluster_manual",
             )
         )
 

@@ -1120,6 +1120,7 @@ class Scheduler(
             "planner_v3_cluster_milp_shadow",
             "planner_v3_cluster_milp_advisory",
             "planner_v3_cluster_milp_authoritative",
+            "planner_v3_cluster_manual",
         ):
             return
         runtime = getattr(self.req_to_token_pool, "replayssm_prefix_runtime", None)
@@ -1132,6 +1133,7 @@ class Scheduler(
         from sglang.srt.mem_cache.replayssm_prefix_latency_profile import (
             load_replayssm_latency_profile,
             load_replayssm_latency_v3_model,
+            load_replayssm_manual_layout,
         )
         from sglang.srt.mem_cache.replayssm_prefix_online_runtime import (
             ReplaySSMOnlinePlannerRuntime,
@@ -1143,6 +1145,7 @@ class Scheduler(
             "planner_v3_cluster_milp_shadow",
             "planner_v3_cluster_milp_advisory",
             "planner_v3_cluster_milp_authoritative",
+            "planner_v3_cluster_manual",
         ):
             from sglang.srt.mem_cache.replayssm_prefix_cluster_online_runtime import (
                 ReplaySSMClusterOnlinePlannerRuntime,
@@ -1239,6 +1242,13 @@ class Scheduler(
             if args.linear_replayssm_planner_milp_objective == "latency_v3"
             else None
         )
+        manual_candidate = (
+            load_replayssm_manual_layout(
+                args.linear_replayssm_planner_manual_layout
+            )
+            if policy == "planner_v3_cluster_manual"
+            else None
+        )
         planner_extra = (
             {
                 "milp_shadow": policy == "planner_v3_cluster_milp_shadow",
@@ -1246,6 +1256,7 @@ class Scheduler(
                 == "planner_v3_cluster_milp_advisory",
                 "milp_authoritative": policy
                 == "planner_v3_cluster_milp_authoritative",
+                "manual_candidate": manual_candidate,
             }
             if policy
             in (
@@ -1253,6 +1264,7 @@ class Scheduler(
                 "planner_v3_cluster_milp_shadow",
                 "planner_v3_cluster_milp_advisory",
                 "planner_v3_cluster_milp_authoritative",
+                "planner_v3_cluster_manual",
             )
             else {}
         )
