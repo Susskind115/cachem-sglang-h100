@@ -2871,12 +2871,13 @@ class ServerArgs:
     ] = 8
     linear_replayssm_planner_milp_objective: A[
         str,
-        "MILP objective: legacy cost_v1 or measured latency_v2.",
+        "MILP objective: legacy cost_v1, measured latency_v2, or bucket-aware "
+        "latency_v3.",
         NS("exec.mamba"),
     ] = "cost_v1"
     linear_replayssm_planner_milp_latency_profile: A[
         Optional[str],
-        "JSON latency profile required by the measured latency_v2 objective.",
+        "JSON latency profile required by latency_v2 and latency_v3.",
         NS("exec.mamba"),
     ] = None
     linear_replayssm_planner_milp_state_retirement_ms: A[
@@ -2887,7 +2888,7 @@ class ServerArgs:
     ] = 0.0
     linear_replayssm_planner_milp_joint_recompute_ms_per_token: A[
         float,
-        "Measured full-model rollback cost per token for latency_v2.",
+        "Measured full-model rollback cost per token for latency objectives.",
         NS("exec.mamba"),
     ] = 0.0
     linear_replayssm_planner_milp_deferred_min_tokens: A[
@@ -6809,13 +6810,20 @@ class ServerArgs:
                 if self.linear_replayssm_planner_milp_objective not in (
                     "cost_v1",
                     "latency_v2",
+                    "latency_v3",
                 ):
-                    raise ValueError("MILP objective must be cost_v1 or latency_v2")
+                    raise ValueError(
+                        "MILP objective must be cost_v1, latency_v2, or latency_v3"
+                    )
                 if (
-                    self.linear_replayssm_planner_milp_objective == "latency_v2"
+                    self.linear_replayssm_planner_milp_objective
+                    in ("latency_v2", "latency_v3")
                     and not self.linear_replayssm_planner_milp_latency_profile
                 ):
-                    raise ValueError("latency_v2 requires a MILP latency profile")
+                    raise ValueError(
+                        f"{self.linear_replayssm_planner_milp_objective} requires "
+                        "a MILP latency profile"
+                    )
                 if min(
                     self.linear_replayssm_planner_milp_state_retirement_ms,
                     self.linear_replayssm_planner_milp_factor_retirement_ms,

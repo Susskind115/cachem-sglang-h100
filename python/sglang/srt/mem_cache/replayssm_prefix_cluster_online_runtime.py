@@ -88,6 +88,17 @@ class ReplaySSMClusterOnlineTelemetry:
     milp_last_fast_objective_ms: float = 0.0
     milp_last_candidate_objective_ms: float = 0.0
     milp_last_relative_gain: float = 0.0
+    milp_last_net_benefit_ms: float = 0.0
+    milp_last_guard_reason: str = "none"
+    milp_relative_gain_guard_rejections: int = 0
+    milp_net_benefit_guard_rejections: int = 0
+    milp_v3_nonoptimal_guard_rejections: int = 0
+    milp_model_error_guard_rejections: int = 0
+    milp_last_model_uncertainty_ms: float = 0.0
+    milp_last_candidate_states_added: int = 0
+    milp_last_candidate_states_removed: int = 0
+    milp_last_candidate_factors_added: int = 0
+    milp_last_candidate_factors_removed: int = 0
     milp_advisory_accepts: int = 0
     milp_advisory_factors_added: int = 0
     milp_authoritative_accepts: int = 0
@@ -154,13 +165,24 @@ class ReplaySSMClusterOnlinePlannerRuntime:
         self._last_switch_epoch = 0
         if sum((milp_shadow, milp_advisory, milp_authoritative)) > 1:
             raise ValueError("MILP rollout modes are mutually exclusive")
+        if (
+            milp_authoritative
+            and config.milp_objective_mode == "latency_v3"
+            and (config.min_relative_gain < 0.05 or config.min_net_benefit < 1.0)
+        ):
+            raise ValueError(
+                "latency_v3 guarded authoritative rollout requires at least "
+                "5% relative gain and 1 ms net benefit"
+            )
         self._milp_shadow = bool(milp_shadow)
         self._milp_advisory = bool(milp_advisory)
         self._milp_authoritative = bool(milp_authoritative)
         self._milp_snapshot_epoch = 0
-        self._milp_cost_version = (
-            2 if config.milp_objective_mode == "latency_v2" else 1
-        )
+        self._milp_cost_version = {
+            "cost_v1": 1,
+            "latency_v2": 2,
+            "latency_v3": 3,
+        }[config.milp_objective_mode]
         self._milp_last_submitted_fingerprint = None
         self._milp_last_submitted_topology = None
         self._milp_last_submit_control_epoch = -(1 << 60)
@@ -885,6 +907,7 @@ class ReplaySSMClusterOnlinePlannerRuntime:
             time_limit_seconds=time_limit,
             objective_mode=self.config.milp_objective_mode,
             latency_profile=self.config.milp_latency_profile,
+            latency_v3_model=self.config.milp_latency_v3_model,
             state_retirement_ms=self.config.milp_state_retirement_ms,
             factor_retirement_ms=self.config.milp_factor_retirement_ms,
             joint_recompute_ms_per_token=(
@@ -906,6 +929,14 @@ class ReplaySSMClusterOnlinePlannerRuntime:
             self.telemetry.milp_limited_results += 1
         if not result.success:
             self.telemetry.milp_failed_results += 1
+            return
+        if (
+            self._milp_authoritative
+            and self.config.milp_objective_mode == "latency_v3"
+            and result.status != "optimal"
+        ):
+            self.telemetry.milp_v3_nonoptimal_guard_rejections += 1
+            self.telemetry.milp_last_guard_reason = "solver_not_optimal"
             return
         clusters = tuple(
             self._clusters_by_namespace.get(candidate.namespace)
@@ -936,6 +967,34 @@ class ReplaySSMClusterOnlinePlannerRuntime:
         candidate_by_namespace = {
             candidate.namespace: candidate for candidate in result.candidates
         }
+        self.telemetry.milp_last_candidate_states_added = sum(
+            len(
+                set(candidate_by_namespace[snapshot.namespace].state_prefixes)
+                - set(snapshot.current_state_prefixes)
+            )
+            for snapshot in current_snapshots
+        )
+        self.telemetry.milp_last_candidate_states_removed = sum(
+            len(
+                set(snapshot.current_state_prefixes)
+                - set(candidate_by_namespace[snapshot.namespace].state_prefixes)
+            )
+            for snapshot in current_snapshots
+        )
+        self.telemetry.milp_last_candidate_factors_added = sum(
+            len(
+                set(candidate_by_namespace[snapshot.namespace].factor_edges)
+                - set(snapshot.current_factor_edges)
+            )
+            for snapshot in current_snapshots
+        )
+        self.telemetry.milp_last_candidate_factors_removed = sum(
+            len(
+                set(snapshot.current_factor_edges)
+                - set(candidate_by_namespace[snapshot.namespace].factor_edges)
+            )
+            for snapshot in current_snapshots
+        )
         fast_objective = 0.0
         candidate_objective = 0.0
         for snapshot in current_snapshots:
@@ -951,24 +1010,59 @@ class ReplaySSMClusterOnlinePlannerRuntime:
             candidate_objective += self._evaluate_milp_candidate(snapshot, candidate)
         self.telemetry.milp_last_fast_objective_ms = fast_objective
         self.telemetry.milp_last_candidate_objective_ms = candidate_objective
+        net_benefit = max(0.0, fast_objective - candidate_objective)
+        self.telemetry.milp_last_net_benefit_ms = net_benefit
+        self.telemetry.milp_last_model_uncertainty_ms = (
+            self._latency_v3_model_uncertainty(current_snapshots)
+            if self.config.milp_objective_mode == "latency_v3"
+            else 0.0
+        )
         self.telemetry.milp_last_relative_gain = (
             0.0
             if fast_objective <= 0
-            else max(0.0, fast_objective - candidate_objective) / fast_objective
+            else net_benefit / fast_objective
         )
-        if (
-            (self._milp_advisory or self._milp_authoritative)
-            and self.telemetry.milp_last_relative_gain
-            >= self.config.min_relative_gain
-        ):
-            if self._milp_authoritative:
-                self._apply_milp_authoritative(
-                    current_snapshots, candidate_by_namespace
+        if not (self._milp_advisory or self._milp_authoritative):
+            self.telemetry.milp_last_guard_reason = "shadow_only"
+            return
+        if self.telemetry.milp_last_relative_gain < self.config.min_relative_gain:
+            self.telemetry.milp_relative_gain_guard_rejections += 1
+            self.telemetry.milp_last_guard_reason = "relative_gain_guard"
+            return
+        if net_benefit < self.telemetry.milp_last_model_uncertainty_ms:
+            self.telemetry.milp_model_error_guard_rejections += 1
+            self.telemetry.milp_last_guard_reason = "model_error_guard"
+            return
+        if net_benefit < self.config.min_net_benefit:
+            self.telemetry.milp_net_benefit_guard_rejections += 1
+            self.telemetry.milp_last_guard_reason = "net_benefit_guard"
+            return
+        self.telemetry.milp_last_guard_reason = "accepted"
+        if self._milp_authoritative:
+            self._apply_milp_authoritative(current_snapshots, candidate_by_namespace)
+        else:
+            self._apply_milp_factor_advisory(
+                current_snapshots, candidate_by_namespace
+            )
+
+    def _latency_v3_model_uncertainty(self, snapshots) -> float:
+        model = self.config.milp_latency_v3_model
+        if model is None:
+            return 0.0
+        demand_mass = 0.0
+        for snapshot in snapshots:
+            if snapshot.request_targets:
+                demand_mass += sum(
+                    target.demand for target in snapshot.request_targets
                 )
-            else:
-                self._apply_milp_factor_advisory(
-                    current_snapshots, candidate_by_namespace
-                )
+                continue
+            demand_mass += sum(
+                sum(path.demand_by_boundary) for path in snapshot.paths
+            )
+            demand_mass += sum(
+                target.demand for target in snapshot.partial_targets
+            )
+        return 2.0 * model.p95_error_ms * demand_mass
 
     def _apply_milp_factor_advisory(
         self, current_snapshots, candidate_by_namespace
@@ -1211,7 +1305,7 @@ class ReplaySSMClusterOnlinePlannerRuntime:
         )
 
     def _evaluate_milp_candidate(self, snapshot, candidate) -> float:
-        if self.config.milp_objective_mode == "latency_v2":
+        if self.config.milp_objective_mode in ("latency_v2", "latency_v3"):
             return evaluate_latency_candidate(
                 snapshot,
                 candidate,
@@ -1219,6 +1313,11 @@ class ReplaySSMClusterOnlinePlannerRuntime:
                 state_load_ms=self.config.state_hbm_ms,
                 joint_recompute_ms_per_token=(
                     self.config.milp_joint_recompute_ms_per_token
+                ),
+                latency_v3_model=(
+                    self.config.milp_latency_v3_model
+                    if self.config.milp_objective_mode == "latency_v3"
+                    else None
                 ),
             )
         return evaluate_milp_candidate(
@@ -1368,6 +1467,8 @@ class ReplaySSMClusterOnlinePlannerRuntime:
         self._refresh_telemetry()
         return {
             **asdict(self.telemetry),
+            "milp_objective_mode": self.config.milp_objective_mode,
+            "milp_cost_version": self._milp_cost_version,
             "strategy": (
                 "planner_v3_cluster_milp_authoritative"
                 if self._milp_authoritative

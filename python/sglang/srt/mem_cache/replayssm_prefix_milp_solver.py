@@ -13,9 +13,37 @@ from sglang.srt.mem_cache.replayssm_prefix_milp_protocol import (
     ReplaySSMMILPClusterCandidate,
     ReplaySSMMILPPlanningResult,
     ReplaySSMMILPPlanningSnapshot,
+    estimate_latency_v3,
     estimate_profile_latency,
     evaluate_latency_candidate,
 )
+
+
+def _estimate_snapshot_latency(
+    snapshot,
+    *,
+    recovery_tokens: int,
+    factor_tokens: int,
+    new_tokens: int,
+    state_loaded: bool,
+) -> float:
+    if snapshot.objective_mode == "latency_v3":
+        assert snapshot.latency_v3_model is not None
+        return estimate_latency_v3(
+            snapshot.latency_profile,
+            snapshot.latency_v3_model,
+            recovery_tokens=recovery_tokens,
+            factor_tokens=factor_tokens,
+            new_tokens=new_tokens,
+            state_loaded=state_loaded,
+        )
+    return estimate_profile_latency(
+        snapshot.latency_profile,
+        recovery_tokens=recovery_tokens,
+        factor_tokens=factor_tokens,
+        new_tokens=new_tokens,
+        state_loaded=state_loaded,
+    )
 
 
 @dataclass(frozen=True)
@@ -41,7 +69,7 @@ class _Problem:
 def solve_snapshot(
     snapshot: ReplaySSMMILPPlanningSnapshot,
 ) -> ReplaySSMMILPPlanningResult:
-    if snapshot.objective_mode == "latency_v2":
+    if snapshot.objective_mode in ("latency_v2", "latency_v3"):
         return _solve_latency_snapshot(snapshot)
     return _solve_cost_snapshot(snapshot)
 
@@ -410,8 +438,8 @@ def _solve_latency_snapshot(
                 source_var = add_variable(
                     ("source", problem_index, target_index, source),
                     demand
-                    * estimate_profile_latency(
-                        snapshot.latency_profile,
+                    * _estimate_snapshot_latency(
+                        snapshot,
                         recovery_tokens=recovery_tokens,
                         factor_tokens=0,
                         new_tokens=suffix_tokens,
@@ -454,15 +482,15 @@ def _solve_latency_snapshot(
                     if edge_tokens == 16:
                         full_uses.append(use)
                     else:
-                        partial_cost = estimate_profile_latency(
-                            snapshot.latency_profile,
+                        partial_cost = _estimate_snapshot_latency(
+                            snapshot,
                             recovery_tokens=recovery_tokens,
                             factor_tokens=edge_tokens,
                             new_tokens=suffix_tokens,
                             state_loaded=source != 0,
                         )
-                        base_cost = estimate_profile_latency(
-                            snapshot.latency_profile,
+                        base_cost = _estimate_snapshot_latency(
+                            snapshot,
                             recovery_tokens=recovery_tokens,
                             factor_tokens=0,
                             new_tokens=suffix_tokens,
@@ -476,16 +504,16 @@ def _solve_latency_snapshot(
                     )
                     previous_reachable = use
                 unary = []
-                previous = estimate_profile_latency(
-                    snapshot.latency_profile,
+                previous = _estimate_snapshot_latency(
+                    snapshot,
                     recovery_tokens=recovery_tokens,
                     factor_tokens=0,
                     new_tokens=suffix_tokens,
                     state_loaded=source != 0,
                 )
                 for count in range(1, len(full_uses) + 1):
-                    current = estimate_profile_latency(
-                        snapshot.latency_profile,
+                    current = _estimate_snapshot_latency(
+                        snapshot,
                         recovery_tokens=recovery_tokens,
                         factor_tokens=min(recovery_tokens, count * 16),
                         new_tokens=suffix_tokens,
@@ -612,6 +640,11 @@ def _solve_latency_snapshot(
             profile=snapshot.latency_profile,
             state_load_ms=snapshot.state_load_ms,
             joint_recompute_ms_per_token=snapshot.joint_recompute_ms_per_token,
+            latency_v3_model=(
+                snapshot.latency_v3_model
+                if snapshot.objective_mode == "latency_v3"
+                else None
+            ),
         )
         for cluster, candidate in zip(snapshot.clusters, candidates, strict=True)
     )

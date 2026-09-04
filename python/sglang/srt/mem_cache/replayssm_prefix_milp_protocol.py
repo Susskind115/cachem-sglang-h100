@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from itertools import pairwise
 
 from sglang.srt.mem_cache.replayssm_prefix_cluster_planner import (
     ReplaySSMClusterPath,
@@ -65,6 +66,34 @@ class ReplaySSMLatencyProfilePoint:
 
 
 @dataclass(frozen=True)
+class ReplaySSMLatencyV3Model:
+    """Compact State-backed latency model fitted across serving trace groups."""
+
+    endpoint_state_ms: tuple[tuple[int, float], ...]
+    state_bucket_coefficients: tuple[float, float, float, float, float]
+    max_state_recovery_tokens: int
+    p95_error_ms: float
+
+    def __post_init__(self) -> None:
+        suffixes = [suffix for suffix, _latency in self.endpoint_state_ms]
+        if not suffixes or len(suffixes) != len(set(suffixes)):
+            raise ValueError("latency_v3 endpoint State suffixes must be unique")
+        if min(suffixes) < 0 or self.max_state_recovery_tokens < 16:
+            raise ValueError("latency_v3 model token bounds are invalid")
+        values = [
+            *(latency for _suffix, latency in self.endpoint_state_ms),
+            *self.state_bucket_coefficients,
+            self.p95_error_ms,
+        ]
+        if any(not math.isfinite(value) for value in values):
+            raise ValueError("latency_v3 model values must be finite")
+        if any(latency < 0 for _suffix, latency in self.endpoint_state_ms):
+            raise ValueError("latency_v3 endpoint State costs must be non-negative")
+        if self.p95_error_ms < 0:
+            raise ValueError("latency_v3 P95 error must be non-negative")
+
+
+@dataclass(frozen=True)
 class ReplaySSMMILPClusterSnapshot:
     namespace: str
     paths: tuple[ReplaySSMClusterPath, ...]
@@ -97,6 +126,7 @@ class ReplaySSMMILPPlanningSnapshot:
     time_limit_seconds: float = 3.5
     objective_mode: str = "cost_v1"
     latency_profile: tuple[ReplaySSMLatencyProfilePoint, ...] = ()
+    latency_v3_model: ReplaySSMLatencyV3Model | None = None
     state_retirement_ms: float = 0.0
     factor_retirement_ms: float = 0.0
     joint_recompute_ms_per_token: float = 0.0
@@ -129,10 +159,18 @@ class ReplaySSMMILPPlanningSnapshot:
             raise ValueError("MILP costs must be non-negative")
         if self.time_limit_seconds <= 0:
             raise ValueError("MILP time limit must be positive")
-        if self.objective_mode not in ("cost_v1", "latency_v2"):
-            raise ValueError("MILP objective must be cost_v1 or latency_v2")
-        if self.objective_mode == "latency_v2" and not self.latency_profile:
-            raise ValueError("latency_v2 requires a non-empty latency profile")
+        if self.objective_mode not in ("cost_v1", "latency_v2", "latency_v3"):
+            raise ValueError("MILP objective must be cost_v1, latency_v2, or latency_v3")
+        if self.objective_mode in ("latency_v2", "latency_v3") and not self.latency_profile:
+            raise ValueError(
+                f"{self.objective_mode} requires a non-empty latency profile"
+            )
+        if self.objective_mode == "latency_v3":
+            if self.cost_version < 3:
+                raise ValueError("latency_v3 requires cost_version >= 3")
+            validate_latency_v3_profile(self.latency_profile)
+            if self.latency_v3_model is None:
+                raise ValueError("latency_v3 requires a compact State-backed model")
 
 
 @dataclass(frozen=True)
@@ -175,6 +213,25 @@ class ReplaySSMMILPWorkerConfig:
             raise ValueError("MILP worker shutdown timeout must be positive")
         if self.restart_limit < 0:
             raise ValueError("MILP worker restart limit must be non-negative")
+
+
+def validate_latency_v3_profile(
+    points: tuple[ReplaySSMLatencyProfilePoint, ...],
+) -> None:
+    """Reject profiles that cannot identify the latency-v3 execution classes."""
+    suffixes = {point.new_tokens for point in points}
+    if not {1, 8} <= suffixes:
+        raise ValueError("latency_v3 profile requires new-token points at 1 and 8")
+    if not any(not point.state_loaded for point in points):
+        raise ValueError("latency_v3 profile requires root recovery points")
+    if not any(
+        point.state_loaded and point.recovery_tokens == 0 for point in points
+    ):
+        raise ValueError("latency_v3 profile requires endpoint State points")
+    if not any(
+        0 < point.factor_tokens < point.recovery_tokens for point in points
+    ):
+        raise ValueError("latency_v3 profile requires intermediate Factor coverage")
 
 
 def evaluate_milp_candidate(
@@ -260,6 +317,7 @@ def estimate_profile_latency(
     factor_tokens: int,
     new_tokens: int,
     state_loaded: bool,
+    allow_state_recovery_interpolation: bool = False,
 ) -> float:
     """Interpolate a measured latency surface with bounded edge extrapolation."""
     if not points:
@@ -268,7 +326,11 @@ def estimate_profile_latency(
         raise ValueError("latency query token counts must be non-negative")
     factor_tokens = min(factor_tokens, recovery_tokens)
     selected = tuple(point for point in points if point.state_loaded == state_loaded)
-    if state_loaded and recovery_tokens > 0:
+    if (
+        state_loaded
+        and recovery_tokens > 0
+        and not allow_state_recovery_interpolation
+    ):
         measured_recoveries = {point.recovery_tokens for point in selected}
         if recovery_tokens not in measured_recoveries:
             no_state = tuple(point for point in points if not point.state_loaded)
@@ -303,6 +365,48 @@ def estimate_profile_latency(
     )
 
 
+def estimate_latency_v3(
+    points: tuple[ReplaySSMLatencyProfilePoint, ...],
+    model: ReplaySSMLatencyV3Model,
+    *,
+    recovery_tokens: int,
+    factor_tokens: int,
+    new_tokens: int,
+    state_loaded: bool,
+) -> float:
+    """Estimate one v3 shape without expanding the fitted bucket model."""
+    factor_tokens = min(factor_tokens, recovery_tokens)
+    if state_loaded and recovery_tokens <= model.max_state_recovery_tokens:
+        endpoint = _linear_interpolate(model.endpoint_state_ms, new_tokens)
+        if recovery_tokens == 0:
+            return endpoint
+        active_tokens = recovery_tokens - factor_tokens + new_tokens
+        features = (
+            1.0,
+            float(factor_tokens > 0),
+            float(active_tokens <= 64),
+            float(64 < active_tokens <= 128),
+            active_tokens / 64.0,
+        )
+        overhead = max(
+            0.0,
+            sum(
+                coefficient * feature
+                for coefficient, feature in zip(
+                    model.state_bucket_coefficients, features, strict=True
+                )
+            ),
+        )
+        return endpoint + overhead
+    return estimate_profile_latency(
+        points,
+        recovery_tokens=recovery_tokens,
+        factor_tokens=factor_tokens,
+        new_tokens=new_tokens,
+        state_loaded=False,
+    )
+
+
 def evaluate_latency_candidate(
     cluster: ReplaySSMMILPClusterSnapshot,
     candidate: ReplaySSMMILPClusterCandidate,
@@ -310,6 +414,8 @@ def evaluate_latency_candidate(
     profile: tuple[ReplaySSMLatencyProfilePoint, ...],
     state_load_ms: float,
     joint_recompute_ms_per_token: float = 0.0,
+    allow_state_recovery_interpolation: bool = False,
+    latency_v3_model: ReplaySSMLatencyV3Model | None = None,
 ) -> float:
     """Evaluate the exact nonlinear latency surface for one placement."""
     if candidate.namespace != cluster.namespace:
@@ -341,13 +447,26 @@ def evaluate_latency_candidate(
                 factor_tokens += len(child) - len(cursor)
                 cursor = child
             recovery_tokens = len(target) - len(source)
-            latency = estimate_profile_latency(
-                profile,
-                recovery_tokens=recovery_tokens,
-                factor_tokens=factor_tokens,
-                new_tokens=suffix_tokens,
-                state_loaded=bool(source),
-            )
+            if latency_v3_model is None:
+                latency = estimate_profile_latency(
+                    profile,
+                    recovery_tokens=recovery_tokens,
+                    factor_tokens=factor_tokens,
+                    new_tokens=suffix_tokens,
+                    state_loaded=bool(source),
+                    allow_state_recovery_interpolation=(
+                        allow_state_recovery_interpolation
+                    ),
+                )
+            else:
+                latency = estimate_latency_v3(
+                    profile,
+                    latency_v3_model,
+                    recovery_tokens=recovery_tokens,
+                    factor_tokens=factor_tokens,
+                    new_tokens=suffix_tokens,
+                    state_loaded=bool(source),
+                )
             if source:
                 latency += state_load_ms
             latency += (
@@ -387,7 +506,7 @@ def _linear_interpolate(points, query: float) -> float:
         return float(ordered[0][1])
     if query >= ordered[-1][0]:
         return float(ordered[-1][1])
-    for (left_x, left_y), (right_x, right_y) in zip(ordered, ordered[1:]):
+    for (left_x, left_y), (right_x, right_y) in pairwise(ordered):
         if left_x <= query <= right_x:
             if right_x == left_x:
                 return float(right_y)

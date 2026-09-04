@@ -10,6 +10,8 @@ from dataclasses import asdict, dataclass, replace
 
 from sglang.srt.mem_cache.replayssm_prefix_milp_protocol import (
     ReplaySSMLatencyProfilePoint,
+    ReplaySSMLatencyV3Model,
+    validate_latency_v3_profile,
 )
 from sglang.srt.mem_cache.replayssm_prefix_online_control import (
     ReplaySSMChainWorkloadEstimator,
@@ -105,6 +107,7 @@ class ReplaySSMOnlinePlannerRuntimeConfig:
     milp_partial_factor_min_observations: int = 8
     milp_objective_mode: str = "cost_v1"
     milp_latency_profile: tuple[ReplaySSMLatencyProfilePoint, ...] = ()
+    milp_latency_v3_model: ReplaySSMLatencyV3Model | None = None
     milp_state_retirement_ms: float = 0.0
     milp_factor_retirement_ms: float = 0.0
     milp_joint_recompute_ms_per_token: float = 0.0
@@ -197,10 +200,25 @@ class ReplaySSMOnlinePlannerRuntimeConfig:
             self.milp_partial_factor_min_observations,
         ) < 1:
             raise ValueError("Factor observations must be positive")
-        if self.milp_objective_mode not in ("cost_v1", "latency_v2"):
-            raise ValueError("MILP objective must be cost_v1 or latency_v2")
-        if self.milp_objective_mode == "latency_v2" and not self.milp_latency_profile:
-            raise ValueError("latency_v2 requires a measured latency profile")
+        if self.milp_objective_mode not in (
+            "cost_v1",
+            "latency_v2",
+            "latency_v3",
+        ):
+            raise ValueError(
+                "MILP objective must be cost_v1, latency_v2, or latency_v3"
+            )
+        if self.milp_objective_mode in ("latency_v2", "latency_v3"):
+            if not self.milp_latency_profile:
+                raise ValueError(
+                    f"{self.milp_objective_mode} requires a measured latency profile"
+                )
+            if self.milp_objective_mode == "latency_v3":
+                validate_latency_v3_profile(self.milp_latency_profile)
+                if self.milp_latency_v3_model is None:
+                    raise ValueError(
+                        "latency_v3 requires a compact State-backed model"
+                    )
         if min(
             self.milp_state_retirement_ms,
             self.milp_factor_retirement_ms,

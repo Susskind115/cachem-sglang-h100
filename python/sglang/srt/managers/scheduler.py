@@ -1131,6 +1131,7 @@ class Scheduler(
         )
         from sglang.srt.mem_cache.replayssm_prefix_latency_profile import (
             load_replayssm_latency_profile,
+            load_replayssm_latency_v3_model,
         )
         from sglang.srt.mem_cache.replayssm_prefix_online_runtime import (
             ReplaySSMOnlinePlannerRuntime,
@@ -1230,6 +1231,13 @@ class Scheduler(
             else load_replayssm_latency_profile(
                 args.linear_replayssm_planner_milp_latency_profile
             )
+        )
+        milp_latency_v3_model = (
+            load_replayssm_latency_v3_model(
+                args.linear_replayssm_planner_milp_latency_profile
+            )
+            if args.linear_replayssm_planner_milp_objective == "latency_v3"
+            else None
         )
         planner_extra = (
             {
@@ -1340,6 +1348,7 @@ class Scheduler(
                     args.linear_replayssm_planner_milp_objective
                 ),
                 milp_latency_profile=milp_latency_profile,
+                milp_latency_v3_model=milp_latency_v3_model,
                 milp_state_retirement_ms=(
                     args.linear_replayssm_planner_milp_state_retirement_ms
                 ),

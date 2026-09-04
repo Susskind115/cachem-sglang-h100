@@ -1,18 +1,22 @@
 import os
 import signal
 import time
+from dataclasses import replace
 
+import pytest
 from sglang.srt.mem_cache.replayssm_prefix_cluster_planner import (
     ReplaySSMClusterPath,
 )
 from sglang.srt.mem_cache.replayssm_prefix_milp_protocol import (
     ReplaySSMLatencyProfilePoint,
+    ReplaySSMLatencyV3Model,
     ReplaySSMMILPClusterCandidate,
     ReplaySSMMILPClusterSnapshot,
     ReplaySSMMILPPartialTarget,
     ReplaySSMMILPPlanningSnapshot,
     ReplaySSMMILPRequestTarget,
     ReplaySSMMILPWorkerConfig,
+    estimate_latency_v3,
     estimate_profile_latency,
     evaluate_latency_candidate,
 )
@@ -162,6 +166,15 @@ def _latency_snapshot(*, factor_budget: int, points, paths, targets, current_sta
     )
 
 
+def _latency_v3_model():
+    return ReplaySSMLatencyV3Model(
+        endpoint_state_ms=((1, 30.0), (8, 32.0)),
+        state_bucket_coefficients=(10.0, 2.0, -4.0, -2.0, 1.0),
+        max_state_recovery_tokens=256,
+        p95_error_ms=2.0,
+    )
+
+
 def test_latency_v2_prefers_factor_that_avoids_expensive_long_recompute():
     shared = tuple(
         tuple(range(index * 16, (index + 1) * 16)) for index in range(4)
@@ -232,6 +245,126 @@ def test_latency_v2_can_stop_before_nonmonotonic_full_factor_coverage():
     assert result.status == "optimal"
     assert result.factor_count == 2
     assert result.expected_restore_ms == 20.0
+
+
+def test_latency_v3_accepts_bucket_state_and_intermediate_factor_profile():
+    blocks = tuple(
+        tuple(range(index * 16, (index + 1) * 16)) for index in range(8)
+    )
+    path = ReplaySSMClusterPath(blocks, (0, 0, 0, 0, 0, 0, 0, 0, 1))
+    prefix = tuple(token for block in blocks for token in block)
+    current_state = prefix[:64]
+    points = tuple(
+        ReplaySSMLatencyProfilePoint(64, factor, suffix, True, latency)
+        for factor, suffix, latency in (
+            (0, 1, 80.0),
+            (32, 1, 60.0),
+            (64, 1, 40.0),
+            (0, 8, 82.0),
+            (32, 8, 62.0),
+            (64, 8, 42.0),
+        )
+    ) + tuple(
+        ReplaySSMLatencyProfilePoint(0, 0, suffix, True, latency)
+        for suffix, latency in ((1, 30.0), (8, 32.0))
+    ) + tuple(
+        ReplaySSMLatencyProfilePoint(128, factor, suffix, False, latency)
+        for factor, suffix, latency in (
+            (0, 1, 100.0),
+            (64, 1, 70.0),
+            (0, 8, 102.0),
+            (64, 8, 72.0),
+        )
+    )
+    snapshot = ReplaySSMMILPPlanningSnapshot(
+        snapshot_epoch=1,
+        control_epoch=1,
+        topology_hash="latency-v3",
+        cost_version=3,
+        clusters=(
+            ReplaySSMMILPClusterSnapshot(
+                "cluster",
+                (path,),
+                current_state_prefixes=(current_state,),
+                request_targets=(ReplaySSMMILPRequestTarget(prefix, 1, 1.0),),
+            ),
+        ),
+        state_stride_blocks=4,
+        state_bytes=64,
+        factor_bytes=16,
+        hbm_budget_bytes=96,
+        state_budget_bytes=64,
+        factor_budget_bytes=32,
+        state_load_ms=0.0,
+        factor_replay_ms=1.0,
+        recompute_ms=1.0,
+        objective_mode="latency_v3",
+        latency_profile=points,
+        latency_v3_model=_latency_v3_model(),
+    )
+
+    result = solve_snapshot(snapshot)
+
+    assert result.status == "optimal"
+    assert result.cost_version == 3
+
+
+def test_latency_v3_rejects_renamed_latency_v2_profile():
+    snapshot = _snapshot(1)
+    old_points = (
+        ReplaySSMLatencyProfilePoint(64, 0, 64, False, 80.0),
+        ReplaySSMLatencyProfilePoint(64, 64, 64, False, 60.0),
+    )
+
+    with pytest.raises(ValueError, match="new-token points at 1 and 8"):
+        replace(
+            snapshot,
+            objective_mode="latency_v3",
+            cost_version=3,
+            latency_profile=old_points,
+        )
+
+
+def test_latency_v3_interpolates_state_backed_recovery_without_v2_fallback():
+    points = (
+        ReplaySSMLatencyProfilePoint(32, 0, 1, True, 50.0),
+        ReplaySSMLatencyProfilePoint(64, 0, 1, True, 70.0),
+        ReplaySSMLatencyProfilePoint(48, 0, 1, False, 100.0),
+    )
+
+    assert estimate_profile_latency(
+        points,
+        recovery_tokens=48,
+        factor_tokens=0,
+        new_tokens=1,
+        state_loaded=True,
+    ) == 100.0
+    assert estimate_profile_latency(
+        points,
+        recovery_tokens=48,
+        factor_tokens=0,
+        new_tokens=1,
+        state_loaded=True,
+        allow_state_recovery_interpolation=True,
+    ) == 60.0
+
+
+def test_latency_v3_uses_compact_state_bucket_model():
+    points = (
+        ReplaySSMLatencyProfilePoint(64, 0, 1, False, 100.0),
+        ReplaySSMLatencyProfilePoint(64, 64, 1, False, 70.0),
+    )
+
+    latency = estimate_latency_v3(
+        points,
+        _latency_v3_model(),
+        recovery_tokens=64,
+        factor_tokens=32,
+        new_tokens=1,
+        state_loaded=True,
+    )
+
+    assert latency == 38.515625
 
 
 def test_latency_evaluator_does_not_credit_factor_after_a_chain_gap():

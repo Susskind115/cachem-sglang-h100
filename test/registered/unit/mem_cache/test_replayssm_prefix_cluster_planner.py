@@ -4,6 +4,7 @@ from itertools import product
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+import pytest
 from sglang.srt.mem_cache.replayssm_prefix_cluster_online_runtime import (
     ReplaySSMClusterOnlinePlannerRuntime,
 )
@@ -14,6 +15,8 @@ from sglang.srt.mem_cache.replayssm_prefix_cluster_planner import (
     solve_cluster_placement,
 )
 from sglang.srt.mem_cache.replayssm_prefix_milp_protocol import (
+    ReplaySSMLatencyProfilePoint,
+    ReplaySSMLatencyV3Model,
     ReplaySSMMILPClusterCandidate,
     ReplaySSMMILPClusterSnapshot,
     ReplaySSMMILPPlanningSnapshot,
@@ -180,6 +183,57 @@ def _online_config():
         min_plan_lifetime_epochs=0,
         horizon_hits=1.0,
     )
+
+
+def _latency_v3_profile():
+    return tuple(
+        ReplaySSMLatencyProfilePoint(recovery, factor, suffix, state, latency)
+        for recovery, factor, suffix, state, latency in (
+            (0, 0, 1, True, 30.0),
+            (0, 0, 8, True, 32.0),
+            (32, 0, 1, True, 50.0),
+            (32, 16, 1, True, 45.0),
+            (32, 32, 1, True, 42.0),
+            (32, 0, 8, True, 52.0),
+            (32, 16, 8, True, 47.0),
+            (32, 32, 8, True, 44.0),
+            (96, 0, 1, False, 90.0),
+            (96, 16, 1, False, 80.0),
+            (96, 96, 1, False, 70.0),
+            (96, 0, 8, False, 92.0),
+            (96, 16, 8, False, 82.0),
+            (96, 96, 8, False, 72.0),
+        )
+    )
+
+
+def _latency_v3_model():
+    return ReplaySSMLatencyV3Model(
+        endpoint_state_ms=((1, 30.0), (8, 32.0)),
+        state_bucket_coefficients=(10.0, 2.0, -4.0, -2.0, 1.0),
+        max_state_recovery_tokens=256,
+        p95_error_ms=2.0,
+    )
+
+
+def test_latency_v3_objective_does_not_enable_rollout_by_itself():
+    planner = ReplaySSMClusterOnlinePlannerRuntime(
+        runtime=_Runtime(),
+        compatibility=_compatibility(),
+        config=replace(
+            _online_config(),
+            milp_objective_mode="latency_v3",
+            milp_latency_profile=_latency_v3_profile(),
+            milp_latency_v3_model=_latency_v3_model(),
+        ),
+    )
+    try:
+        state = planner.internal_state()
+        assert state["strategy"] == "planner_v3_cluster"
+        assert state["milp_objective_mode"] == "latency_v3"
+        assert planner._milp_worker is None
+    finally:
+        planner.shutdown()
 
 
 def test_milp_worker_only_resumes_after_idle_grace():
@@ -358,7 +412,10 @@ def test_milp_shadow_reprices_partial_factor_without_publishing_candidate():
         )
         published_layouts = len(runtime.layouts)
         deadline = time.monotonic() + 30
-        while planner.telemetry.milp_results < 1 and time.monotonic() < deadline:
+        while (
+            planner.telemetry.milp_last_fast_objective_ms <= 0
+            and time.monotonic() < deadline
+        ):
             planner.poll_async()
             time.sleep(0.01)
 
@@ -368,6 +425,139 @@ def test_milp_shadow_reprices_partial_factor_without_publishing_candidate():
         assert planner.telemetry.milp_last_relative_gain == 3 / 7
         assert len(runtime.layouts) == published_layouts
         assert planner.internal_state()["strategy"] == "planner_v3_cluster_milp_shadow"
+    finally:
+        planner.shutdown()
+
+
+def test_latency_v3_shadow_solves_without_publishing_candidate():
+    runtime = _Runtime()
+    planner = ReplaySSMClusterOnlinePlannerRuntime(
+        runtime=runtime,
+        compatibility=_compatibility(),
+        config=replace(
+            _online_config(),
+            milp_factor_min_observations=1,
+            milp_objective_mode="latency_v3",
+            milp_latency_profile=_latency_v3_profile(),
+            milp_latency_v3_model=_latency_v3_model(),
+        ),
+        milp_shadow=True,
+    )
+    tokens = tuple(sum((_block(index * 100) for index in range(6)), ()))
+    try:
+        for _ in range(4):
+            planner.observe_request(
+                token_ids=tokens,
+                lexical_matched_tokens=len(tokens),
+                physical_recoverable_tokens=64,
+                extra_key=None,
+            )
+        published_layouts = len(runtime.layouts)
+        deadline = time.monotonic() + 30
+        while planner.telemetry.milp_results < 1 and time.monotonic() < deadline:
+            planner.poll_async()
+            time.sleep(0.01)
+
+        state = planner.internal_state()
+        assert planner.telemetry.milp_optimal_results == 1
+        assert len(runtime.layouts) == published_layouts
+        assert state["strategy"] == "planner_v3_cluster_milp_shadow"
+        assert state["milp_objective_mode"] == "latency_v3"
+        assert state["milp_cost_version"] == 3
+        assert state["milp_last_guard_reason"] == "shadow_only"
+        assert state["milp_last_model_uncertainty_ms"] > 0
+        diff_fields = (
+            "milp_last_candidate_states_added",
+            "milp_last_candidate_states_removed",
+            "milp_last_candidate_factors_added",
+            "milp_last_candidate_factors_removed",
+        )
+        assert all(state[field] >= 0 for field in diff_fields)
+    finally:
+        planner.shutdown()
+
+
+def test_latency_v3_authoritative_rejects_candidate_below_net_benefit_guard():
+    runtime = _Runtime()
+    planner = ReplaySSMClusterOnlinePlannerRuntime(
+        runtime=runtime,
+        compatibility=_compatibility(),
+        config=replace(
+            _online_config(),
+            min_relative_gain=0.05,
+            min_net_benefit=1_000_000.0,
+            milp_factor_min_observations=1,
+            milp_objective_mode="latency_v3",
+            milp_latency_profile=_latency_v3_profile(),
+            milp_latency_v3_model=_latency_v3_model(),
+        ),
+        milp_authoritative=True,
+    )
+    tokens = tuple(sum((_block(index * 100) for index in range(6)), ()))
+    try:
+        for _ in range(4):
+            planner.observe_request(
+                token_ids=tokens,
+                lexical_matched_tokens=len(tokens),
+                physical_recoverable_tokens=64,
+                extra_key=None,
+            )
+        published_layouts = len(runtime.layouts)
+        deadline = time.monotonic() + 30
+        while planner.telemetry.milp_results < 1 and time.monotonic() < deadline:
+            planner.poll_async()
+            time.sleep(0.01)
+
+        assert planner.telemetry.milp_optimal_results == 1
+        assert planner.telemetry.milp_last_net_benefit_ms > 0
+        assert planner.telemetry.milp_net_benefit_guard_rejections == 1
+        assert planner.telemetry.milp_last_guard_reason == "net_benefit_guard"
+        assert planner.telemetry.milp_authoritative_accepts == 0
+        assert len(runtime.layouts) == published_layouts
+    finally:
+        planner.shutdown()
+
+
+def test_latency_v3_authoritative_requires_guarded_rollout_thresholds():
+    with pytest.raises(ValueError, match="guarded authoritative"):
+        ReplaySSMClusterOnlinePlannerRuntime(
+            runtime=_Runtime(),
+            compatibility=_compatibility(),
+            config=replace(
+                _online_config(),
+                min_relative_gain=0.0,
+                min_net_benefit=0.0,
+                milp_objective_mode="latency_v3",
+                milp_latency_profile=_latency_v3_profile(),
+                milp_latency_v3_model=_latency_v3_model(),
+            ),
+            milp_authoritative=True,
+        )
+
+
+def test_latency_v3_authoritative_rejects_nonoptimal_solver_result():
+    planner = ReplaySSMClusterOnlinePlannerRuntime(
+        runtime=_Runtime(),
+        compatibility=_compatibility(),
+        config=replace(
+            _online_config(),
+            min_relative_gain=0.05,
+            min_net_benefit=1.0,
+            milp_objective_mode="latency_v3",
+            milp_latency_profile=_latency_v3_profile(),
+            milp_latency_v3_model=_latency_v3_model(),
+        ),
+        milp_authoritative=True,
+    )
+    try:
+        planner._handle_milp_result(
+            SimpleNamespace(status="limit", success=True, cost_version=3)
+        )
+
+        assert planner.telemetry.milp_limited_results == 1
+        assert planner.telemetry.milp_v3_nonoptimal_guard_rejections == 1
+        assert planner.telemetry.milp_last_guard_reason == "solver_not_optimal"
+        assert planner.telemetry.milp_authoritative_accepts == 0
     finally:
         planner.shutdown()
 
