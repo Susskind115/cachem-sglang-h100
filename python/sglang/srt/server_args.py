@@ -1840,6 +1840,11 @@ class ServerArgs:
         "Explicit list of batch sizes to capture for the prefill cuda graph.",
         NS("exec.graph"),
     ] = None
+    prefill_cuda_graph_allow_smallest_bucket_padding: A[
+        bool,
+        "Allow the smallest prefill CUDA graph bucket regardless of padding ratio.",
+        NS("exec.graph"),
+    ] = False
     cuda_graph_tc_compiler: A[
         Optional[Literal["eager", "inductor"]],
         "Compiler used by the tc_piecewise backend (currently only the prefill phase consumes it).",

@@ -253,6 +253,7 @@ class PrefillCudaGraphRunner(BaseCudaGraphRunner):
     # serves any prefix and the MHA-prefix ban does not apply. Class
     # default keeps __new__-built test instances on the ban.
     dsa_sparse_prefill_forced: bool = False
+    allow_smallest_bucket_padding: bool = False
 
     def __init__(self, model_runner: ModelRunner):
         super().__init__(model_runner)
@@ -273,6 +274,9 @@ class PrefillCudaGraphRunner(BaseCudaGraphRunner):
         assert capture_tokens is not None, "cuda_graph_config[prefill].bs is not set"
         self.capture_num_tokens = sorted(capture_tokens)
         assert self.capture_num_tokens, "cuda_graph_config[prefill].bs is empty"
+        self.allow_smallest_bucket_padding = (
+            model_runner.server_args.prefill_cuda_graph_allow_smallest_bucket_padding
+        )
 
         # --- runner bounds --------------------------------------------
         self.max_num_tokens = max(self.capture_num_tokens)
@@ -1096,9 +1100,15 @@ class PrefillCudaGraphRunner(BaseCudaGraphRunner):
         # No exact-shape check: load_batch bucket-pads; only reject
         # disproportionate padding waste.
         padded_num_tokens = self._pad_to_bucket(num_tokens, self.capture_num_tokens)
-        if padded_num_tokens > num_tokens * _MAX_PREFILL_CUDA_GRAPH_PADDING_FACTOR:
-            return False
-        return True
+        smallest_bucket_override = (
+            num_tokens > 0
+            and self.allow_smallest_bucket_padding
+            and padded_num_tokens == self.capture_num_tokens[0]
+        )
+        return smallest_bucket_override or (
+            padded_num_tokens
+            <= num_tokens * _MAX_PREFILL_CUDA_GRAPH_PADDING_FACTOR
+        )
 
     def can_run_graph(self, forward_batch: ForwardBatch) -> bool:
         # DP check: group verdict from the schedule-time all-gather

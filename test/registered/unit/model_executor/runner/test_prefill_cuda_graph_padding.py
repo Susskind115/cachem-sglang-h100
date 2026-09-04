@@ -26,6 +26,7 @@ class TestPrefillCudaGraphPadding(CustomTestCase):
         runner.capture_hidden_mode = CaptureHiddenMode.NULL
         runner.capture_num_tokens = [4, 16]
         runner.max_num_tokens = 16
+        runner.allow_smallest_bucket_padding = False
         return runner
 
     def _make_forward_batch(self, num_tokens):
@@ -51,6 +52,24 @@ class TestPrefillCudaGraphPadding(CustomTestCase):
         runner = self._make_runner()
 
         self.assertTrue(runner.can_run_graph(self._make_forward_batch(8)))
+
+    def test_smallest_bucket_can_ignore_padding_ratio(self):
+        runner = self._make_runner()
+        runner.capture_num_tokens = [16, 32]
+        runner.max_num_tokens = 32
+        runner.allow_smallest_bucket_padding = True
+
+        self.assertTrue(runner.can_run_graph(self._make_forward_batch(1)))
+        self.assertTrue(runner.can_run_graph(self._make_forward_batch(7)))
+        self.assertFalse(runner.can_run_graph(self._make_forward_batch(0)))
+
+    def test_smallest_bucket_override_does_not_apply_to_larger_bucket(self):
+        runner = self._make_runner()
+        runner.capture_num_tokens = [16, 64]
+        runner.max_num_tokens = 64
+        runner.allow_smallest_bucket_padding = True
+
+        self.assertFalse(runner.can_run_graph(self._make_forward_batch(17)))
 
 
 if __name__ == "__main__":
