@@ -315,6 +315,11 @@ def build_replayssm_prefix_restore_requests(batch, model_runner):
                 edges=edges,
                 compatibility=compatibility,
                 tier=tier,
+                factor_prefix_blocks=getattr(
+                    model_runner.server_args,
+                    "linear_replayssm_prefix_factor_limit_blocks",
+                    None,
+                ),
             )
             layout = _cap_physical_hbm_layout(layout, runtime, tier)
         realization = runtime.reconcile(layout)

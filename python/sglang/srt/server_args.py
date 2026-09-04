@@ -2706,6 +2706,12 @@ class ServerArgs:
         "foreground online control loop.",
         NS("exec.mamba"),
     ] = "all_factor"
+    linear_replayssm_prefix_factor_limit_blocks: A[
+        Optional[int],
+        "Experimental leading FactorBlock limit for prefix_factor_half. "
+        "None preserves the half-chain policy.",
+        NS("exec.mamba"),
+    ] = None
     linear_replayssm_planner_epoch_requests: A[
         int,
         "Eligible completed extend requests per foreground Planner V2 epoch.",
@@ -6711,6 +6717,13 @@ class ServerArgs:
                 raise ValueError("ReplaySSM physical HBM budget must be non-negative")
             if not 0 <= self.linear_replayssm_prefix_hbm_state_ratio <= 1:
                 raise ValueError("ReplaySSM HBM State ratio must be within [0, 1]")
+            if (
+                self.linear_replayssm_prefix_factor_limit_blocks is not None
+                and self.linear_replayssm_prefix_factor_limit_blocks < 0
+            ):
+                raise ValueError(
+                    "--linear-replayssm-prefix-factor-limit-blocks must be non-negative"
+                )
             if self.linear_replayssm_prefix_static_policy in (
                 "planner_v2",
                 "planner_v3_cluster",

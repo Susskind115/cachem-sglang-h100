@@ -566,6 +566,7 @@ class ReplaySSMStaticLayoutAdapter:
         tier: ReplaySSMReplicaTier = ReplaySSMReplicaTier.HBM,
         state_period_blocks: int = 1,
         materialize_endpoint: bool = False,
+        factor_prefix_blocks: int | None = None,
     ) -> ReplaySSMDesiredLayout:
         edges = tuple(edges)
         if not edges:
@@ -574,12 +575,19 @@ class ReplaySSMStaticLayoutAdapter:
         namespace = edges[0].parent.namespace
         if state_period_blocks < 1:
             raise ValueError("State period must be positive")
+        if factor_prefix_blocks is not None and factor_prefix_blocks < 0:
+            raise ValueError("Factor prefix block limit must be non-negative")
 
         states = {}
         factors = {}
         endpoint_states = set()
         endpoint_factors = set()
-        factor_prefix_end = edges[-1].child.token_length // 2
+        factor_prefix_end = (
+            edges[-1].child.token_length // 2
+            if factor_prefix_blocks is None
+            else edges[0].parent.token_length
+            + factor_prefix_blocks * block.block_size
+        )
         for edge in edges:
             partial = edge.token_length < block.block_size
             if edge.token_length > block.block_size:
