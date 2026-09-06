@@ -1133,6 +1133,7 @@ class Scheduler(
         from sglang.srt.mem_cache.replayssm_prefix_latency_profile import (
             load_replayssm_latency_profile,
             load_replayssm_latency_v3_model,
+            validate_latency_v3_execution_contract,
             load_replayssm_manual_layout,
         )
         from sglang.srt.mem_cache.replayssm_prefix_online_runtime import (
@@ -1242,6 +1243,8 @@ class Scheduler(
             if args.linear_replayssm_planner_milp_objective == "latency_v3"
             else None
         )
+        if milp_latency_v3_model is not None:
+            validate_latency_v3_execution_contract(milp_latency_v3_model, args)
         manual_candidate = (
             load_replayssm_manual_layout(
                 args.linear_replayssm_planner_manual_layout
@@ -4617,6 +4620,10 @@ class Scheduler(
         if replayssm_runtime is not None:
             ret["replayssm_prefix_runtime"] = dataclasses.asdict(
                 replayssm_runtime.telemetry()
+            )
+            budget = replayssm_runtime.physical_budget
+            ret["replayssm_prefix_budget"] = (
+                None if budget is None else dataclasses.asdict(budget)
             )
             virtual_store = getattr(
                 self.req_to_token_pool, "replayssm_virtual_state_store", None

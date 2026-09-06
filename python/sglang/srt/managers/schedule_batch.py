@@ -2790,6 +2790,10 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
         active_index = (
             0 if req.mamba_pool_idx is None else int(req.mamba_pool_idx.item())
         )
+        if getattr(server_args, "linear_replayssm_planner_recovery_probe", False):
+            custom = getattr(req.sampling_params, "custom_params", None)
+            if isinstance(custom, dict) and custom.get("replayssm_disable_capture"):
+                return _MambaRadixCacheV2TrackEntry(False, active_index, seq_len)
         binding = req.replayssm_prefix_state_binding
         match_segmented = getattr(
             runtime, "match_desired_segmented_factor_capture", None
@@ -2832,6 +2836,19 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
             endpoint = True
         binding_length = -1 if binding is None else binding.node.token_length
         if boundary is None or boundary <= binding_length or boundary <= prefix_len:
+            return _MambaRadixCacheV2TrackEntry(False, active_index, seq_len)
+        if (
+            getattr(server_args, "linear_replayssm_planner_recovery_mode", "legacy")
+            == "selected"
+            and (boundary - prefix_len) % 64
+        ):
+            return _MambaRadixCacheV2TrackEntry(False, active_index, seq_len)
+        should_capture = getattr(
+            getattr(runtime, "online_planner", None), "should_capture_seed", None
+        )
+        if should_capture is not None and not should_capture(
+            binding=binding, token_ids=req.get_fill_ids(), token_length=boundary
+        ):
             return _MambaRadixCacheV2TrackEntry(False, active_index, seq_len)
         track_index = self.req_to_token_pool.alloc_replayssm_seed_track_slot(req)
         if track_index is None:

@@ -2908,7 +2908,7 @@ class ServerArgs:
     ] = None
     linear_replayssm_planner_recovery_mode: A[
         str,
-        "Request-conditional recovery: legacy or non-actuating shadow.",
+        "Request-conditional recovery: legacy, non-actuating shadow, or opt-in selected execution.",
         NS("exec.mamba"),
     ] = "legacy"
     linear_replayssm_planner_manual_layout: A[
@@ -2916,6 +2916,11 @@ class ServerArgs:
         "Experimental JSON layout used only by planner_v3_cluster_manual.",
         NS("exec.mamba"),
     ] = None
+    linear_replayssm_planner_recovery_probe: A[
+        bool,
+        "Manual-layout-only diagnostic override of recovery source/Factor count via sampling custom_params.",
+        NS("exec.mamba"),
+    ] = False
     linear_replayssm_planner_milp_state_retirement_ms: A[
         float, "Hysteresis cost for retiring one current MILP State.", NS("exec.mamba")
     ] = 0.0
@@ -6906,6 +6911,29 @@ class ServerArgs:
                 "A ReplaySSM prefix runtime option requires "
                 "--enable-linear-replayssm-prefix-runtime."
             )
+        if self.linear_replayssm_planner_recovery_mode == "selected" and (
+            not self.enable_linear_replayssm_prefix_runtime
+            or self.linear_replayssm_prefix_static_policy
+            not in (
+                "planner_v3_cluster_milp_authoritative",
+                "planner_v3_cluster_manual",
+            )
+            or self.linear_replayssm_planner_milp_objective != "latency_v3"
+            or not self.enable_linear_replayssm_mixed_prefix_extend
+            or self.linear_replayssm_canonical_factor_groups
+            or self.enable_linear_replayssm_prefix_dram
+            or self.tp_size != 1
+            or self.pp_size != 1
+            or not self.disable_overlap_schedule
+        ):
+            raise ValueError(
+                "selected recovery requires latency_v3, HBM-only manual/authoritative placement, mixed execution and non-overlap TP1/PP1"
+            )
+        if self.linear_replayssm_planner_recovery_probe and (
+            self.linear_replayssm_prefix_static_policy != "planner_v3_cluster_manual"
+            or self.linear_replayssm_planner_recovery_mode != "selected"
+        ):
+            raise ValueError("recovery probe overrides require manual selected mode")
         if self.linear_replayssm_canonical_factor_groups:
             if (
                 not self.enable_linear_replayssm_prefix_runtime

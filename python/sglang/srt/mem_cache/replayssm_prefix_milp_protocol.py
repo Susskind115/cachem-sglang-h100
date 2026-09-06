@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import pairwise
 
 from sglang.srt.mem_cache.replayssm_prefix_cluster_planner import (
@@ -73,6 +73,13 @@ class ReplaySSMLatencyV3Model:
     state_bucket_coefficients: tuple[float, float, float, float, float]
     max_state_recovery_tokens: int
     p95_error_ms: float
+    execution_buckets: tuple[int, ...] = ()
+    execution_coefficients: tuple[float, ...] = ()
+    execution_contract: tuple[tuple[str, str], ...] = ()
+    execution_max_factor_tokens: int = 0
+    state_admission_ms: float | None = None
+    factor_admission_ms: float | None = None
+    state_backfill_ms: float | None = None
 
     def __post_init__(self) -> None:
         suffixes = [suffix for suffix, _latency in self.endpoint_state_ms]
@@ -91,6 +98,29 @@ class ReplaySSMLatencyV3Model:
             raise ValueError("latency_v3 endpoint State costs must be non-negative")
         if self.p95_error_ms < 0:
             raise ValueError("latency_v3 P95 error must be non-negative")
+        if any(
+            value is not None and (not math.isfinite(value) or value < 0)
+            for value in (
+                self.state_admission_ms,
+                self.factor_admission_ms,
+                self.state_backfill_ms,
+            )
+        ):
+            raise ValueError(
+                "latency_v3 admission costs must be finite and non-negative"
+            )
+        if self.execution_buckets:
+            if (
+                tuple(sorted(set(self.execution_buckets))) != self.execution_buckets
+                or min(self.execution_buckets) < 1
+                or len(self.execution_coefficients)
+                != 2 * len(self.execution_buckets) + 3
+                or self.execution_max_factor_tokens < 0
+                or not all(math.isfinite(c) for c in self.execution_coefficients)
+            ):
+                raise ValueError("latency_v3 execution bucket model is invalid")
+        elif self.execution_coefficients or self.execution_contract:
+            raise ValueError("latency_v3 execution model requires buckets")
 
 
 @dataclass(frozen=True)
@@ -98,9 +128,7 @@ class ReplaySSMMILPClusterSnapshot:
     namespace: str
     paths: tuple[ReplaySSMClusterPath, ...]
     current_state_prefixes: tuple[tuple[int, ...], ...] = ()
-    current_factor_edges: tuple[
-        tuple[tuple[int, ...], tuple[int, ...]], ...
-    ] = ()
+    current_factor_edges: tuple[tuple[tuple[int, ...], tuple[int, ...]], ...] = ()
     partial_targets: tuple[ReplaySSMMILPPartialTarget, ...] = ()
     request_targets: tuple[ReplaySSMMILPRequestTarget, ...] = ()
 
@@ -131,6 +159,7 @@ class ReplaySSMMILPPlanningSnapshot:
     factor_retirement_ms: float = 0.0
     joint_recompute_ms_per_token: float = 0.0
     allow_factor_early_stop: bool = False
+    allow_state_backfill: bool = True
 
     def __post_init__(self) -> None:
         if self.snapshot_epoch < 1 or self.control_epoch < 0:
@@ -366,6 +395,27 @@ def estimate_profile_latency(
     )
 
 
+def latency_v3_execution_features(
+    buckets, *, recovery_tokens, factor_tokens, new_tokens
+):
+    """Price the actual normal-prefill body and graph-outside recovery work."""
+    active = recovery_tokens - factor_tokens + new_tokens
+    bucket = next((value for value in buckets if active <= value), None)
+    if bucket is None:
+        return None
+    return (
+        tuple(float(value == bucket) for value in buckets)
+        + tuple(
+            (bucket - active) / bucket if value == bucket else 0.0 for value in buckets
+        )
+        + (
+            float(factor_tokens > 0),
+            float(math.ceil(factor_tokens / 16)),
+            float(recovery_tokens > factor_tokens),
+        )
+    )
+
+
 def estimate_latency_v3(
     points: tuple[ReplaySSMLatencyProfilePoint, ...],
     model: ReplaySSMLatencyV3Model,
@@ -377,6 +427,35 @@ def estimate_latency_v3(
 ) -> float:
     """Estimate one v3 shape without expanding the fitted bucket model."""
     factor_tokens = min(factor_tokens, recovery_tokens)
+    if (
+        state_loaded
+        and model.execution_buckets
+        and factor_tokens <= model.execution_max_factor_tokens
+        and recovery_tokens <= model.max_state_recovery_tokens
+    ):
+        features = latency_v3_execution_features(
+            model.execution_buckets,
+            recovery_tokens=recovery_tokens,
+            factor_tokens=factor_tokens,
+            new_tokens=new_tokens,
+        )
+        if features is not None:
+            return max(
+                0.0,
+                sum(
+                    c * x
+                    for c, x in zip(model.execution_coefficients, features, strict=True)
+                ),
+            )
+    if state_loaded and model.execution_buckets:
+        # The old State bucket fit must not underprice an eager fallback.
+        return estimate_profile_latency(
+            points,
+            recovery_tokens=recovery_tokens,
+            factor_tokens=factor_tokens,
+            new_tokens=new_tokens,
+            state_loaded=False,
+        )
     if state_loaded and recovery_tokens <= model.max_state_recovery_tokens:
         endpoint = _linear_interpolate(model.endpoint_state_ms, new_tokens)
         if recovery_tokens == 0:
@@ -442,20 +521,21 @@ def select_latency_recovery(
     ]
     options = []
     for source in sources:
-        factors_by_parent = {
-            parent: child
-            for parent, child in factors
-            if (
-                len(source) <= len(parent) < len(child) <= len(target)
+        matching_edges = sorted(
+            (
+                (parent, child)
+                for parent, child in factors
+                if len(source) <= len(parent) < len(child) <= len(target)
                 and target[: len(parent)] == parent
                 and target[: len(child)] == child
-            )
-        }
-        stops = [source]
-        cursor = source
-        while cursor in factors_by_parent:
-            cursor = factors_by_parent[cursor]
-            stops.append(cursor)
+            ),
+            key=lambda edge: len(edge[1]),
+        )
+        reachable = {source}
+        for parent, child in matching_edges:
+            if parent in reachable:
+                reachable.add(child)
+        stops = sorted(reachable, key=len)
         if not allow_factor_early_stop:
             stops = stops[-1:]
         recovery_tokens = len(target) - len(source)
@@ -483,9 +563,7 @@ def select_latency_recovery(
                 )
             if source:
                 latency += state_load_ms
-            latency += (
-                recovery_tokens - factor_tokens
-            ) * joint_recompute_ms_per_token
+            latency += (recovery_tokens - factor_tokens) * joint_recompute_ms_per_token
             options.append(ReplaySSMLatencyRecoveryOption(source, cursor, latency))
     return min(
         options,
@@ -521,6 +599,61 @@ def evaluate_latency_candidate(
             allow_factor_early_stop=allow_factor_early_stop,
         ).expected_latency_ms
         for target, suffix_tokens, demand in _request_targets(cluster)
+    )
+
+
+def state_needs_backfill(
+    prefix, current_states, current_factors, state_stride_tokens=64
+):
+    """Detect States that cannot be captured by the ordinary forward-only path."""
+    if prefix in current_states:
+        return False
+    endpoints = (*current_states, *(child for _, child in current_factors))
+    if any(
+        len(endpoint) >= len(prefix) and endpoint[: len(prefix)] == prefix
+        for endpoint in endpoints
+    ):
+        return True
+    ancestors = [
+        endpoint for endpoint in endpoints if prefix[: len(endpoint)] == endpoint
+    ]
+    source = max(ancestors, key=len, default=())
+    return bool(len(source) % state_stride_tokens)
+
+
+def normalize_milp_forecast(clusters, horizon_hits):
+    """Normalize historical weights to one shared future-request horizon."""
+    if not math.isfinite(horizon_hits) or horizon_hits <= 0:
+        raise ValueError("MILP forecast horizon must be positive")
+    clusters = tuple(clusters)
+    mass = sum(
+        demand for cluster in clusters for _, _, demand in _request_targets(cluster)
+    )
+    if mass <= 0:
+        return clusters
+    scale = horizon_hits / mass
+    return tuple(
+        replace(
+            cluster,
+            paths=tuple(
+                replace(
+                    path,
+                    demand_by_boundary=tuple(
+                        value * scale for value in path.demand_by_boundary
+                    ),
+                )
+                for path in cluster.paths
+            ),
+            partial_targets=tuple(
+                replace(target, demand=target.demand * scale)
+                for target in cluster.partial_targets
+            ),
+            request_targets=tuple(
+                replace(target, demand=target.demand * scale)
+                for target in cluster.request_targets
+            ),
+        )
+        for cluster in clusters
     )
 
 

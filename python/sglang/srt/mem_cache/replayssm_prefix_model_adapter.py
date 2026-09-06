@@ -39,6 +39,7 @@ class ReplaySSMModelRestoreRequest:
     direct_factor_spans: tuple[ReplaySSMFactorSpan, ...] = ()
     factor_native_spans: tuple[ReplaySSMFactorSpan, ...] = ()
     async_factor_initial: bool = False
+    selected_recovery: bool = False
 
     def __post_init__(self) -> None:
         if self.active_slot < 1 or self.req_pool_index < 0:

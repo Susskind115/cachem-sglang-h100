@@ -16,6 +16,7 @@ from sglang.srt.mem_cache.replayssm_prefix_milp_protocol import (
     estimate_latency_v3,
     estimate_profile_latency,
     evaluate_latency_candidate,
+    state_needs_backfill,
 )
 
 
@@ -74,6 +75,28 @@ def solve_snapshot(
     return _solve_cost_snapshot(snapshot)
 
 
+def _supports_state(prefix, problem, snapshot):
+    return snapshot.allow_state_backfill or not state_needs_backfill(
+        prefix,
+        problem.current_state_prefixes,
+        problem.current_factor_edges,
+        snapshot.state_stride_blocks * 16,
+    )
+
+
+def _state_admission(prefix, problem, snapshot):
+    if prefix in problem.current_state_prefixes:
+        return 0.0
+    model = snapshot.latency_v3_model
+    backfill = 0.0 if model is None else (model.state_backfill_ms or 0.0)
+    return snapshot.state_admission_ms + backfill * state_needs_backfill(
+        prefix,
+        problem.current_state_prefixes,
+        problem.current_factor_edges,
+        snapshot.state_stride_blocks * 16,
+    )
+
+
 def _solve_cost_snapshot(
     snapshot: ReplaySSMMILPPlanningSnapshot,
 ) -> ReplaySSMMILPPlanningResult:
@@ -106,14 +129,15 @@ def _solve_cost_snapshot(
             snapshot.state_stride_blocks,
             problem.current_state_prefixes,
         )
+        states = tuple(
+            node
+            for node in states
+            if _supports_state(problem.nodes[node].prefix_tokens, problem, snapshot)
+        )
         candidates_by_problem.append((states, factors))
         for node in states:
             prefix = problem.nodes[node].prefix_tokens
-            admission = (
-                0.0
-                if prefix in problem.current_state_prefixes
-                else snapshot.state_admission_ms
-            )
+            admission = _state_admission(prefix, problem, snapshot)
             state_vars[problem_index, node] = add_variable(
                 ("state", problem_index, node), admission
             )
@@ -371,6 +395,17 @@ def _solve_latency_snapshot(
             problem.demands,
             snapshot.state_stride_blocks,
             problem.current_state_prefixes,
+            request_demands=problem.request_demands,
+            execution_buckets=(
+                snapshot.latency_v3_model.execution_buckets
+                if snapshot.latency_v3_model is not None
+                else ()
+            ),
+        )
+        states = tuple(
+            node
+            for node in states
+            if _supports_state(problem.nodes[node].prefix_tokens, problem, snapshot)
         )
         candidates_by_problem.append((states, factors))
         for node in states:
@@ -379,7 +414,7 @@ def _solve_latency_snapshot(
             coefficient = (
                 -snapshot.state_retirement_ms
                 if current
-                else snapshot.state_admission_ms
+                else _state_admission(prefix, problem, snapshot)
             )
             if current:
                 objective_offset += snapshot.state_retirement_ms
@@ -430,6 +465,51 @@ def _solve_latency_snapshot(
                 for state in states
                 if _is_ancestor(problem.nodes, state, target)
             ]
+            if snapshot.allow_factor_early_stop:
+                choices = []
+                for source in sources:
+                    recovery = len(problem.nodes[target].prefix_tokens) - len(
+                        problem.nodes[source].prefix_tokens
+                    )
+                    for stop, required in _latency_recovery_options(
+                        problem.nodes, source, target, factors
+                    ):
+                        covered = len(problem.nodes[stop].prefix_tokens) - len(
+                            problem.nodes[source].prefix_tokens
+                        )
+                        value = _estimate_snapshot_latency(
+                            snapshot,
+                            recovery_tokens=recovery,
+                            factor_tokens=covered,
+                            new_tokens=suffix_tokens,
+                            state_loaded=source != 0,
+                        ) + (snapshot.state_load_ms if source != 0 else 0.0)
+                        value += (
+                            recovery - covered
+                        ) * snapshot.joint_recompute_ms_per_token
+                        choice = add_variable(
+                            (
+                                "recovery_option",
+                                problem_index,
+                                target_index,
+                                source,
+                                stop,
+                            ),
+                            demand * value,
+                        )
+                        choices.append(choice)
+                        if source != 0:
+                            constrain(
+                                {choice: 1.0, state_vars[problem_index, source]: -1.0},
+                                ub=0.0,
+                            )
+                        for edge in required:
+                            constrain(
+                                {choice: 1.0, factor_vars[problem_index, edge]: -1.0},
+                                ub=0.0,
+                            )
+                constrain({choice: 1.0 for choice in choices}, lb=1.0, ub=1.0)
+                continue
             source_vars = {}
             for source in sources:
                 recovery_tokens = len(problem.nodes[target].prefix_tokens) - len(
@@ -657,6 +737,28 @@ def _solve_latency_snapshot(
     )
 
 
+def _latency_recovery_options(nodes, source, target, factors):
+    """Include partial terminal edges even when the target is farther down a path."""
+    yield source, ()
+    if source == 0:
+        return
+    available = set(factors)
+    target_prefix = nodes[target].prefix_tokens
+    for edge in factors:
+        parent = nodes[edge].parent_id
+        child_prefix = nodes[edge].prefix_tokens
+        if (
+            parent is None
+            or not _is_ancestor(nodes, source, parent)
+            or len(child_prefix) > len(target_prefix)
+            or target_prefix[: len(child_prefix)] != child_prefix
+        ):
+            continue
+        required = tuple(_path_after(nodes, source, parent)) + (edge,)
+        if all(item in available for item in required):
+            yield edge, required
+
+
 def _build_problem(cluster) -> _Problem:
     nodes = [_Node(0, None, 0, ())]
     children: dict[int, dict[tuple[int, ...], int]] = {0: {}}
@@ -723,7 +825,13 @@ def _build_problem(cluster) -> _Problem:
 
 
 def _placement_candidates(
-    nodes, demands, state_stride, current_state_prefixes=frozenset()
+    nodes,
+    demands,
+    state_stride,
+    current_state_prefixes=frozenset(),
+    *,
+    request_demands=(),
+    execution_buckets=(),
 ):
     useful = set()
     for target, _demand in demands:
@@ -740,6 +848,25 @@ def _placement_candidates(
         if len(children) > 1:
             states.add(_ancestor_at_aligned_depth(nodes, branch, state_stride))
     prefix_to_node = {node.prefix_tokens: node.node_id for node in nodes}
+    if execution_buckets:
+        stride_tokens = state_stride * 16
+        active_boundaries = set(execution_buckets)
+        active_boundaries.update(
+            previous + 1 for previous in (0, *execution_buckets[:-1])
+        )
+        for target, suffix, _demand in request_demands:
+            prefix = nodes[target].prefix_tokens
+            total = len(prefix) + suffix
+            for active in active_boundaries:
+                stop = total - active
+                for length in (
+                    stop // stride_tokens * stride_tokens,
+                    (stop + stride_tokens - 1) // stride_tokens * stride_tokens,
+                ):
+                    if 0 < length <= len(prefix):
+                        node = prefix_to_node.get(prefix[:length])
+                        if node is not None and node in useful:
+                            states.add(node)
     states.update(
         prefix_to_node[prefix]
         for prefix in current_state_prefixes
@@ -797,8 +924,9 @@ def _evaluate_restore(problems, candidates, snapshot):
 def _evaluate_admission(problems, candidates, snapshot):
     total = 0.0
     for problem, candidate in zip(problems, candidates, strict=True):
-        total += snapshot.state_admission_ms * len(
-            set(candidate.state_prefixes) - problem.current_state_prefixes
+        total += sum(
+            _state_admission(prefix, problem, snapshot)
+            for prefix in candidate.state_prefixes
         )
         total += snapshot.factor_admission_ms * len(
             set(candidate.factor_edges) - problem.current_factor_edges
@@ -811,8 +939,8 @@ def _evaluate_churn(problems, candidates, snapshot):
     for problem, candidate in zip(problems, candidates, strict=True):
         candidate_states = set(candidate.state_prefixes)
         candidate_factors = set(candidate.factor_edges)
-        total += snapshot.state_admission_ms * len(
-            candidate_states - problem.current_state_prefixes
+        total += sum(
+            _state_admission(prefix, problem, snapshot) for prefix in candidate_states
         )
         total += snapshot.factor_admission_ms * len(
             candidate_factors - problem.current_factor_edges

@@ -1455,6 +1455,37 @@ class ModelRunner:
         forward_batch.split_index = next_split_index
         return ret
 
+    @contextlib.contextmanager
+    def _selected_replay_kv_workspace(self, forward_batch):
+        requests = forward_batch.replayssm_prefix_restore_requests
+        if (
+            not requests
+            or len(requests) != 1
+            or not getattr(requests[0], "selected_recovery", False)
+        ):
+            yield
+            return
+        request = requests[0]
+        count = request.attention_prefix_length - request.mixed_extend_start_length
+        if count == 0:
+            yield
+            return
+        allocator = self.token_to_kv_pool_allocator
+        page_size = allocator.page_size
+        scratch = allocator.alloc((count + page_size - 1) // page_size * page_size)
+        if scratch is None:
+            request.execution.release()
+            raise RuntimeError("selected replay KV reservation changed after admission")
+        previous = forward_batch.out_cache_loc
+        # Queries read the immutable shared KV mapping. Recomputed K/V writes
+        # go to temporary slots; only new suffix tokens update the request KV.
+        forward_batch.out_cache_loc = torch.cat((scratch[:count], previous[count:]))
+        try:
+            yield
+        finally:
+            forward_batch.out_cache_loc = previous
+            allocator.free(scratch)
+
     def forward(
         self,
         forward_batch: ForwardBatch,
@@ -1479,6 +1510,11 @@ class ModelRunner:
 
         # Step span
         step_span_ctx = profile_range(build_step_span_name(forward_batch))
+        selected_requests = tuple(
+            request
+            for request in forward_batch.replayssm_prefix_restore_requests or ()
+            if getattr(request, "selected_recovery", False)
+        )
 
         canary_ctx = (
             context_tuple(
@@ -1493,6 +1529,7 @@ class ModelRunner:
         )
 
         with (
+            self._selected_replay_kv_workspace(forward_batch),
             canary_ctx,
             step_span_ctx,
             get_global_expert_distribution_recorder().with_forward_pass(
@@ -1515,6 +1552,22 @@ class ModelRunner:
                     split_forward_count,
                 )
         output.expert_distribution_metrics = recorder_outputs.get("metrics")
+        for request in selected_requests:
+            if request.selected_recovery:
+                buckets = getattr(
+                    self.prefill_cuda_graph_runner, "capture_num_tokens", ()
+                )
+                bucket = (
+                    next((b for b in buckets if b >= len(forward_batch.input_ids)), 0)
+                    if output.can_run_graph
+                    else 0
+                )
+                self.req_to_token_pool.replayssm_prefix_runtime.record_selected_forward(
+                    graph=output.can_run_graph,
+                    bucket=bucket,
+                    workspace_tokens=request.attention_prefix_length
+                    - request.mixed_extend_start_length,
+                )
 
         no_copy_to_cpu = not get_schedule().disable_overlap_schedule
         if (
@@ -1885,7 +1938,10 @@ class ModelRunner:
                 forward_batch.forward_mode.is_extend(include_draft_extend_v2=True)
                 and forward_batch.mamba_factor_continuation_tokens is None
                 and forward_batch.mamba_factor_capture_tokens is None
-                and forward_batch.replayssm_mixed_extend_start_length is None
+                and (
+                    forward_batch.replayssm_mixed_extend_start_length is None
+                    or forward_batch.replayssm_selected_graph_eligible
+                )
                 and not isinstance(self.prefill_cuda_graph_runner, EagerRunner)
                 and self.prefill_cuda_graph_runner is not None
                 and self.prefill_cuda_graph_runner.can_run_graph(forward_batch)
@@ -1944,6 +2000,10 @@ class ModelRunner:
         if runtime is None:
             raise RuntimeError("ReplaySSM prefix restore runtime is not initialized")
         ModelRunner._reap_replayssm_async_factor_restores(self)
+
+        for request in requests:
+            if getattr(request, "selected_recovery", False):
+                runtime.record_selected_recovery(request)
 
         from sglang.srt.mem_cache.replayssm_prefix_model_adapter import (
             ReplaySSMModelRecomputeAdapter,

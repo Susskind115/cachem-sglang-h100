@@ -121,13 +121,20 @@ def test_planner_tracks_aligned_lexical_branch_before_default_endpoint_seed():
 
 
 def test_planner_captures_factor_crossed_inside_long_extend_in_band():
+    from sglang.srt.mem_cache.replayssm_prefix_replica import ReplaySSMPrefixRuntime
+
     binding = SimpleNamespace(node=SimpleNamespace(token_length=64))
     edge = SimpleNamespace(token_length=7)
     calls = []
     runtime = SimpleNamespace(
+        canonical_factor_groups=False,
         match_desired_state_capture=lambda **kwargs: None,
-        match_desired_segmented_factor_capture=lambda **kwargs: calls.append(kwargs)
-        or edge,
+        match_desired_segmented_factor_capture=lambda **kwargs: (
+            calls.append(kwargs) or edge
+        ),
+    )
+    runtime.prepare_factor_capture = lambda req, edge, **kwargs: (
+        ReplaySSMPrefixRuntime.prepare_factor_capture(runtime, req, edge, **kwargs)
     )
     batch = ScheduleBatch.__new__(ScheduleBatch)
 

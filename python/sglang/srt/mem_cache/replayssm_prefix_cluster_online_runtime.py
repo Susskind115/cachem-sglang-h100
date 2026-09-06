@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import time
 from array import array
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 
 from sglang.srt.mem_cache.replayssm_prefix_cluster_planner import (
     ReplaySSMClusterPath,
@@ -23,6 +23,8 @@ from sglang.srt.mem_cache.replayssm_prefix_milp_protocol import (
     evaluate_latency_candidate,
     evaluate_milp_candidate,
     select_latency_recovery,
+    normalize_milp_forecast,
+    state_needs_backfill,
 )
 from sglang.srt.mem_cache.replayssm_prefix_milp_worker import (
     ReplaySSMMILPWorkerClient,
@@ -125,6 +127,23 @@ class ReplaySSMClusterOnlineTelemetry:
     recovery_shadow_last_predicted_ms: float = 0.0
     recovery_shadow_total_cpu_ms: float = 0.0
     recovery_shadow_max_cpu_ms: float = 0.0
+    recovery_selected_queries: int = 0
+    recovery_selected_bound_skips: int = 0
+    recovery_selected_changed_source: int = 0
+    recovery_selected_early_stops: int = 0
+    recovery_selected_last_source_tokens: int = 0
+    recovery_selected_last_restored_tokens: int = 0
+    recovery_selected_last_predicted_ms: float = 0.0
+    recovery_selected_total_cpu_ms: float = 0.0
+    recovery_selected_max_cpu_ms: float = 0.0
+    history_trajectory_evictions: int = 0
+    history_shape_evictions: int = 0
+    history_resident_overflows: int = 0
+    milp_last_setup_cost_ms: float = 0.0
+    milp_capacity_rejections: int = 0
+    milp_backfill_rejections: int = 0
+    milp_last_resident_states: int = 0
+    milp_last_resident_factors: int = 0
 
 
 @dataclass
@@ -139,6 +158,8 @@ class _Trajectory:
     request_demand: dict[tuple[int, int], float]
     request_pending: dict[tuple[int, int], float]
     observed_requests: int = 0
+    last_seen: int = 0
+    request_last_seen: dict[tuple[int, int], int] = field(default_factory=dict)
 
 
 @dataclass
@@ -151,6 +172,10 @@ class _Cluster:
     dirty: bool = False
     topology_generation: int = 0
     last_topology_change_epoch: int = 0
+    history_guard_key: tuple | None = None
+    history_witnesses: frozenset[str] = frozenset()
+    history_missing_witnesses: bool = False
+    authoritative_layout: ReplaySSMDesiredLayout | None = None
 
 
 class ReplaySSMClusterOnlinePlannerRuntime:
@@ -204,6 +229,12 @@ class ReplaySSMClusterOnlinePlannerRuntime:
             raise ValueError(
                 "conditional recovery is shadow-only; use MILP shadow or manual placement"
             )
+        if config.milp_recovery_mode == "selected" and not (
+            self._milp_authoritative or manual_candidate is not None
+        ):
+            raise ValueError(
+                "selected recovery requires guarded MILP authoritative or manual placement"
+            )
         self._manual_root = self._manual_layout_root(manual_candidate)
         if manual_candidate is not None:
             state_bytes = len(manual_candidate.state_prefixes) * config.state_bytes
@@ -227,6 +258,8 @@ class ReplaySSMClusterOnlinePlannerRuntime:
         }[config.milp_objective_mode]
         if config.milp_recovery_mode == "shadow":
             self._milp_cost_version += 10
+        elif config.milp_recovery_mode == "selected":
+            self._milp_cost_version += 20
         self._milp_last_submitted_fingerprint = None
         self._milp_last_submitted_topology = None
         self._milp_last_submit_control_epoch = -(1 << 60)
@@ -284,7 +317,12 @@ class ReplaySSMClusterOnlinePlannerRuntime:
             cluster = _Cluster(namespace, extra_key, {})
             self._clusters[key] = cluster
             self._clusters_by_namespace[namespace] = cluster
-        trajectory, registry_match = self._resolve_trajectory(cluster, tokens)
+        full_tokens = None
+        if self.config.milp_recovery_mode == "selected":
+            full_tokens = tuple(int(token) for token in token_ids[:matched_tokens])
+        trajectory, registry_match = self._resolve_trajectory(
+            cluster, tokens, full_tokens=full_tokens
+        )
         self._install_manual_layout(cluster, tokens)
         return ReplaySSMResolvedChain(
             namespace=cluster.namespace,
@@ -335,22 +373,33 @@ class ReplaySSMClusterOnlinePlannerRuntime:
         self.telemetry.manual_layout_installs += 1
         self._refresh_telemetry()
 
-    def _resolve_trajectory(self, cluster, tokens):
+    def _resolve_trajectory(self, cluster, tokens, *, full_tokens=None):
+        identity = tokens if full_tokens is None else full_tokens
         best = None
         best_shared = 0
         registry_match = 0
         for trajectory in cluster.trajectories.values():
-            shared = _common_prefix_length(trajectory.token_ids, tokens)
+            previous = (
+                trajectory.token_ids
+                if full_tokens is None
+                else trajectory.full_token_ids
+            )
+            shared = _common_prefix_length(previous, identity)
             if trajectory.observed_requests > 0:
                 registry_match = max(registry_match, shared)
             if shared > best_shared:
                 best = trajectory
                 best_shared = shared
-            if shared == min(len(trajectory.token_ids), len(tokens)):
+            if shared == min(len(previous), len(identity)):
                 best = trajectory
                 best_shared = shared
                 break
-        if best is not None and best_shared == min(len(best.token_ids), len(tokens)):
+        previous = (
+            ()
+            if best is None
+            else (best.token_ids if full_tokens is None else best.full_token_ids)
+        )
+        if best is not None and best_shared == min(len(previous), len(identity)):
             if len(tokens) > len(best.token_ids):
                 block_size = self.runtime.block.factor_block_size
                 extension = (len(tokens) - len(best.token_ids)) // block_size
@@ -358,9 +407,17 @@ class ReplaySSMClusterOnlinePlannerRuntime:
                 best.demand.extend([0.0] * extension)
                 best.pending.extend([0.0] * extension)
                 self._mark_cluster_topology_changed(cluster)
+            if full_tokens is not None and len(full_tokens) > len(best.full_token_ids):
+                best.full_token_ids = full_tokens
+                self._mark_cluster_topology_changed(cluster)
+                if cluster.history_missing_witnesses:
+                    cluster.history_guard_key = None
+            best.last_seen = self.telemetry.opportunities
             return best, registry_match
+        if self.config.milp_recovery_mode == "selected":
+            self._make_history_room(cluster)
         trajectory_id = hashlib.sha256(
-            f"{cluster.namespace}:{_prefix_hash(tokens)}:{len(cluster.trajectories)}".encode()
+            f"{cluster.namespace}:{_prefix_hash(identity)}:{len(cluster.trajectories)}".encode()
         ).hexdigest()
         edges = len(tokens) // self.runtime.block.factor_block_size
         trajectory = _Trajectory(
@@ -368,15 +425,92 @@ class ReplaySSMClusterOnlinePlannerRuntime:
             token_ids=tokens,
             demand=[0.0] * (edges + 1),
             pending=[0.0] * (edges + 1),
-            full_token_ids=tokens,
+            full_token_ids=identity,
             token_demand={},
             token_pending={},
             request_demand={},
             request_pending={},
+            last_seen=self.telemetry.opportunities,
         )
         cluster.trajectories[trajectory_id] = trajectory
+        if cluster.history_missing_witnesses:
+            cluster.history_guard_key = None
         self._mark_cluster_topology_changed(cluster)
         return trajectory, registry_match
+
+    def _make_history_room(self, cluster):
+        limit = getattr(self.config, "history_max_trajectories", 128)
+        if len(cluster.trajectories) < limit:
+            return
+        snapshot = self.runtime.snapshot()
+        current = self.runtime.desired_store.get(cluster.namespace, self.compatibility)
+        layouts = [
+            layout for layout in (current, cluster.target_layout) if layout is not None
+        ]
+        key = snapshot.epoch, tuple(layout.epoch for layout in layouts)
+        if cluster.history_guard_key != key:
+            wanted = set()
+            for layout in layouts:
+                wanted.update(layout.state_replicas)
+                for edge in layout.factor_replicas:
+                    wanted.update((edge.parent, edge.child))
+            for record in snapshot.records:
+                node = (
+                    record.logical_id
+                    if record.handle.kind == ReplaySSMReplicaKind.STATE
+                    else record.logical_id.child
+                )
+                if (
+                    node.namespace == cluster.namespace
+                    and record.compatibility == self.compatibility
+                ):
+                    wanted.add(node)
+            witnesses = set()
+            for trajectory in sorted(
+                cluster.trajectories.values(),
+                key=lambda item: item.last_seen,
+                reverse=True,
+            ):
+                covered = {
+                    node
+                    for node in wanted
+                    if node.token_length <= len(trajectory.full_token_ids)
+                    and _prefix_hash(trajectory.full_token_ids[: node.token_length])
+                    == node.prefix_hash
+                }
+                if covered:
+                    witnesses.add(trajectory.trajectory_id)
+                    wanted.difference_update(covered)
+                if not wanted:
+                    break
+            cluster.history_guard_key = key
+            cluster.history_witnesses = frozenset(witnesses)
+            cluster.history_missing_witnesses = bool(wanted)
+        candidates = [
+            trajectory
+            for ident, trajectory in cluster.trajectories.items()
+            if ident not in cluster.history_witnesses
+        ]
+        if candidates:
+            victim = min(
+                candidates, key=lambda item: (item.last_seen, item.trajectory_id)
+            )
+            del cluster.trajectories[victim.trajectory_id]
+            self.telemetry.history_trajectory_evictions += 1
+        else:
+            # Resident witnesses are bounded by the physical catalog, not discarded.
+            self.telemetry.history_resident_overflows += 1
+
+    def _trim_request_history(self, trajectory):
+        limit = getattr(self.config, "history_max_shapes", 128)
+        keys = trajectory.request_demand.keys() | trajectory.request_pending.keys()
+        while len(keys) > limit:
+            victim = min(keys, key=lambda key: trajectory.request_last_seen.get(key, 0))
+            trajectory.request_demand.pop(victim, None)
+            trajectory.request_pending.pop(victim, None)
+            trajectory.request_last_seen.pop(victim, None)
+            keys.remove(victim)
+            self.telemetry.history_shape_evictions += 1
 
     def _mark_cluster_topology_changed(self, cluster) -> None:
         cluster.topology_generation += 1
@@ -405,7 +539,13 @@ class ReplaySSMClusterOnlinePlannerRuntime:
         block_size = self.runtime.block.factor_block_size
         regular_length = len(token_ids) - len(token_ids) % block_size
         if regular_length >= block_size:
-            chain = self.resolve_chain(token_ids, regular_length, extra_key)
+            chain = self.resolve_chain(
+                token_ids,
+                len(token_ids)
+                if self.config.milp_recovery_mode == "selected"
+                else regular_length,
+                extra_key,
+            )
             cluster = self._clusters_by_namespace[chain.namespace]
             trajectory = cluster.trajectories[chain.trajectory_id]
             full_tokens = tuple(int(token) for token in token_ids)
@@ -421,6 +561,12 @@ class ReplaySSMClusterOnlinePlannerRuntime:
                 physical_recoverable_tokens,
                 chain.registry_matched_tokens,
             )
+            reuse_limit = (
+                len(full_tokens) - 1
+                if self.config.milp_recovery_mode == "selected"
+                else len(full_tokens)
+            )
+            lexical = min(lexical, reuse_limit)
             lexical -= lexical % block_size
             physical = physical_recoverable_tokens - physical_recoverable_tokens % block_size
             trajectory.observed_requests += 1
@@ -430,7 +576,7 @@ class ReplaySSMClusterOnlinePlannerRuntime:
                     physical_recoverable_tokens,
                     chain.registry_matched_tokens,
                 ),
-                len(full_tokens),
+                reuse_limit,
             )
             if exact_lexical >= block_size:
                 if (
@@ -445,6 +591,11 @@ class ReplaySSMClusterOnlinePlannerRuntime:
                 trajectory.request_pending[request_key] = (
                     trajectory.request_pending.get(request_key, 0.0) + 1.0
                 )
+                if self.config.milp_recovery_mode == "selected":
+                    trajectory.request_last_seen[request_key] = (
+                        self.telemetry.opportunities
+                    )
+                    self._trim_request_history(trajectory)
             if lexical >= block_size:
                 boundary = min(lexical // block_size, len(trajectory.pending) - 1)
                 trajectory.pending[boundary] += 1.0
@@ -500,6 +651,12 @@ class ReplaySSMClusterOnlinePlannerRuntime:
                     > 1e-12
                 }
                 trajectory.request_pending.clear()
+                if self.config.milp_recovery_mode == "selected":
+                    trajectory.request_last_seen = {
+                        key: value
+                        for key, value in trajectory.request_last_seen.items()
+                        if key in trajectory.request_demand
+                    }
             if cluster.dirty and sample_mass >= self.config.min_sample_mass:
                 active.append((sample_mass, cluster))
             cluster.dirty = False
@@ -516,6 +673,12 @@ class ReplaySSMClusterOnlinePlannerRuntime:
         self._submit_milp_shadow(selected)
 
     def _replan(self, clusters) -> None:
+        if self.config.milp_recovery_mode == "selected":
+            clusters = tuple(
+                cluster for cluster in clusters if cluster.authoritative_layout is None
+            )
+            if not clusters:
+                return
         started = time.perf_counter()
         self.telemetry.replans += 1
         snapshot = self.runtime.snapshot()
@@ -678,6 +841,20 @@ class ReplaySSMClusterOnlinePlannerRuntime:
             endpoint_factors=current.endpoint_factors,
         )
 
+    def should_capture_seed(self, *, binding, token_ids, token_length):
+        if self.config.milp_recovery_mode != "selected" or binding is None:
+            return True
+        node = self._logical_node(
+            binding.node.namespace, tuple(token_ids[:token_length])
+        )
+        layout = self.runtime.desired_store.get(node.namespace, binding.compatibility)
+        if layout is None or node in layout.state_replicas:
+            return True
+        return (
+            self._manual_candidate is None
+            and len(layout.state_replicas) < self.runtime.state_capacity
+        )
+
     def prepare_seed_layout(self, *, chain, node, current, endpoint):
         if chain.namespace != node.namespace:
             raise ValueError("cluster seed belongs to another namespace")
@@ -718,7 +895,27 @@ class ReplaySSMClusterOnlinePlannerRuntime:
             self.runtime, "filter_planner_retirable_state_bindings", None
         )
         if filter_retirable is not None:
-            candidates = tuple(filter_retirable(candidates))
+            authoritative = (
+                self.config.milp_recovery_mode == "selected"
+                and cluster.authoritative_layout is not None
+                and node in cluster.authoritative_layout.state_replicas
+            )
+            candidates = tuple(
+                filter_retirable(candidates, allow_regular=True)
+                if authoritative
+                else filter_retirable(candidates)
+            )
+        if self.config.milp_recovery_mode == "selected":
+            resident_nodes = {
+                record.logical_id
+                for record in self.runtime.snapshot().records
+                if record.handle.kind == ReplaySSMReplicaKind.STATE
+                and record.handle.tier == ReplaySSMReplicaTier.HBM
+                and record.compatibility == self.compatibility
+            }
+            candidates = tuple(
+                binding for binding in candidates if binding.node in resident_nodes
+            )
         if not candidates:
             return None
         victim = min(
@@ -931,6 +1128,10 @@ class ReplaySSMClusterOnlinePlannerRuntime:
         )
         if not cluster_snapshots:
             return
+        if self.config.milp_recovery_mode == "selected":
+            cluster_snapshots = normalize_milp_forecast(
+                cluster_snapshots, self.config.horizon_hits
+            )
         placement_variables = sum(
             sum(len(path.token_blocks) for path in cluster.paths)
             for cluster in cluster_snapshots
@@ -974,12 +1175,14 @@ class ReplaySSMClusterOnlinePlannerRuntime:
         snapshot = ReplaySSMMILPPlanningSnapshot(
             snapshot_epoch=self._milp_snapshot_epoch,
             control_epoch=self._control_epoch,
-            topology_hash=self._milp_topology_hash(cluster_snapshots),
+            topology_hash=self._milp_topology_hash(
+                cluster_snapshots,
+                demand_only=self.config.milp_recovery_mode == "selected",
+            ),
             cost_version=self._milp_cost_version,
             clusters=cluster_snapshots,
             state_stride_blocks=(
-                self.runtime.block.state_stride
-                // self.runtime.block.factor_block_size
+                self.runtime.block.state_stride // self.runtime.block.factor_block_size
             ),
             state_bytes=self.config.state_bytes,
             factor_bytes=self.config.factor_bytes,
@@ -990,15 +1193,20 @@ class ReplaySSMClusterOnlinePlannerRuntime:
             factor_replay_ms=self.config.factor_hbm_ms,
             recompute_ms=self.config.recompute_ms,
             state_admission_ms=(
-                self.config.state_hbm_ms / max(self.config.horizon_hits, 1.0)
+                self._selected_admission_costs()[0]
+                if self.config.milp_recovery_mode == "selected"
+                else self.config.state_hbm_ms / max(self.config.horizon_hits, 1.0)
             ),
             factor_admission_ms=(
-                self.config.recompute_ms / max(self.config.horizon_hits, 1.0)
+                self._selected_admission_costs()[1]
+                if self.config.milp_recovery_mode == "selected"
+                else self.config.recompute_ms / max(self.config.horizon_hits, 1.0)
             ),
             time_limit_seconds=time_limit,
             objective_mode=self.config.milp_objective_mode,
             latency_profile=self.config.milp_latency_profile,
-            allow_factor_early_stop=self.config.milp_recovery_mode == "shadow",
+            allow_factor_early_stop=self.config.milp_recovery_mode != "legacy",
+            allow_state_backfill=self.config.milp_recovery_mode != "selected",
             latency_v3_model=self.config.milp_latency_v3_model,
             state_retirement_ms=self.config.milp_state_retirement_ms,
             factor_retirement_ms=self.config.milp_factor_retirement_ms,
@@ -1044,7 +1252,11 @@ class ReplaySSMClusterOnlinePlannerRuntime:
         )
         if (
             len(current_snapshots) != len(clusters)
-            or self._milp_topology_hash(current_snapshots) != result.topology_hash
+            or self._milp_topology_hash(
+                current_snapshots,
+                demand_only=self.config.milp_recovery_mode == "selected",
+            )
+            != result.topology_hash
         ):
             self.telemetry.milp_topology_rejections += 1
             return
@@ -1059,6 +1271,31 @@ class ReplaySSMClusterOnlinePlannerRuntime:
         candidate_by_namespace = {
             candidate.namespace: candidate for candidate in result.candidates
         }
+        self.telemetry.milp_last_resident_states = sum(
+            len(s.current_state_prefixes) for s in current_snapshots
+        )
+        self.telemetry.milp_last_resident_factors = sum(
+            len(s.current_factor_edges) for s in current_snapshots
+        )
+        if self.config.milp_recovery_mode == "selected":
+            backfills = sum(
+                state_needs_backfill(
+                    prefix, snap.current_state_prefixes, snap.current_factor_edges
+                )
+                for snap in current_snapshots
+                for prefix in candidate_by_namespace[snap.namespace].state_prefixes
+            )
+            if backfills:
+                self.telemetry.milp_backfill_rejections += 1
+                self.telemetry.milp_last_guard_reason = "state_backfill_unsupported"
+                return
+            if not self._candidate_fits_current_budget(candidate_by_namespace):
+                self.telemetry.milp_capacity_rejections += 1
+                self.telemetry.milp_last_guard_reason = "capacity_changed"
+                return
+            current_snapshots = normalize_milp_forecast(
+                current_snapshots, self.config.horizon_hits
+            )
         self.telemetry.milp_last_candidate_states_added = sum(
             len(
                 set(candidate_by_namespace[snapshot.namespace].state_prefixes)
@@ -1102,7 +1339,20 @@ class ReplaySSMClusterOnlinePlannerRuntime:
             candidate_objective += self._evaluate_milp_candidate(snapshot, candidate)
         self.telemetry.milp_last_fast_objective_ms = fast_objective
         self.telemetry.milp_last_candidate_objective_ms = candidate_objective
-        net_benefit = max(0.0, fast_objective - candidate_objective)
+        gross_benefit = max(0.0, fast_objective - candidate_objective)
+        setup_cost = 0.0
+        if self.config.milp_recovery_mode == "selected":
+            state_cost, factor_cost = self._selected_admission_costs()
+            setup_cost = (
+                self.telemetry.milp_last_candidate_states_added * state_cost
+                + self.telemetry.milp_last_candidate_factors_added * factor_cost
+                + self.telemetry.milp_last_candidate_states_removed
+                * self.config.milp_state_retirement_ms
+                + self.telemetry.milp_last_candidate_factors_removed
+                * self.config.milp_factor_retirement_ms
+            )
+        net_benefit = gross_benefit - setup_cost
+        self.telemetry.milp_last_setup_cost_ms = setup_cost
         self.telemetry.milp_last_net_benefit_ms = net_benefit
         self.telemetry.milp_last_model_uncertainty_ms = (
             self._latency_v3_model_uncertainty(current_snapshots)
@@ -1110,9 +1360,7 @@ class ReplaySSMClusterOnlinePlannerRuntime:
             else 0.0
         )
         self.telemetry.milp_last_relative_gain = (
-            0.0
-            if fast_objective <= 0
-            else net_benefit / fast_objective
+            0.0 if fast_objective <= 0 else gross_benefit / fast_objective
         )
         if not (self._milp_advisory or self._milp_authoritative):
             self.telemetry.milp_last_guard_reason = "shadow_only"
@@ -1137,6 +1385,43 @@ class ReplaySSMClusterOnlinePlannerRuntime:
                 current_snapshots, candidate_by_namespace
             )
 
+    def _candidate_fits_current_budget(self, candidates):
+        outside_states = outside_factors = 0
+        for record in self.runtime.snapshot().records:
+            if record.compatibility != self.compatibility:
+                continue
+            node = (
+                record.logical_id
+                if record.handle.kind == ReplaySSMReplicaKind.STATE
+                else record.logical_id.parent
+            )
+            if node.namespace in candidates:
+                continue
+            if record.handle.kind == ReplaySSMReplicaKind.STATE:
+                outside_states += 1
+            else:
+                outside_factors += 1
+        states = (
+            outside_states + sum(len(c.state_prefixes) for c in candidates.values())
+        ) * self.config.state_bytes
+        factors = (
+            outside_factors + sum(len(c.factor_edges) for c in candidates.values())
+        ) * self.config.factor_bytes
+        return (
+            states <= self.config.hbm_state_budget_bytes
+            and factors <= self.config.hbm_factor_budget_bytes
+            and states + factors <= self.config.hbm_budget_bytes
+        )
+
+    def _selected_admission_costs(self):
+        model = self.config.milp_latency_v3_model
+        state = None if model is None else model.state_admission_ms
+        factor = None if model is None else model.factor_admission_ms
+        return (
+            self.config.state_hbm_ms if state is None else state,
+            self.config.recompute_ms if factor is None else factor,
+        )
+
     def _latency_v3_model_uncertainty(self, snapshots) -> float:
         model = self.config.milp_latency_v3_model
         if model is None:
@@ -1144,9 +1429,7 @@ class ReplaySSMClusterOnlinePlannerRuntime:
         demand_mass = 0.0
         for snapshot in snapshots:
             if snapshot.request_targets:
-                demand_mass += sum(
-                    target.demand for target in snapshot.request_targets
-                )
+                demand_mass += sum(target.demand for target in snapshot.request_targets)
                 continue
             demand_mass += sum(
                 sum(path.demand_by_boundary) for path in snapshot.paths
@@ -1308,6 +1591,18 @@ class ReplaySSMClusterOnlinePlannerRuntime:
                 current_states = dict(current.state_replicas)
                 current_factors = dict(current.factor_replicas)
                 current_endpoints = current.endpoint_states
+            if self.config.milp_recovery_mode == "selected":
+                resident = self._candidate_layout(
+                    cluster,
+                    ReplaySSMMILPClusterCandidate(
+                        snapshot.namespace,
+                        snapshot.current_state_prefixes,
+                        snapshot.current_factor_edges,
+                    ),
+                )
+                current_states = dict(resident.state_replicas)
+                current_factors = dict(resident.factor_replicas)
+                current_endpoints = frozenset(current_endpoints & current_states.keys())
             transition_states = dict(current_states)
             transition_states.update(target.state_replicas)
             retained_factors = {
@@ -1344,6 +1639,8 @@ class ReplaySSMClusterOnlinePlannerRuntime:
             self.runtime.reconcile(transition)
             cluster.target_layout = _with_epoch(target, transition.epoch)
             cluster.pending_layout = transition
+            if self.config.milp_recovery_mode == "selected":
+                cluster.authoritative_layout = target
             changes.append(
                 (
                     len(set(target.state_replicas) - set(current_states)),
@@ -1402,7 +1699,7 @@ class ReplaySSMClusterOnlinePlannerRuntime:
                 snapshot,
                 candidate,
                 profile=self.config.milp_latency_profile,
-                allow_factor_early_stop=self.config.milp_recovery_mode == "shadow",
+                allow_factor_early_stop=self.config.milp_recovery_mode != "legacy",
                 state_load_ms=self.config.state_hbm_ms,
                 joint_recompute_ms_per_token=(
                     self.config.milp_joint_recompute_ms_per_token
@@ -1424,11 +1721,31 @@ class ReplaySSMClusterOnlinePlannerRuntime:
     def observe_recovery_choice(self, *, binding, token_ids, suffix_tokens, execution):
         if self.config.milp_recovery_mode != "shadow":
             return
+        self._choose_ready_recovery(
+            binding, token_ids, suffix_tokens, execution, "shadow"
+        )
+
+    def select_recovery_choice(self, *, binding, token_ids, suffix_tokens, execution):
+        if self.config.milp_recovery_mode != "selected":
+            return None
+        return self._choose_ready_recovery(
+            binding, token_ids, suffix_tokens, execution, "selected"
+        )
+
+    def _choose_ready_recovery(
+        self, binding, token_ids, suffix_tokens, execution, lane
+    ):
         started = time.perf_counter()
+        prefix = f"recovery_{lane}_"
+
+        def increment(name, value=1):
+            key = prefix + name
+            setattr(self.telemetry, key, getattr(self.telemetry, key) + value)
+
         try:
             candidate = self.runtime.ready_latency_candidate(binding, token_ids)
             if candidate is None:
-                self.telemetry.recovery_shadow_bound_skips += 1
+                increment("bound_skips")
                 return
             option = select_latency_recovery(
                 tuple(token_ids),
@@ -1443,21 +1760,31 @@ class ReplaySSMClusterOnlinePlannerRuntime:
                 allow_factor_early_stop=True,
             )
             actual_source = execution.program.steps[0].end.token_length
-            self.telemetry.recovery_shadow_queries += 1
-            self.telemetry.recovery_shadow_changed_source += int(
-                len(option.source_prefix) != actual_source
+            increment("queries")
+            increment("changed_source", int(len(option.source_prefix) != actual_source))
+            increment(
+                "early_stops",
+                int(len(option.restored_prefix) < binding.node.token_length),
             )
-            self.telemetry.recovery_shadow_early_stops += int(
-                len(option.restored_prefix) < binding.node.token_length
+            setattr(
+                self.telemetry, prefix + "last_source_tokens", len(option.source_prefix)
             )
-            self.telemetry.recovery_shadow_last_source_tokens = len(option.source_prefix)
-            self.telemetry.recovery_shadow_last_restored_tokens = len(option.restored_prefix)
-            self.telemetry.recovery_shadow_last_predicted_ms = option.expected_latency_ms
+            setattr(
+                self.telemetry,
+                prefix + "last_restored_tokens",
+                len(option.restored_prefix),
+            )
+            setattr(
+                self.telemetry, prefix + "last_predicted_ms", option.expected_latency_ms
+            )
+            return option
         finally:
             elapsed = (time.perf_counter() - started) * 1000
-            self.telemetry.recovery_shadow_total_cpu_ms += elapsed
-            self.telemetry.recovery_shadow_max_cpu_ms = max(
-                self.telemetry.recovery_shadow_max_cpu_ms, elapsed
+            increment("total_cpu_ms", elapsed)
+            setattr(
+                self.telemetry,
+                prefix + "max_cpu_ms",
+                max(getattr(self.telemetry, prefix + "max_cpu_ms"), elapsed),
             )
 
     def _milp_cluster_snapshot(self, cluster):
@@ -1471,7 +1798,9 @@ class ReplaySSMClusterOnlinePlannerRuntime:
         layout = self.runtime.desired_store.get(
             cluster.namespace, self.compatibility
         )
-        states, factors = self._layout_prefixes(cluster, layout)
+        states, factors = self._layout_prefixes(
+            cluster, layout, resident_only=self.config.milp_recovery_mode == "selected"
+        )
         return ReplaySSMMILPClusterSnapshot(
             namespace=cluster.namespace,
             paths=paths,
@@ -1517,13 +1846,47 @@ class ReplaySSMClusterOnlinePlannerRuntime:
                             demand=value,
                         )
                     )
+        if self.config.milp_recovery_mode == "selected":
+            merged = {}
+            for target in request_targets:
+                key = target.prefix, target.suffix_tokens
+                merged[key] = merged.get(key, 0.0) + target.demand
+            request_targets = [
+                ReplaySSMMILPRequestTarget(prefix, suffix, demand)
+                for (prefix, suffix), demand in sorted(merged.items())
+            ]
         return tuple(paths), tuple(partial_targets), tuple(request_targets)
 
-    def _layout_prefixes(self, cluster, layout):
-        if layout is None:
+    def _layout_prefixes(self, cluster, layout, *, resident_only=False):
+        if resident_only:
+            # Desired/pending objects have not necessarily completed admission.
+            states, factors = set(), set()
+            for record in self.runtime.snapshot().records:
+                if (
+                    record.handle.tier != ReplaySSMReplicaTier.HBM
+                    or record.compatibility != self.compatibility
+                ):
+                    continue
+                logical = record.logical_id
+                namespace = (
+                    logical.namespace
+                    if record.handle.kind == ReplaySSMReplicaKind.STATE
+                    else logical.parent.namespace
+                )
+                if namespace != cluster.namespace:
+                    continue
+                (
+                    states
+                    if record.handle.kind == ReplaySSMReplicaKind.STATE
+                    else factors
+                ).add(logical)
+        elif layout is None:
             return (), ()
-        wanted_nodes = set(layout.state_replicas)
-        for edge in layout.factor_replicas:
+        else:
+            states, factors = layout.state_replicas, layout.factor_replicas
+        state_nodes, factor_edges = states, factors
+        wanted_nodes = set(state_nodes)
+        for edge in factor_edges:
             wanted_nodes.add(edge.parent)
             wanted_nodes.add(edge.child)
         wanted = {
@@ -1542,12 +1905,12 @@ class ReplaySSMClusterOnlinePlannerRuntime:
                 if key in wanted:
                     prefixes[key] = prefix
         states = []
-        for node in layout.state_replicas:
+        for node in state_nodes:
             prefix = prefixes.get((node.prefix_hash, node.token_length))
             if prefix is not None:
                 states.append(prefix)
         factors = []
-        for edge in layout.factor_replicas:
+        for edge in factor_edges:
             parent = prefixes.get(
                 (edge.parent.prefix_hash, edge.parent.token_length)
             )
@@ -1570,10 +1933,18 @@ class ReplaySSMClusterOnlinePlannerRuntime:
         )
 
     @staticmethod
-    def _milp_topology_hash(clusters) -> str:
+    def _milp_topology_hash(clusters, *, demand_only=False) -> str:
         digest = hashlib.sha256()
         for cluster in sorted(clusters, key=lambda item: item.namespace):
             digest.update(cluster.namespace.encode("utf-8"))
+            if demand_only and cluster.request_targets:
+                # A fresh non-reused tail changes weights, not placement topology.
+                prefixes = {target.prefix for target in cluster.request_targets}
+                # Incumbent changes are repriced and capacity-checked at receipt.
+                for prefix in sorted(prefixes):
+                    digest.update(len(prefix).to_bytes(8, "little"))
+                    digest.update(array("q", prefix).tobytes())
+                continue
             for path in sorted(
                 cluster.paths,
                 key=lambda item: (len(item.token_blocks), item.token_blocks),
@@ -1602,6 +1973,8 @@ class ReplaySSMClusterOnlinePlannerRuntime:
             "milp_objective_mode": self.config.milp_objective_mode,
             "milp_recovery_mode": self.config.milp_recovery_mode,
             "milp_cost_version": self._milp_cost_version,
+            "milp_restrict_state_backfill": self.config.milp_recovery_mode
+            == "selected",
             "strategy": (
                 "planner_v3_cluster_manual"
                 if self._manual_candidate is not None
@@ -1629,7 +2002,9 @@ class ReplaySSMClusterOnlinePlannerRuntime:
                     "namespace": cluster.namespace,
                     "trajectories": len(cluster.trajectories),
                     "target_objects": len(self._layout_objects(cluster.target_layout)),
-                    "pending_objects": len(self._layout_objects(cluster.pending_layout)),
+                    "pending_objects": len(
+                        self._layout_objects(cluster.pending_layout)
+                    ),
                 }
                 for cluster in sorted(
                     self._clusters.values(), key=lambda item: item.namespace

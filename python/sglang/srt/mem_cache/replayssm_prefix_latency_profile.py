@@ -60,7 +60,39 @@ def load_replayssm_latency_v3_model(path: str) -> ReplaySSMLatencyV3Model:
         ),
         max_state_recovery_tokens=int(raw["max_state_recovery_tokens"]),
         p95_error_ms=float(raw["p95_error_ms"]),
+        execution_buckets=tuple(
+            int(value) for value in raw.get("execution_buckets", ())
+        ),
+        execution_coefficients=tuple(
+            float(value) for value in raw.get("execution_coefficients", ())
+        ),
+        execution_contract=tuple(
+            sorted(
+                (key, json.dumps(value, sort_keys=True))
+                for key, value in raw.get("execution_contract", {}).items()
+            )
+        ),
+        execution_max_factor_tokens=int(raw.get("execution_max_factor_tokens", 0)),
+        state_admission_ms=raw.get("state_admission_ms"),
+        factor_admission_ms=raw.get("factor_admission_ms"),
+        state_backfill_ms=raw.get("state_backfill_ms"),
     )
+
+
+def validate_latency_v3_execution_contract(model, server_args):
+    """A measured execution model must not silently price another runtime path."""
+    if not model.execution_buckets:
+        return
+    if tuple(server_args.cuda_graph_config.prefill.bs) != model.execution_buckets:
+        raise ValueError("latency_v3 execution profile Graph buckets do not match")
+    for key, expected in model.execution_contract:
+        actual = (
+            server_args.cuda_graph_config.prefill.backend
+            if key == "prefill_graph_backend"
+            else getattr(server_args, key)
+        )
+        if json.dumps(actual, sort_keys=True) != expected:
+            raise ValueError(f"latency_v3 execution profile mismatch: {key}")
 
 
 def load_replayssm_manual_layout(path: str) -> ReplaySSMMILPClusterCandidate:

@@ -158,6 +158,93 @@ def _cap_physical_hbm_layout(layout, runtime, tier):
     )
 
 
+def _select_binding_recovery(
+    batch, model_runner, policy_name, binding, token_ids, execution
+):
+    """Choose a pinned prefix only when replay can join the normal text forward."""
+    runtime = model_runner.req_to_token_pool.replayssm_prefix_runtime
+    if (
+        getattr(
+            model_runner.server_args, "linear_replayssm_planner_recovery_mode", "legacy"
+        )
+        != "selected"
+        or not _mixed_prefix_extend_eligible(batch, model_runner, policy_name)
+        or runtime.canonical_factor_groups
+    ):
+        return None
+    req = batch.reqs[0]
+    if (
+        getattr(req, "replayssm_seed_track_length", None) is not None
+        or getattr(req, "replayssm_segmented_factor_capture_edge", None) is not None
+    ):
+        return None
+    probe = None
+    if getattr(
+        model_runner.server_args, "linear_replayssm_planner_recovery_probe", False
+    ):
+        custom = getattr(getattr(req, "sampling_params", None), "custom_params", None)
+        if isinstance(custom, dict):
+            if custom.get("replayssm_recovery_mode") == "legacy":
+                return None
+            if "replayssm_recovery_factor_tokens" in custom:
+                probe = (
+                    custom.get("replayssm_recovery_source_tokens"),
+                    custom["replayssm_recovery_factor_tokens"],
+                )
+    choose = getattr(runtime.online_planner, "select_recovery_choice", None)
+    if choose is None:
+        return None
+    if probe is None:
+        option = choose(
+            binding=binding,
+            token_ids=token_ids,
+            suffix_tokens=int(req.extend_range.length),
+            execution=execution,
+        )
+    else:
+        from sglang.srt.mem_cache.replayssm_prefix_milp_protocol import (
+            ReplaySSMLatencyRecoveryOption,
+        )
+
+        candidate = runtime.ready_latency_candidate(binding, token_ids)
+        source_length, factor_tokens = probe
+        if candidate is None or not candidate.state_prefixes:
+            return None
+        source = (
+            max(candidate.state_prefixes, key=len)
+            if source_length is None
+            else next(
+                (
+                    prefix
+                    for prefix in candidate.state_prefixes
+                    if len(prefix) == source_length
+                ),
+                None,
+            )
+        )
+        if source is None or type(factor_tokens) is not int or factor_tokens < 0:
+            return None
+        stop = len(source) + factor_tokens
+        if stop > len(token_ids):
+            return None
+        option = ReplaySSMLatencyRecoveryOption(source, tuple(token_ids[:stop]), 0.0)
+    if option is None:
+        return None
+    replay_tokens = len(token_ids) - len(option.restored_prefix)
+    allocator = getattr(model_runner, "token_to_kv_pool_allocator", None)
+    if allocator is not None and replay_tokens:
+        page_size = allocator.page_size
+        required = (replay_tokens + page_size - 1) // page_size * page_size
+        if allocator.available_size() < required:
+            return None
+    return runtime.compile_selected_recovery(
+        binding,
+        option=option,
+        token_ids=token_ids,
+        costs=_restore_costs(model_runner, policy_name),
+    )
+
+
 def _restore_costs(model_runner, policy_name: str) -> ReplaySSMRestoreCosts:
     if policy_name in _ONLINE_PLANNER_POLICIES:
         return ReplaySSMRestoreCosts(
@@ -241,6 +328,18 @@ def build_replayssm_prefix_restore_requests(batch, model_runner):
                 state_capture_pending = (
                     getattr(req, "replayssm_seed_track_length", None) is not None
                 )
+                if getattr(
+                    model_runner.server_args,
+                    "linear_replayssm_planner_recovery_probe",
+                    False,
+                ):
+                    custom = getattr(
+                        getattr(req, "sampling_params", None), "custom_params", None
+                    )
+                    state_capture_pending = state_capture_pending or (
+                        isinstance(custom, dict)
+                        and bool(custom.get("replayssm_disable_capture"))
+                    )
                 if (
                     not state_capture_pending
                     and 0 < extend_length <= runtime.block.factor_block_size
@@ -259,6 +358,23 @@ def build_replayssm_prefix_restore_requests(batch, model_runner):
                     )
                 if capture_edge is not None:
                     runtime.prepare_factor_capture(req, capture_edge, prefix_length=target_length)
+                selected = None
+                if capture_edge is None:
+                    try:
+                        selected = _select_binding_recovery(
+                            batch,
+                            model_runner,
+                            policy_name,
+                            binding,
+                            token_ids,
+                            execution,
+                        )
+                    except Exception:
+                        execution.release()
+                        raise
+                if selected is not None:
+                    execution.release()
+                    execution = selected
                 active_slot = int(
                     model_runner.req_to_token_pool.translate_mamba_indices(
                         req.mamba_pool_idx.view(1)
@@ -271,6 +387,23 @@ def build_replayssm_prefix_restore_requests(batch, model_runner):
                         req_pool_index=int(req.req_pool_idx),
                         token_ids=torch.tensor(token_ids, dtype=torch.int64),
                         kv_indices=req.prefix_indices[:target_length].detach().clone(),
+                        attention_prefix_length=target_length
+                        if selected is not None
+                        else None,
+                        mixed_extend_start_length=execution.program.target.token_length
+                        if selected is not None
+                        else None,
+                        factor_native_spans=(
+                            _hbm_factor_spans(execution)
+                            if selected is not None
+                            and getattr(
+                                model_runner.server_args,
+                                "enable_linear_replayssm_factor_native_scan",
+                                False,
+                            )
+                            else ()
+                        ),
+                        selected_recovery=selected is not None,
                     )
                 )
                 continue
@@ -474,6 +607,17 @@ def apply_replayssm_mixed_prefix_extend(forward_batch, batch, model_runner) -> N
         raise RuntimeError("ReplaySSM mixed prefix extend does not support input embeds")
     if forward_batch.global_num_tokens_cpu is not None:
         raise RuntimeError("ReplaySSM mixed prefix extend does not support DP attention")
+    if getattr(request, "selected_recovery", False):
+        req = batch.reqs[0]
+        if (
+            getattr(req, "replayssm_seed_track_length", None) is not None
+            or getattr(req, "replayssm_factor_capture_edge", None) is not None
+        ):
+            raise RuntimeError("selected recovery cannot rewrite an active capture")
+        # Planner seed tracking carries placeholder tensors even with no capture.
+        forward_batch.mamba_track_indices = None
+        forward_batch.mamba_track_mask = None
+        forward_batch.mamba_track_seqlens = None
     if any(
         value is not None
         for value in (
@@ -551,6 +695,9 @@ def apply_replayssm_mixed_prefix_extend(forward_batch, batch, model_runner) -> N
         )
     forward_batch.replayssm_mixed_extend_start_length = start
     forward_batch.replayssm_mixed_extend_attention_prefix_length = attention_prefix
+    forward_batch.replayssm_selected_graph_eligible = bool(
+        getattr(request, "selected_recovery", False) and not factor_spans
+    )
     runtime = model_runner.req_to_token_pool.replayssm_prefix_runtime
     replay_tokens = attention_prefix - start
     if replay_tokens:

@@ -325,6 +325,15 @@ class ReplaySSMPrefixRuntimeTelemetry:
     factor_blocks_folded: int
     factor_tokens_folded: int
     canonical_factor_groups_folded: int
+    selected_recovery_requests: int
+    selected_recovery_factor_tokens: int
+    selected_recovery_recompute_tokens: int
+    selected_recovery_last_source_tokens: int
+    selected_recovery_last_restored_tokens: int
+    selected_recovery_graph_replays: int
+    selected_recovery_eager_forwards: int
+    selected_recovery_last_graph_bucket: int
+    selected_recovery_workspace_peak_tokens: int
     recompute_blocks: int
     recompute_tokens: int
     mixed_extend_forwards: int
@@ -727,6 +736,15 @@ class ReplaySSMPrefixRuntime:
             "factor_blocks_folded": 0,
             "factor_tokens_folded": 0,
             "canonical_factor_groups_folded": 0,
+            "selected_recovery_requests": 0,
+            "selected_recovery_factor_tokens": 0,
+            "selected_recovery_recompute_tokens": 0,
+            "selected_recovery_last_source_tokens": 0,
+            "selected_recovery_last_restored_tokens": 0,
+            "selected_recovery_graph_replays": 0,
+            "selected_recovery_eager_forwards": 0,
+            "selected_recovery_last_graph_bucket": 0,
+            "selected_recovery_workspace_peak_tokens": 0,
             "recompute_blocks": 0,
             "recompute_tokens": 0,
             "mixed_extend_forwards": 0,
@@ -870,7 +888,17 @@ class ReplaySSMPrefixRuntime:
             self._state_binding_is_endpoint.pop(binding, None)
         return result
 
-    def filter_planner_retirable_state_bindings(self, bindings):
+    def filter_planner_retirable_state_bindings(self, bindings, *, allow_regular=False):
+        if (
+            allow_regular
+            and getattr(
+                getattr(self.online_planner, "config", None),
+                "milp_recovery_mode",
+                "legacy",
+            )
+            == "selected"
+        ):
+            return tuple(bindings)
         return tuple(
             binding
             for binding in bindings
@@ -1528,6 +1556,118 @@ class ReplaySSMPrefixRuntime:
             self._telemetry["direct_state_restore_compiles"] += 1
         return ReplaySSMPrefixRestoreExecution(program=program, lease=lease)
 
+    def compile_selected_recovery(self, binding, *, option, token_ids, costs):
+        """Pin exactly the READY HBM prefix chosen for this request, or decline."""
+        if self.canonical_factor_groups:
+            return None
+        tokens = tuple(token_ids)
+        source, stop = option.source_prefix, option.restored_prefix
+        if (
+            len(tokens) != binding.node.token_length
+            or not 0 <= len(source) <= len(stop) <= len(tokens)
+            or tokens[: len(source)] != source
+            or tokens[: len(stop)] != stop
+            or (not source and stop)
+        ):
+            return None
+
+        def node(prefix):
+            digest = (
+                hashlib.sha256(array("q", prefix).tobytes()).hexdigest()
+                if prefix
+                else "root"
+            )
+            return ReplaySSMLogicalNodeId(binding.node.namespace, digest, len(prefix))
+
+        if node(tokens) != binding.node:
+            return None
+        snapshot = self._catalog.snapshot()
+        if len(snapshot.records) > 256:
+            return None
+        start_node, stop_node = node(source), node(stop)
+        records = []
+        if source:
+            state = snapshot.find(
+                ReplaySSMReplicaKind.STATE,
+                start_node,
+                ReplaySSMReplicaTier.HBM,
+                binding.compatibility,
+            )
+            if state is None or not isinstance(state.payload, ReplaySSMStateReplicaRef):
+                return None
+            records.append(state)
+            steps = [
+                ReplaySSMRestoreStep(
+                    mode=ReplaySSMRestoreMode.LOAD_STATE,
+                    start=start_node,
+                    end=start_node,
+                    tier=ReplaySSMReplicaTier.HBM,
+                    replicas=(state.handle,),
+                )
+            ]
+        else:
+            steps = [
+                ReplaySSMRestoreStep(
+                    mode=ReplaySSMRestoreMode.ROOT_STATE,
+                    start=start_node,
+                    end=start_node,
+                )
+            ]
+        cursor = start_node
+        while cursor != stop_node:
+            candidates = [
+                record
+                for record in snapshot.records
+                if record.handle.kind == ReplaySSMReplicaKind.FACTOR
+                and record.handle.tier == ReplaySSMReplicaTier.HBM
+                and record.compatibility == binding.compatibility
+                and record.logical_id.parent == cursor
+                and cursor.token_length
+                < record.logical_id.child.token_length
+                <= len(stop)
+                and record.logical_id.child
+                == node(tokens[: record.logical_id.child.token_length])
+                and isinstance(record.payload, ReplaySSMFactorBlockRef)
+                and record.payload.canonical_origin is None
+            ]
+            if not candidates:
+                return None
+            record = max(
+                candidates, key=lambda item: item.logical_id.child.token_length
+            )
+            edge = record.logical_id
+            records.append(record)
+            steps.append(
+                ReplaySSMRestoreStep(
+                    mode=ReplaySSMRestoreMode.FOLD_FACTORS,
+                    start=cursor,
+                    end=edge.child,
+                    tier=ReplaySSMReplicaTier.HBM,
+                    replicas=(record.handle,),
+                    edges=(edge,),
+                )
+            )
+            cursor = edge.child
+        program = ReplaySSMRestoreProgram(
+            catalog_epoch=snapshot.epoch,
+            compatibility=binding.compatibility,
+            target=stop_node,
+            steps=tuple(steps),
+            expected_cost=sum(
+                costs.state(record.handle.tier)
+                if record.handle.kind == ReplaySSMReplicaKind.STATE
+                else costs.factor(record.handle.tier)
+                for record in records
+            ),
+        )
+        handles = tuple(record.handle for record in records)
+        lease = self._catalog.acquire_many(handles)
+        for handle in handles:
+            self._access_clock += 1
+            self._last_access[handle] = self._access_clock
+        self._telemetry["restore_compiles"] += 1
+        return ReplaySSMPrefixRestoreExecution(program=program, lease=lease)
+
     def ready_latency_candidate(self, binding, token_ids):
         """Build a bounded read-only candidate from physically READY HBM objects."""
         from sglang.srt.mem_cache.replayssm_prefix_milp_protocol import (
@@ -1612,6 +1752,30 @@ class ReplaySSMPrefixRuntime:
             if allocator.available_size() - before >= min_pages:
                 break
         return allocator.available_size() - before
+
+    def record_selected_recovery(self, request):
+        program = request.execution.program
+        source = program.steps[0].end.token_length
+        stop = program.target.token_length
+        self._telemetry["selected_recovery_requests"] += 1
+        self._telemetry["selected_recovery_factor_tokens"] += stop - source
+        self._telemetry["selected_recovery_recompute_tokens"] += (
+            request.attention_prefix_length - stop
+        )
+        self._telemetry["selected_recovery_last_source_tokens"] = source
+        self._telemetry["selected_recovery_last_restored_tokens"] = stop
+
+    def record_selected_forward(self, *, graph, bucket, workspace_tokens):
+        key = (
+            "selected_recovery_graph_replays"
+            if graph
+            else "selected_recovery_eager_forwards"
+        )
+        self._telemetry[key] += 1
+        self._telemetry["selected_recovery_last_graph_bucket"] = bucket
+        self._telemetry["selected_recovery_workspace_peak_tokens"] = max(
+            self._telemetry["selected_recovery_workspace_peak_tokens"], workspace_tokens
+        )
 
     def execute_restore(
         self,

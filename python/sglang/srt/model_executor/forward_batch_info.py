@@ -485,6 +485,7 @@ class ForwardBatch(ForwardBatchDeepSeekMHAMixin):
     replayssm_prefix_restore_requests: Optional[List[Any]] = None
     replayssm_segmented_factor_capture_requests: Optional[List[Any]] = None
     replayssm_mixed_extend_start_length: Optional[int] = None
+    replayssm_selected_graph_eligible: bool = False
     replayssm_mixed_extend_attention_prefix_length: Optional[int] = None
     replayssm_direct_factor_pages: Optional[torch.Tensor] = None
     replayssm_direct_factor_offsets: Optional[torch.Tensor] = None
