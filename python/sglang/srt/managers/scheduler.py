@@ -1360,6 +1360,7 @@ class Scheduler(
                     args.linear_replayssm_planner_milp_objective
                 ),
                 milp_latency_profile=milp_latency_profile,
+                milp_recovery_mode=args.linear_replayssm_planner_recovery_mode,
                 milp_latency_v3_model=milp_latency_v3_model,
                 milp_state_retirement_ms=(
                     args.linear_replayssm_planner_milp_state_retirement_ms

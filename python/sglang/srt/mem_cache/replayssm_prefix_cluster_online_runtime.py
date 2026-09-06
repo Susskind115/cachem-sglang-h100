@@ -22,6 +22,7 @@ from sglang.srt.mem_cache.replayssm_prefix_milp_protocol import (
     ReplaySSMMILPWorkerConfig,
     evaluate_latency_candidate,
     evaluate_milp_candidate,
+    select_latency_recovery,
 )
 from sglang.srt.mem_cache.replayssm_prefix_milp_worker import (
     ReplaySSMMILPWorkerClient,
@@ -115,6 +116,15 @@ class ReplaySSMClusterOnlineTelemetry:
     milp_refresh_deferred: int = 0
     manual_layout_installs: int = 0
     manual_layout_root_misses: int = 0
+    recovery_shadow_queries: int = 0
+    recovery_shadow_bound_skips: int = 0
+    recovery_shadow_changed_source: int = 0
+    recovery_shadow_early_stops: int = 0
+    recovery_shadow_last_source_tokens: int = 0
+    recovery_shadow_last_restored_tokens: int = 0
+    recovery_shadow_last_predicted_ms: float = 0.0
+    recovery_shadow_total_cpu_ms: float = 0.0
+    recovery_shadow_max_cpu_ms: float = 0.0
 
 
 @dataclass
@@ -188,6 +198,12 @@ class ReplaySSMClusterOnlinePlannerRuntime:
         self._milp_advisory = bool(milp_advisory)
         self._milp_authoritative = bool(milp_authoritative)
         self._manual_candidate = manual_candidate
+        if config.milp_recovery_mode == "shadow" and not (
+            self._milp_shadow or manual_candidate is not None
+        ):
+            raise ValueError(
+                "conditional recovery is shadow-only; use MILP shadow or manual placement"
+            )
         self._manual_root = self._manual_layout_root(manual_candidate)
         if manual_candidate is not None:
             state_bytes = len(manual_candidate.state_prefixes) * config.state_bytes
@@ -209,6 +225,8 @@ class ReplaySSMClusterOnlinePlannerRuntime:
             "latency_v2": 2,
             "latency_v3": 3,
         }[config.milp_objective_mode]
+        if config.milp_recovery_mode == "shadow":
+            self._milp_cost_version += 10
         self._milp_last_submitted_fingerprint = None
         self._milp_last_submitted_topology = None
         self._milp_last_submit_control_epoch = -(1 << 60)
@@ -980,6 +998,7 @@ class ReplaySSMClusterOnlinePlannerRuntime:
             time_limit_seconds=time_limit,
             objective_mode=self.config.milp_objective_mode,
             latency_profile=self.config.milp_latency_profile,
+            allow_factor_early_stop=self.config.milp_recovery_mode == "shadow",
             latency_v3_model=self.config.milp_latency_v3_model,
             state_retirement_ms=self.config.milp_state_retirement_ms,
             factor_retirement_ms=self.config.milp_factor_retirement_ms,
@@ -1383,6 +1402,7 @@ class ReplaySSMClusterOnlinePlannerRuntime:
                 snapshot,
                 candidate,
                 profile=self.config.milp_latency_profile,
+                allow_factor_early_stop=self.config.milp_recovery_mode == "shadow",
                 state_load_ms=self.config.state_hbm_ms,
                 joint_recompute_ms_per_token=(
                     self.config.milp_joint_recompute_ms_per_token
@@ -1400,6 +1420,45 @@ class ReplaySSMClusterOnlinePlannerRuntime:
             factor_replay_ms=self.config.factor_hbm_ms,
             recompute_ms=self.config.recompute_ms,
         )
+
+    def observe_recovery_choice(self, *, binding, token_ids, suffix_tokens, execution):
+        if self.config.milp_recovery_mode != "shadow":
+            return
+        started = time.perf_counter()
+        try:
+            candidate = self.runtime.ready_latency_candidate(binding, token_ids)
+            if candidate is None:
+                self.telemetry.recovery_shadow_bound_skips += 1
+                return
+            option = select_latency_recovery(
+                tuple(token_ids),
+                suffix_tokens,
+                candidate,
+                profile=self.config.milp_latency_profile,
+                state_load_ms=self.config.state_hbm_ms,
+                joint_recompute_ms_per_token=(
+                    self.config.milp_joint_recompute_ms_per_token
+                ),
+                latency_v3_model=self.config.milp_latency_v3_model,
+                allow_factor_early_stop=True,
+            )
+            actual_source = execution.program.steps[0].end.token_length
+            self.telemetry.recovery_shadow_queries += 1
+            self.telemetry.recovery_shadow_changed_source += int(
+                len(option.source_prefix) != actual_source
+            )
+            self.telemetry.recovery_shadow_early_stops += int(
+                len(option.restored_prefix) < binding.node.token_length
+            )
+            self.telemetry.recovery_shadow_last_source_tokens = len(option.source_prefix)
+            self.telemetry.recovery_shadow_last_restored_tokens = len(option.restored_prefix)
+            self.telemetry.recovery_shadow_last_predicted_ms = option.expected_latency_ms
+        finally:
+            elapsed = (time.perf_counter() - started) * 1000
+            self.telemetry.recovery_shadow_total_cpu_ms += elapsed
+            self.telemetry.recovery_shadow_max_cpu_ms = max(
+                self.telemetry.recovery_shadow_max_cpu_ms, elapsed
+            )
 
     def _milp_cluster_snapshot(self, cluster):
         paths, partial_targets, request_targets = self._milp_inputs(cluster)
@@ -1541,6 +1600,7 @@ class ReplaySSMClusterOnlinePlannerRuntime:
         return {
             **asdict(self.telemetry),
             "milp_objective_mode": self.config.milp_objective_mode,
+            "milp_recovery_mode": self.config.milp_recovery_mode,
             "milp_cost_version": self._milp_cost_version,
             "strategy": (
                 "planner_v3_cluster_manual"

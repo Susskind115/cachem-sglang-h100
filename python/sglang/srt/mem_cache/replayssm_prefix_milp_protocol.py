@@ -130,6 +130,7 @@ class ReplaySSMMILPPlanningSnapshot:
     state_retirement_ms: float = 0.0
     factor_retirement_ms: float = 0.0
     joint_recompute_ms_per_token: float = 0.0
+    allow_factor_early_stop: bool = False
 
     def __post_init__(self) -> None:
         if self.snapshot_epoch < 1 or self.control_epoch < 0:
@@ -407,8 +408,20 @@ def estimate_latency_v3(
     )
 
 
-def evaluate_latency_candidate(
-    cluster: ReplaySSMMILPClusterSnapshot,
+@dataclass(frozen=True)
+class ReplaySSMLatencyRecoveryOption:
+    source_prefix: tuple[int, ...]
+    restored_prefix: tuple[int, ...]
+    expected_latency_ms: float
+
+    @property
+    def factor_tokens(self) -> int:
+        return len(self.restored_prefix) - len(self.source_prefix)
+
+
+def select_latency_recovery(
+    target: tuple[int, ...],
+    suffix_tokens: int,
     candidate: ReplaySSMMILPClusterCandidate,
     *,
     profile: tuple[ReplaySSMLatencyProfilePoint, ...],
@@ -416,37 +429,38 @@ def evaluate_latency_candidate(
     joint_recompute_ms_per_token: float = 0.0,
     allow_state_recovery_interpolation: bool = False,
     latency_v3_model: ReplaySSMLatencyV3Model | None = None,
-) -> float:
-    """Evaluate the exact nonlinear latency surface for one placement."""
-    if candidate.namespace != cluster.namespace:
-        raise ValueError("MILP candidate belongs to another cluster")
-    targets = _request_targets(cluster)
+    allow_factor_early_stop: bool = False,
+) -> ReplaySSMLatencyRecoveryOption:
+    """Choose a State and contiguous Factor stop for one observed request."""
+    if suffix_tokens < 0:
+        raise ValueError("recovery suffix must be non-negative")
     factors = tuple(candidate.factor_edges)
-    total = 0.0
-    for target, suffix_tokens, demand in targets:
-        sources = [()] + [
-            state
-            for state in candidate.state_prefixes
-            if len(state) <= len(target) and target[: len(state)] == state
-        ]
-        best = float("inf")
-        for source in sources:
-            factors_by_parent = {
-                parent: child
-                for parent, child in factors
-                if (
-                    len(source) <= len(parent) < len(child) <= len(target)
-                    and target[: len(parent)] == parent
-                    and target[: len(child)] == child
-                )
-            }
-            cursor = source
-            factor_tokens = 0
-            while cursor in factors_by_parent:
-                child = factors_by_parent[cursor]
-                factor_tokens += len(child) - len(cursor)
-                cursor = child
-            recovery_tokens = len(target) - len(source)
+    sources = [()] + [
+        state
+        for state in candidate.state_prefixes
+        if len(state) <= len(target) and target[: len(state)] == state
+    ]
+    options = []
+    for source in sources:
+        factors_by_parent = {
+            parent: child
+            for parent, child in factors
+            if (
+                len(source) <= len(parent) < len(child) <= len(target)
+                and target[: len(parent)] == parent
+                and target[: len(child)] == child
+            )
+        }
+        stops = [source]
+        cursor = source
+        while cursor in factors_by_parent:
+            cursor = factors_by_parent[cursor]
+            stops.append(cursor)
+        if not allow_factor_early_stop:
+            stops = stops[-1:]
+        recovery_tokens = len(target) - len(source)
+        for cursor in stops:
+            factor_tokens = len(cursor) - len(source)
             if latency_v3_model is None:
                 latency = estimate_profile_latency(
                     profile,
@@ -472,9 +486,42 @@ def evaluate_latency_candidate(
             latency += (
                 recovery_tokens - factor_tokens
             ) * joint_recompute_ms_per_token
-            best = min(best, latency)
-        total += demand * best
-    return total
+            options.append(ReplaySSMLatencyRecoveryOption(source, cursor, latency))
+    return min(
+        options,
+        key=lambda option: (
+            option.expected_latency_ms,
+            option.factor_tokens,
+            -len(option.source_prefix),
+        ),
+    )
+
+
+def evaluate_latency_candidate(
+    cluster: ReplaySSMMILPClusterSnapshot,
+    candidate: ReplaySSMMILPClusterCandidate,
+    *,
+    profile: tuple[ReplaySSMLatencyProfilePoint, ...],
+    state_load_ms: float,
+    joint_recompute_ms_per_token: float = 0.0,
+    allow_state_recovery_interpolation: bool = False,
+    latency_v3_model: ReplaySSMLatencyV3Model | None = None,
+    allow_factor_early_stop: bool = False,
+) -> float:
+    """Reprice placement with the same request choices exposed to execution."""
+    if candidate.namespace != cluster.namespace:
+        raise ValueError("MILP candidate belongs to another cluster")
+    return sum(
+        demand * select_latency_recovery(
+            target, suffix_tokens, candidate,
+            profile=profile, state_load_ms=state_load_ms,
+            joint_recompute_ms_per_token=joint_recompute_ms_per_token,
+            allow_state_recovery_interpolation=allow_state_recovery_interpolation,
+            latency_v3_model=latency_v3_model,
+            allow_factor_early_stop=allow_factor_early_stop,
+        ).expected_latency_ms
+        for target, suffix_tokens, demand in _request_targets(cluster)
+    )
 
 
 def _request_targets(cluster: ReplaySSMMILPClusterSnapshot):

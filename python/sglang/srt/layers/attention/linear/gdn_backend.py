@@ -22,6 +22,7 @@ from sglang.srt.layers.radix_linear_attention import RadixLinearAttention
 from sglang.srt.mem_cache.memory_pool import MambaPool
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch
 from sglang.srt.model_executor.model_runner import ModelRunner
+from sglang.srt.runtime_context import get_server_args
 from sglang.srt.utils import is_cpu, is_cuda, is_hip, is_npu, is_xpu
 from sglang.srt.utils.common import rank0_log
 
@@ -479,6 +480,11 @@ class GDNAttnBackend(MambaAttnBackendBase):
         decode_backend = get_linear_attn_decode_backend()
         prefill_backend = get_linear_attn_prefill_backend()
         self.kernel_dispatcher = GDNKernelDispatcher(decode_backend, prefill_backend)
+        if model_runner.server_args.linear_replayssm_prefix_fp32_checkpoints and (
+            not (is_cuda() or is_hip())
+            or not isinstance(self.kernel_dispatcher.extend_kernel, TritonGDNKernel)
+        ):
+            raise ValueError("FP32 GDN checkpoints require the GPU Triton prefill backend")
         # Sized past the pool for attn_tp-padded warmup/MLP-sync batches (see helper).
         self.verify_intermediate_state_indices = (
             build_verify_intermediate_state_indices(
@@ -1417,6 +1423,10 @@ class GDNAttnBackend(MambaAttnBackendBase):
                     forward_metadata.state_checkpoint_cu_starts
                 ),
                 num_state_checkpoints=forward_metadata.num_state_checkpoints,
+                fp32_checkpoints=(
+                    forward_metadata.has_mamba_track_mask
+                    and get_server_args().linear_replayssm_prefix_fp32_checkpoints
+                ),
                 state_checkpoint_every_n_tokens=(
                     forward_metadata.state_checkpoint_every_n_tokens
                 ),

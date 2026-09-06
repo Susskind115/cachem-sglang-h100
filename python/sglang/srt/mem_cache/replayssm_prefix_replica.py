@@ -1411,6 +1411,64 @@ class ReplaySSMPrefixRuntime:
             self._telemetry["direct_state_restore_compiles"] += 1
         return ReplaySSMPrefixRestoreExecution(program=program, lease=lease)
 
+    def ready_latency_candidate(self, binding, token_ids):
+        """Build a bounded read-only candidate from physically READY HBM objects."""
+        from sglang.srt.mem_cache.replayssm_prefix_milp_protocol import (
+            ReplaySSMMILPClusterCandidate,
+        )
+
+        snapshot = self._catalog.snapshot()
+        if len(snapshot.records) > 256 or len(token_ids) > 32768:
+            return None
+        tokens = tuple(token_ids)
+        if len(tokens) != binding.node.token_length:
+            raise ValueError("recovery candidate tokens do not match the binding")
+        records = []
+        for record in snapshot.records:
+            node = (
+                record.logical_id.parent
+                if record.handle.kind == ReplaySSMReplicaKind.FACTOR
+                else record.logical_id
+            )
+            if (
+                record.compatibility == binding.compatibility
+                and record.handle.tier == ReplaySSMReplicaTier.HBM
+                and node.namespace == binding.node.namespace
+            ):
+                records.append(record)
+        nodes = set()
+        for record in records:
+            if record.handle.kind == ReplaySSMReplicaKind.STATE:
+                nodes.add(record.logical_id)
+            else:
+                nodes.update((record.logical_id.parent, record.logical_id.child))
+        if len(nodes) > 64:
+            return None
+        payload = memoryview(array("q", tokens)).cast("B")
+        hashes = {
+            length: hashlib.sha256(payload[: length * 8]).hexdigest()
+            for length in {node.token_length for node in nodes}
+            if 0 < length <= len(tokens)
+        }
+        hashes[0] = "root"
+        valid = {
+            node for node in nodes
+            if hashes.get(node.token_length) == node.prefix_hash
+        }
+        states, factors = [], []
+        for record in records:
+            node = record.logical_id
+            if record.handle.kind == ReplaySSMReplicaKind.STATE:
+                if node in valid:
+                    states.append(tokens[:node.token_length])
+            elif node.parent in valid and node.child in valid:
+                factors.append(
+                    (tokens[:node.parent.token_length], tokens[:node.child.token_length])
+                )
+        return ReplaySSMMILPClusterCandidate(
+            binding.node.namespace, tuple(states), tuple(factors)
+        )
+
     def discard_unrealized_offers(self) -> None:
         self._realization.adapter.discard_offers()
 

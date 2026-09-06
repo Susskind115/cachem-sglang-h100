@@ -106,6 +106,7 @@ class ReplaySSMOnlinePlannerRuntimeConfig:
     milp_partial_factor_min_horizon_hits: float = 128.0
     milp_partial_factor_min_observations: int = 8
     milp_objective_mode: str = "cost_v1"
+    milp_recovery_mode: str = "legacy"
     milp_latency_profile: tuple[ReplaySSMLatencyProfilePoint, ...] = ()
     milp_latency_v3_model: ReplaySSMLatencyV3Model | None = None
     milp_state_retirement_ms: float = 0.0
@@ -200,6 +201,10 @@ class ReplaySSMOnlinePlannerRuntimeConfig:
             self.milp_partial_factor_min_observations,
         ) < 1:
             raise ValueError("Factor observations must be positive")
+        if self.milp_recovery_mode not in ("legacy", "shadow"):
+            raise ValueError("request recovery mode must be legacy or shadow")
+        if self.milp_recovery_mode == "shadow" and self.milp_objective_mode == "cost_v1":
+            raise ValueError("request recovery shadow requires a latency objective")
         if self.milp_objective_mode not in (
             "cost_v1",
             "latency_v2",

@@ -461,8 +461,15 @@ def _solve_latency_snapshot(
                         },
                         ub=0.0,
                     )
-                full_uses = []
                 previous_reachable = source_var
+                covered_tokens = 0
+                previous_cost = _estimate_snapshot_latency(
+                    snapshot,
+                    recovery_tokens=recovery_tokens,
+                    factor_tokens=0,
+                    new_tokens=suffix_tokens,
+                    state_loaded=source != 0,
+                )
                 for edge in _path_after(problem.nodes, source, target):
                     factor_var = factor_vars.get((problem_index, edge))
                     if factor_var is None:
@@ -472,67 +479,32 @@ def _solve_latency_snapshot(
                     )
                     constrain({use: 1.0, factor_var: -1.0}, ub=0.0)
                     constrain({use: 1.0, previous_reachable: -1.0}, ub=0.0)
-                    constrain(
-                        {use: 1.0, factor_var: -1.0, previous_reachable: -1.0},
-                        lb=-1.0,
-                    )
+                    if not snapshot.allow_factor_early_stop:
+                        constrain(
+                            {use: 1.0, factor_var: -1.0, previous_reachable: -1.0},
+                            lb=-1.0,
+                        )
                     edge_tokens = len(problem.nodes[edge].prefix_tokens) - len(
                         problem.nodes[problem.nodes[edge].parent_id].prefix_tokens
                     )
-                    if edge_tokens == 16:
-                        full_uses.append(use)
-                    else:
-                        partial_cost = _estimate_snapshot_latency(
-                            snapshot,
-                            recovery_tokens=recovery_tokens,
-                            factor_tokens=edge_tokens,
-                            new_tokens=suffix_tokens,
-                            state_loaded=source != 0,
-                        )
-                        base_cost = _estimate_snapshot_latency(
-                            snapshot,
-                            recovery_tokens=recovery_tokens,
-                            factor_tokens=0,
-                            new_tokens=suffix_tokens,
-                            state_loaded=source != 0,
-                        )
-                        objective[use] = demand * (partial_cost - base_cost)
+                    covered_tokens += edge_tokens
+                    current_cost = _estimate_snapshot_latency(
+                        snapshot,
+                        recovery_tokens=recovery_tokens,
+                        factor_tokens=covered_tokens,
+                        new_tokens=suffix_tokens,
+                        state_loaded=source != 0,
+                    )
+                    # Contiguous use makes marginal costs telescope, including
+                    # partial tails and nonmonotonic bucket costs.
+                    objective[use] = demand * (current_cost - previous_cost)
                     objective[use] -= (
                         demand
                         * edge_tokens
                         * snapshot.joint_recompute_ms_per_token
                     )
                     previous_reachable = use
-                unary = []
-                previous = _estimate_snapshot_latency(
-                    snapshot,
-                    recovery_tokens=recovery_tokens,
-                    factor_tokens=0,
-                    new_tokens=suffix_tokens,
-                    state_loaded=source != 0,
-                )
-                for count in range(1, len(full_uses) + 1):
-                    current = _estimate_snapshot_latency(
-                        snapshot,
-                        recovery_tokens=recovery_tokens,
-                        factor_tokens=min(recovery_tokens, count * 16),
-                        new_tokens=suffix_tokens,
-                        state_loaded=source != 0,
-                    )
-                    unary_var = add_variable(
-                        ("latency_unary", problem_index, target_index, source, count),
-                        demand * (current - previous),
-                    )
-                    unary.append(unary_var)
-                    constrain({unary_var: 1.0, source_var: -1.0}, ub=0.0)
-                    if len(unary) > 1:
-                        constrain({unary[-1]: 1.0, unary[-2]: -1.0}, ub=0.0)
-                    previous = current
-                if full_uses:
-                    coefficients = {variable: 1.0 for variable in unary}
-                    for variable in full_uses:
-                        coefficients[variable] = coefficients.get(variable, 0.0) - 1.0
-                    constrain(coefficients, lb=0.0, ub=0.0)
+                    previous_cost = current_cost
             constrain(
                 {variable: 1.0 for variable in source_vars.values()},
                 lb=1.0,
@@ -638,6 +610,7 @@ def _solve_latency_snapshot(
             cluster,
             candidate,
             profile=snapshot.latency_profile,
+            allow_factor_early_stop=snapshot.allow_factor_early_stop,
             state_load_ms=snapshot.state_load_ms,
             joint_recompute_ms_per_token=snapshot.joint_recompute_ms_per_token,
             latency_v3_model=(

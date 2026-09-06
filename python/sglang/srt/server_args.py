@@ -2881,11 +2881,21 @@ class ServerArgs:
         "latency_v3.",
         NS("exec.mamba"),
     ] = "cost_v1"
+    linear_replayssm_prefix_fp32_checkpoints: A[
+        bool,
+        "Preserve FP32 GDN checkpoints for tracked prefill State capture.",
+        NS("exec.mamba"),
+    ] = False
     linear_replayssm_planner_milp_latency_profile: A[
         Optional[str],
         "JSON latency profile required by latency_v2 and latency_v3.",
         NS("exec.mamba"),
     ] = None
+    linear_replayssm_planner_recovery_mode: A[
+        str,
+        "Request-conditional recovery: legacy or non-actuating shadow.",
+        NS("exec.mamba"),
+    ] = "legacy"
     linear_replayssm_planner_manual_layout: A[
         Optional[str],
         "Experimental JSON layout used only by planner_v3_cluster_manual.",

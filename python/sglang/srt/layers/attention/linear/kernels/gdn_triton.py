@@ -293,6 +293,7 @@ class TritonGDNKernel(LinearAttnKernelBase):
             factor_page_indices=kwargs.get("factor_page_indices"),
             factor_offsets=kwargs.get("factor_offsets"),
             factor_lengths=kwargs.get("factor_lengths"),
+            **({"fp32_checkpoints": True} if kwargs.get("fp32_checkpoints") else {}),
             **recurrent_state_indices_args,
         )
 

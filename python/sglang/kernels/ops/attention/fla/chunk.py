@@ -50,6 +50,7 @@ def chunk_gated_delta_rule_fwd(
     factor_page_indices: Optional[torch.Tensor] = None,
     factor_offsets: Optional[torch.Tensor] = None,
     factor_lengths: Optional[torch.Tensor] = None,
+    fp32_checkpoints: bool = False,
 ):
     g = chunk_local_cumsum(
         g, chunk_size=CHUNK_SIZE, cu_seqlens=cu_seqlens, chunk_indices=chunk_indices
@@ -80,6 +81,7 @@ def chunk_gated_delta_rule_fwd(
         factor_page_indices=factor_page_indices,
         factor_offsets=factor_offsets,
         factor_lengths=factor_lengths,
+        fp32_checkpoints=fp32_checkpoints,
     )
     o = chunk_fwd_o(
         q=q,
@@ -119,6 +121,7 @@ class ChunkGatedDeltaRuleFunction(torch.autograd.Function):
         factor_page_indices: Optional[torch.Tensor] = None,
         factor_offsets: Optional[torch.Tensor] = None,
         factor_lengths: Optional[torch.Tensor] = None,
+        fp32_checkpoints: bool = False,
     ):
         q_orig = q
         k_orig = k
@@ -149,6 +152,7 @@ class ChunkGatedDeltaRuleFunction(torch.autograd.Function):
             factor_page_indices=factor_page_indices,
             factor_offsets=factor_offsets,
             factor_lengths=factor_lengths,
+            fp32_checkpoints=fp32_checkpoints,
         )
         return o.to(q.dtype), h
 
@@ -172,6 +176,7 @@ def chunk_gated_delta_rule(
     factor_page_indices: Optional[torch.Tensor] = None,
     factor_offsets: Optional[torch.Tensor] = None,
     factor_lengths: Optional[torch.Tensor] = None,
+    fp32_checkpoints: bool = False,
 ):
     r"""
     Args:
@@ -200,6 +205,9 @@ def chunk_gated_delta_rule(
         head_first (Optional[bool]):
             Whether the inputs are in the head-first format, which is not supported for variable-length inputs.
             Default: `False`.
+        fp32_checkpoints (bool):
+            Preserve FP32 chunk-boundary States for cache capture. Attention
+            output arithmetic remains in the original input dtype.
 
     Returns:
         o (torch.Tensor):
@@ -292,6 +300,7 @@ def chunk_gated_delta_rule(
         factor_page_indices,
         factor_offsets,
         factor_lengths,
+        fp32_checkpoints,
     )
     if head_first:
         o = rearrange(o, "b t h ... -> b h t ...")

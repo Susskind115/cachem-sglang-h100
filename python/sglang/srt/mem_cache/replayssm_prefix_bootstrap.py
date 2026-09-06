@@ -221,6 +221,17 @@ def build_replayssm_prefix_restore_requests(batch, model_runner):
         ):
             execution = runtime.compile_state_binding_restore(binding, costs=costs)
             if execution is not None:
+                observe_choice = getattr(runtime.online_planner, "observe_recovery_choice", None)
+                if observe_choice is not None:
+                    try:
+                        observe_choice(
+                            binding=binding, token_ids=token_ids,
+                            suffix_tokens=len(fill_ids) - target_length,
+                            execution=execution,
+                        )
+                    except Exception:
+                        execution.release()
+                        raise
                 extend_range = getattr(req, "extend_range", None)
                 extend_length = 0 if extend_range is None else int(extend_range.length)
                 capture_target = target_length + extend_length
