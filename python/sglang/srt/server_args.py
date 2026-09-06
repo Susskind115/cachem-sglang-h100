@@ -2896,6 +2896,11 @@ class ServerArgs:
         "Capture GDN Factor innovations inside the canonical chunk State kernel.",
         NS("exec.mamba"),
     ] = False
+    linear_replayssm_canonical_factor_groups: A[
+        bool,
+        "Experimental manual-layout BF16-native 64-token recovery from tagged 16-token Factors.",
+        NS("exec.mamba"),
+    ] = False
     linear_replayssm_planner_milp_latency_profile: A[
         Optional[str],
         "JSON latency profile required by latency_v2 and latency_v3.",
@@ -6901,6 +6906,32 @@ class ServerArgs:
                 "A ReplaySSM prefix runtime option requires "
                 "--enable-linear-replayssm-prefix-runtime."
             )
+        if self.linear_replayssm_canonical_factor_groups:
+            if (
+                not self.enable_linear_replayssm_prefix_runtime
+                or self.linear_replayssm_prefix_static_policy
+                != "planner_v3_cluster_manual"
+                or not self.linear_replayssm_chunk_factor_capture
+                or not self.linear_replayssm_prefix_fp32_checkpoints
+                or self.linear_replayssm_prefix_block_size != 16
+                or self.linear_replayssm_cache_len != 16
+                or self.linear_replayssm_prefix_state_stride != 64
+                or self.mamba_cache_chunk_size != 64
+                or self.tp_size != 1
+                or self.pp_size != 1
+                or self.max_running_requests != 1
+                or self.device != "cuda"
+                or self.enable_linear_replayssm_prefix_dram
+                or self.enable_linear_replayssm_mixed_prefix_extend
+                or self.speculative_algorithm is not None
+                or not self.disable_prefill_cuda_graph
+                or not self.disable_decode_cuda_graph
+            ):
+                raise ValueError(
+                    "canonical Factor groups require manual layout, chunk capture, FP32 "
+                    "checkpoints, Factor16/State64, CUDA TP1/PP1/BS1, eager execution "
+                    "and no DRAM, mixed-prefix or speculative paths"
+                )
         if self.enable_linear_replayssm_prefix_dram:
             if not self.enable_linear_replayssm_prefix_runtime:
                 raise ValueError(

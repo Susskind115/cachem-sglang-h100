@@ -473,6 +473,8 @@ class ForwardBatch(ForwardBatchDeepSeekMHAMixin):
     # Non-None keeps an exact matched checkpoint immutable while the equal-length
     # short extend publishes an endpoint-private factor page.
     mamba_factor_capture_tokens: Optional[int] = None
+    mamba_factor_capture_start: int = 0
+    mamba_factor_capture_g_prefix: bool = False
     # Optional [batch, pages-per-sequence] override for one-forward segmented capture.
     mamba_factor_capture_page_indices: Optional[torch.Tensor] = None
     # Planner capture records Factors while advancing the ordinary active State.
@@ -932,6 +934,16 @@ class ForwardBatch(ForwardBatchDeepSeekMHAMixin):
                 batch.mamba_logical_materialize_state_indices
             ),
             mamba_factor_capture_tokens=mamba_factor_capture_tokens,
+            mamba_factor_capture_start=(
+                getattr(batch.reqs[0], "replayssm_factor_capture_start", 0)
+                if mamba_factor_capture_tokens is not None
+                else 0
+            ),
+            mamba_factor_capture_g_prefix=(
+                mamba_factor_capture_tokens is not None
+                and getattr(batch.reqs[0], "replayssm_factor_capture_origin", None)
+                is not None
+            ),
             mamba_factor_capture_update_state=mamba_factor_capture_update_state,
             replayssm_prefix_restore_requests=getattr(
                 batch,

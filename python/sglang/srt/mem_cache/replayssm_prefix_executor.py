@@ -13,6 +13,7 @@ from sglang.srt.mem_cache.replayssm_prefix_replica import (
     ReplaySSMPrefixRestoreExecution,
     ReplaySSMStateReplicaPool,
     ReplaySSMStateReplicaRef,
+    canonical_factor_groups,
 )
 from sglang.srt.mem_cache.replayssm_prefix_runtime import (
     ReplaySSMLogicalNodeId,
@@ -48,6 +49,7 @@ class ReplaySSMMixedRestoreResult:
     recompute_tokens: int
     direct_factor_blocks: int = 0
     direct_factor_tokens: int = 0
+    canonical_factor_groups: int = 0
 
 
 class ReplaySSMMixedRestoreExecutor:
@@ -95,6 +97,7 @@ class ReplaySSMMixedRestoreExecutor:
         recompute_tokens = 0
         direct_factor_blocks = 0
         direct_factor_tokens = 0
+        canonical_groups = 0
         deferred_spans = []
 
         for step in execution.program.steps:
@@ -118,6 +121,7 @@ class ReplaySSMMixedRestoreExecutor:
                     if any(
                         record.handle.tier != ReplaySSMReplicaTier.HBM
                         or not isinstance(record.payload, ReplaySSMFactorBlockRef)
+                        or record.payload.canonical_origin is not None
                         for record in step_records
                     ):
                         raise ValueError("direct Factor initial State requires HBM Factors")
@@ -147,6 +151,8 @@ class ReplaySSMMixedRestoreExecutor:
                             dot_dtype=dot_dtype,
                         )
                         factor_blocks += len(run)
+                        if getattr(run[0].payload, "canonical_origin", None) is not None:
+                            canonical_groups += len(run) // 4
                         index = run_end
                         continue
                     run_end = index + 1
@@ -198,6 +204,7 @@ class ReplaySSMMixedRestoreExecutor:
             recompute_tokens=recompute_tokens,
             direct_factor_blocks=direct_factor_blocks,
             direct_factor_tokens=direct_factor_tokens,
+            canonical_factor_groups=canonical_groups,
         )
 
     @staticmethod
@@ -317,6 +324,8 @@ class ReplaySSMMixedRestoreExecutor:
         active_slot: int,
         dot_dtype: torch.dtype | None,
     ) -> int:
+        if payload.canonical_origin is not None:
+            raise ValueError("canonical Factors must be restored as complete groups")
         return self._fold_hbm_spans(
             payload.spans,
             active_slot=active_slot,
@@ -330,6 +339,41 @@ class ReplaySSMMixedRestoreExecutor:
         active_slot: int,
         dot_dtype: torch.dtype | None,
     ) -> int:
+        if any(
+            getattr(record.payload, "canonical_origin", None) is not None
+            for record in records
+        ):
+            groups = canonical_factor_groups(records[0].logical_id.parent, records)
+            if groups is None:
+                raise ValueError("incomplete or mixed-origin canonical Factor restore")
+            from sglang.kernels.ops.attention.fla.replayssm_factor_recovery import (
+                recover_replayssm_canonical_group_all_layers,
+            )
+
+            for group in groups:
+                spans = tuple(record.payload.spans[0] for record in group)
+                device = self.factor_d.device
+                recover_replayssm_canonical_group_all_layers(
+                    checkpoint_state=self.state_pool.active_temporal,
+                    d_cache=self.factor_d,
+                    k_cache=self.factor_k,
+                    g_cache=self.factor_g,
+                    state_indices=torch.tensor(
+                        [active_slot], device=device, dtype=torch.long
+                    ),
+                    factor_page_indices=torch.tensor(
+                        [span.page_id for span in spans],
+                        device=device,
+                        dtype=torch.int32,
+                    ),
+                    factor_offsets=torch.tensor(
+                        [span.offset for span in spans],
+                        device=device,
+                        dtype=torch.int32,
+                    ),
+                )
+                self._advance_conv_run(spans, active_slot=active_slot)
+            return len(groups) * 64
         spans = []
         token_length = 0
         for record in records:

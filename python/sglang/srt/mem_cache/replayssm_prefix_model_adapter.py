@@ -151,6 +151,8 @@ class ReplaySSMModelRecomputeAdapter(ReplaySSMRecomputeAdapter):
             self._run_forward(cursor, end)
 
     def capture_factor(self, edge: ReplaySSMLogicalEdgeId, *, active_slot: int) -> None:
+        if getattr(self.prefix_runtime, "canonical_factor_groups", False):
+            raise ValueError("canonical Factors require normal prefill window capture")
         if active_slot != self.request.active_slot:
             raise ValueError("Factor capture active State slot changed")
         if self.request.execution.program.target != edge.parent:
@@ -177,6 +179,8 @@ class ReplaySSMModelRecomputeAdapter(ReplaySSMRecomputeAdapter):
         self.run_model(forward_batch)
 
     def _capture_edges_within(self, start, end):
+        if getattr(self.prefix_runtime, "canonical_factor_groups", False):
+            return ()
         layout = self.request.desired_layout
         if (
             layout is None

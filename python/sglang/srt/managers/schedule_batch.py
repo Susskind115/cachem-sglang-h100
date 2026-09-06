@@ -943,6 +943,8 @@ class Req(ReqDllmMixin):
         self.replayssm_seed_track_endpoint: bool = True
         self.replayssm_factor_capture_edge: Optional[Any] = None
         self.replayssm_factor_capture_length: Optional[int] = None
+        self.replayssm_factor_capture_start: int = 0
+        self.replayssm_factor_capture_origin: Optional[Any] = None
         self.replayssm_segmented_factor_capture_edge: Optional[Any] = None
         # Deferred clear: newly allocated mamba slot needs zeroing on forward stream
         self.mamba_needs_clear: bool = False
@@ -1712,6 +1714,8 @@ class Req(ReqDllmMixin):
         self.replayssm_seed_track_endpoint = True
         self.replayssm_factor_capture_edge = None
         self.replayssm_factor_capture_length = None
+        self.replayssm_factor_capture_start = 0
+        self.replayssm_factor_capture_origin = None
         self.replayssm_segmented_factor_capture_edge = None
         self.mamba_needs_clear = False
         self.already_computed = 0
@@ -2810,8 +2814,7 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
                 and factor_edge.token_length
                 <= getattr(server_args, "linear_replayssm_cache_len", 0)
             ):
-                req.replayssm_factor_capture_edge = factor_edge
-                req.replayssm_factor_capture_length = factor_edge.token_length
+                runtime.prepare_factor_capture(req, factor_edge, prefix_length=prefix_len)
                 return _MambaRadixCacheV2TrackEntry(False, active_index, seq_len)
             scratch = self.req_to_token_pool.alloc_replayssm_seed_track_slot(req)
             if scratch is not None:

@@ -978,7 +978,15 @@ class MambaComponent(TreeComponent):
                     if (
                         layout is not None
                         and capture_edge in layout.factor_replicas
-                        and capture_edge.parent == binding.node
+                        and (
+                            capture_edge.parent == binding.node
+                            or (
+                                runtime.canonical_factor_groups
+                                and getattr(req, "replayssm_factor_capture_origin", None) is not None
+                                and binding.node.token_length <= capture_edge.parent.token_length
+                                and capture_edge.parent.namespace == binding.node.namespace
+                            )
+                        )
                     ):
                         pool = self.cache.req_to_token_pool
                         span = (
@@ -997,6 +1005,7 @@ class MambaComponent(TreeComponent):
                                 spans=(span,),
                                 adopt_cache_refs=True,
                                 endpoint=capture_edge in layout.endpoint_factors,
+                                canonical_origin=getattr(req, "replayssm_factor_capture_origin", None),
                             )
                             runtime.reconcile(layout)
                             logical_binding = type(binding)(
@@ -1006,6 +1015,8 @@ class MambaComponent(TreeComponent):
                                 binding = logical_binding
                     req.replayssm_factor_capture_edge = None
                     req.replayssm_factor_capture_length = None
+                    req.replayssm_factor_capture_start = 0
+                    req.replayssm_factor_capture_origin = None
                 segmented_edge = getattr(
                     req, "replayssm_segmented_factor_capture_edge", None
                 )

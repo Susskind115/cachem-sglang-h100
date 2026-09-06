@@ -126,6 +126,7 @@ def _capture_replayssm_conv_packed(
     write_pos: torch.Tensor,
     conv_states: torch.Tensor,
     conv_indices: torch.Tensor,
+    capture_start: int = 0,
 ) -> None:
     """Capture packed equal-length extend inputs into page-aligned storage."""
     conv_inputs = layer_cache.replayssm_conv_inputs
@@ -151,6 +152,14 @@ def _capture_replayssm_conv_packed(
     tokens = token_indices.reshape(-1).to(torch.long)
     conv_inputs[expanded_pages, :, positions] = raw_mixed_qkv[tokens]
     source_base = conv_states[conv_indices.to(torch.long)]
+    if capture_start:
+        window = base_conv.shape[-1]
+        if capture_start < window:
+            raise ValueError("nonzero capture offset must include the conv history")
+        preceding = token_indices[0, :, None] + torch.arange(
+            -window, 0, device=raw_mixed_qkv.device
+        )[None, :]
+        source_base = raw_mixed_qkv[preceding.long()].transpose(1, 2)
     if pages.ndim == 1:
         start_columns = (write_pos == 0).any(dim=0)
         old_base = base_conv[pages]
@@ -474,6 +483,11 @@ class GDNAttnBackend(MambaAttnBackendBase):
         decode_backend = get_linear_attn_decode_backend()
         prefill_backend = get_linear_attn_prefill_backend()
         self.kernel_dispatcher = GDNKernelDispatcher(decode_backend, prefill_backend)
+        if model_runner.server_args.linear_replayssm_canonical_factor_groups:
+            if model_runner.dtype != torch.bfloat16:
+                raise ValueError("canonical Factor groups currently require a BF16 model")
+            runtime = model_runner.req_to_token_pool.replayssm_prefix_runtime
+            runtime.canonical_factor_groups = True
         if (
             model_runner.server_args.linear_replayssm_prefix_fp32_checkpoints
             or model_runner.server_args.linear_replayssm_native_factor_capture
@@ -1187,7 +1201,11 @@ class GDNAttnBackend(MambaAttnBackendBase):
                     capture_tokens, device=self.device, dtype=torch.int64
                 )[:, None]
                 sequence_starts = query_start_loc[:-1].to(torch.int64)[None, :]
-                conv_token_indices = sequence_starts + token_offsets
+                conv_token_indices = (
+                    sequence_starts
+                    + token_offsets
+                    + forward_batch.mamba_factor_capture_start
+                )
                 conv_write_pos = token_offsets.expand(-1, batch_size)
             else:
                 conv_token_indices = (
@@ -1202,6 +1220,9 @@ class GDNAttnBackend(MambaAttnBackendBase):
                 write_pos=conv_write_pos,
                 conv_states=conv_states,
                 conv_indices=conv_cache_indices,
+                capture_start=forward_batch.mamba_factor_capture_start
+                if capture_tokens is not None
+                else 0,
             )
 
         if is_target_verify:
@@ -1332,6 +1353,8 @@ class GDNAttnBackend(MambaAttnBackendBase):
                     or get_server_args().linear_replayssm_chunk_factor_capture
                 ),
                 capture_in_chunk=get_server_args().linear_replayssm_chunk_factor_capture,
+                capture_start=forward_batch.mamba_factor_capture_start,
+                capture_g_prefix=forward_batch.mamba_factor_capture_g_prefix,
             )
             if needs_state_gather:
                 conv_states[conv_cache_indices] = conv_states_contig

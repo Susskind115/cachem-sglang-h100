@@ -191,6 +191,8 @@ def build_replayssm_prefix_restore_requests(batch, model_runner):
     for req in batch.reqs:
         req.replayssm_factor_capture_edge = None
         req.replayssm_factor_capture_length = None
+        req.replayssm_factor_capture_start = 0
+        req.replayssm_factor_capture_origin = None
         target_length = len(req.prefix_indices)
         if target_length == 0:
             continue
@@ -256,8 +258,7 @@ def build_replayssm_prefix_restore_requests(batch, model_runner):
                         sequence_length=capture_target,
                     )
                 if capture_edge is not None:
-                    req.replayssm_factor_capture_edge = capture_edge
-                    req.replayssm_factor_capture_length = capture_edge.token_length
+                    runtime.prepare_factor_capture(req, capture_edge, prefix_length=target_length)
                 active_slot = int(
                     model_runner.req_to_token_pool.translate_mamba_indices(
                         req.mamba_pool_idx.view(1)

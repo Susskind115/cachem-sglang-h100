@@ -252,14 +252,59 @@ class ReplaySSMFactorBlockRef:
     """One logical FactorBlock backed by one or more immutable HBM pages."""
 
     spans: tuple[ReplaySSMFactorSpan, ...]
+    # A non-None origin tags BF16-native D/K with cumulative chunk-local gates.
+    canonical_origin: ReplaySSMLogicalNodeId | None = None
 
     def __post_init__(self) -> None:
         if not self.spans or any(span.length < 1 for span in self.spans):
             raise ValueError("FactorBlock requires non-empty immutable spans")
+        if self.canonical_origin is not None and (
+            self.canonical_origin.token_length % 64
+            or len(self.spans) != 1
+            or self.spans[0].length != 16
+            or self.spans[0].offset != 0
+        ):
+            raise ValueError(
+                "canonical Factors require one 16-token span and an aligned origin"
+            )
 
     @property
     def token_length(self) -> int:
         return sum(span.length for span in self.spans)
+
+
+def canonical_factor_groups(source, records):
+    """Validate tagged cumulative-gate runs before any GPU restore can consume them."""
+    records = tuple(records)
+    tagged = [
+        getattr(record.payload, "canonical_origin", None) is not None
+        for record in records
+    ]
+    if not any(tagged):
+        return tuple((record,) for record in records)
+    if not all(tagged) or source.token_length % 64 or len(records) % 4:
+        return None
+    groups = []
+    cursor = source
+    for index in range(0, len(records), 4):
+        group = records[index : index + 4]
+        origin = cursor
+        for record in group:
+            edge = record.logical_id
+            if (
+                record.handle.tier != ReplaySSMReplicaTier.HBM
+                or record.handle.kind != ReplaySSMReplicaKind.FACTOR
+                or not isinstance(record.payload, ReplaySSMFactorBlockRef)
+                or record.payload.canonical_origin != origin
+                or edge.parent != cursor
+                or edge.token_length != 16
+            ):
+                return None
+            cursor = edge.child
+        if cursor.token_length != origin.token_length + 64:
+            return None
+        groups.append(group)
+    return tuple(groups)
 
 
 @dataclass(frozen=True)
@@ -279,6 +324,7 @@ class ReplaySSMPrefixRuntimeTelemetry:
     state_load_batches: int
     factor_blocks_folded: int
     factor_tokens_folded: int
+    canonical_factor_groups_folded: int
     recompute_blocks: int
     recompute_tokens: int
     mixed_extend_forwards: int
@@ -352,8 +398,9 @@ class ReplaySSMFactorBlockStore:
         spans: Iterable[ReplaySSMFactorSpan],
         *,
         adopt_cache_refs: bool = False,
+        canonical_origin: ReplaySSMLogicalNodeId | None = None,
     ) -> ReplaySSMFactorBlockRef:
-        ref = ReplaySSMFactorBlockRef(tuple(spans))
+        ref = ReplaySSMFactorBlockRef(tuple(spans), canonical_origin=canonical_origin)
         pages = self._unique_pages(ref)
         for span in pages:
             if not self.factor_allocator.is_live(span):
@@ -586,6 +633,7 @@ class ReplaySSMPrefixRuntime:
         self.block = ReplaySSMPrefixBlockConfig(
             prefix_block_size, state_stride=state_stride
         )
+        self.canonical_factor_groups = False
         self.physical_budget = physical_budget
         self.dram_physical_budget = dram_physical_budget
         self._state_pool = ReplaySSMStateReplicaPool(
@@ -678,6 +726,7 @@ class ReplaySSMPrefixRuntime:
             "state_load_batches": 0,
             "factor_blocks_folded": 0,
             "factor_tokens_folded": 0,
+            "canonical_factor_groups_folded": 0,
             "recompute_blocks": 0,
             "recompute_tokens": 0,
             "mixed_extend_forwards": 0,
@@ -1094,6 +1143,8 @@ class ReplaySSMPrefixRuntime:
         return max(candidates, default=None)
 
     def has_state_binding(self, binding: ReplaySSMPrefixStateBinding) -> bool:
+        if self.canonical_factor_groups and binding.node.token_length % 64:
+            return False
         snapshot = self._catalog.snapshot()
         if any(
             snapshot.find(
@@ -1114,9 +1165,18 @@ class ReplaySSMPrefixRuntime:
             self._binding_path_epoch = snapshot.epoch
         key = binding, costs
         if key not in self._binding_paths:
-            self._binding_paths[key] = self._binding_restore_path(
+            path = self._binding_restore_path(
                 snapshot, binding=binding, costs=costs
             )
+            if path is not None:
+                _, state_record, factor_records = path
+                if canonical_factor_groups(state_record.logical_id, factor_records) is None:
+                    path = None
+                elif self.canonical_factor_groups and any(
+                    record.payload.canonical_origin is None for record in factor_records
+                ):
+                    path = None
+            self._binding_paths[key] = path
         return self._binding_paths[key]
 
     @staticmethod
@@ -1253,11 +1313,20 @@ class ReplaySSMPrefixRuntime:
         for edge, tiers in layout.factor_replicas.items():
             if (
                 not tiers
-                or edge.parent != binding.node
+                or (
+                    edge.parent != binding.node
+                    and not (
+                        self.canonical_factor_groups
+                        and binding.node.token_length <= edge.parent.token_length
+                        and binding.node.token_length % 64 == 0
+                    )
+                )
                 or edge.child.token_length > sequence_length
                 or edge.token_length > self.block.factor_block_size
                 or (edge, binding.compatibility) in realized
             ):
+                continue
+            if self.canonical_factor_groups and edge.token_length != 16:
                 continue
             if (
                 edge.token_length < self.block.factor_block_size
@@ -1277,6 +1346,31 @@ class ReplaySSMPrefixRuntime:
                 candidates.append(edge)
         return min(candidates, key=lambda edge: edge.child.token_length, default=None)
 
+    def prepare_factor_capture(self, req, edge, *, prefix_length):
+        """Attach the capture window and numerical provenance before batch creation."""
+        origin = None
+        start = 0
+        if self.canonical_factor_groups:
+            if prefix_length % 64 or edge.token_length != 16:
+                raise ValueError(
+                    "canonical capture requires an aligned source and Factor16"
+                )
+            start = edge.parent.token_length - prefix_length
+            if start < 0 or start % 16:
+                raise ValueError("canonical capture window is outside the forward")
+            length = edge.parent.token_length // 64 * 64
+            origin = ReplaySSMLogicalNodeId(
+                edge.parent.namespace,
+                hashlib.sha256(
+                    array("q", req.get_fill_ids()[:length]).tobytes()
+                ).hexdigest(),
+                length,
+            )
+        req.replayssm_factor_capture_edge = edge
+        req.replayssm_factor_capture_length = edge.token_length
+        req.replayssm_factor_capture_start = start
+        req.replayssm_factor_capture_origin = origin
+
     def offer_factor_block(
         self,
         *,
@@ -1285,7 +1379,16 @@ class ReplaySSMPrefixRuntime:
         spans: Iterable[ReplaySSMFactorSpan],
         adopt_cache_refs: bool = False,
         endpoint: bool = False,
+        canonical_origin: ReplaySSMLogicalNodeId | None = None,
     ) -> ReplaySSMFactorBlockRef:
+        if self.canonical_factor_groups and canonical_origin is None:
+            raise ValueError("canonical runtime cannot publish untagged Factors")
+        if canonical_origin is not None and (
+            canonical_origin.namespace != edge.parent.namespace
+            or canonical_origin.token_length != edge.parent.token_length // 64 * 64
+            or edge.child.token_length > canonical_origin.token_length + 64
+        ):
+            raise ValueError("Factor edge is outside its canonical origin chunk")
         if endpoint:
             if not self.block.is_boundary(edge.parent):
                 raise ValueError("endpoint Factor must start at a block boundary")
@@ -1293,7 +1396,9 @@ class ReplaySSMPrefixRuntime:
                 raise ValueError("endpoint Factor must be shorter than one block")
         else:
             self.block.validate_factor_block(edge)
-        payload = self._factor_store.publish(spans, adopt_cache_refs=adopt_cache_refs)
+        payload = self._factor_store.publish(
+            spans, adopt_cache_refs=adopt_cache_refs, canonical_origin=canonical_origin
+        )
         try:
             self._hbm_adapter.offer_factor(
                 edge=edge, compatibility=compatibility, payload=payload
@@ -1332,6 +1437,13 @@ class ReplaySSMPrefixRuntime:
     ) -> ReplaySSMPrefixRestoreExecution:
         edges = tuple(edges)
         snapshot = self._catalog.snapshot()
+        if self.canonical_factor_groups:
+            snapshot = ReplaySSMReplicaSnapshot(
+                epoch=snapshot.epoch,
+                records=tuple(record for record in snapshot.records
+                              if record.handle.kind == ReplaySSMReplicaKind.STATE
+                              and record.logical_id.token_length % 64 == 0),
+            )
         if snapshot.epoch != self._restore_index_epoch:
             self._restore_indexes.clear()
             self._restore_index_epoch = snapshot.epoch
@@ -1369,6 +1481,8 @@ class ReplaySSMPrefixRuntime:
         *,
         costs: ReplaySSMRestoreCosts,
     ) -> ReplaySSMPrefixRestoreExecution | None:
+        if self.canonical_factor_groups and binding.node.token_length % 64:
+            return None
         snapshot = self._catalog.snapshot()
         path = self._get_binding_restore_path(snapshot, binding, costs)
         if path is None:
@@ -1383,16 +1497,19 @@ class ReplaySSMPrefixRuntime:
                 replicas=(state_record.handle,),
             )
         ]
+        groups = canonical_factor_groups(state_record.logical_id, factor_records)
+        if groups is None:
+            return None
         steps.extend(
             ReplaySSMRestoreStep(
                 mode=ReplaySSMRestoreMode.FOLD_FACTORS,
-                start=record.logical_id.parent,
-                end=record.logical_id.child,
-                tier=record.handle.tier,
-                replicas=(record.handle,),
-                edges=(record.logical_id,),
+                start=group[0].logical_id.parent,
+                end=group[-1].logical_id.child,
+                tier=group[0].handle.tier,
+                replicas=tuple(record.handle for record in group),
+                edges=tuple(record.logical_id for record in group),
             )
-            for record in factor_records
+            for group in groups
         )
         handles = tuple(handle for step in steps for handle in step.replicas)
         program = ReplaySSMRestoreProgram(
@@ -1525,6 +1642,7 @@ class ReplaySSMPrefixRuntime:
         self._telemetry["state_loads"] += result.state_loads
         self._telemetry["factor_blocks_folded"] += result.factor_blocks
         self._telemetry["factor_tokens_folded"] += result.factor_tokens
+        self._telemetry["canonical_factor_groups_folded"] += getattr(result, "canonical_factor_groups", 0)
         self._telemetry["recompute_blocks"] += result.recompute_blocks
         self._telemetry["recompute_tokens"] += result.recompute_tokens
         if result.direct_factor_tokens:

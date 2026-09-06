@@ -53,6 +53,8 @@ def chunk_gated_delta_rule_fwd(
     fp32_checkpoints: bool = False,
     capture_factor_tokens: int = 0,
     update_state: bool = True,
+    capture_factor_start: int = 0,
+    capture_g_prefix: bool = False,
 ):
     raw_g = g
     g = chunk_local_cumsum(
@@ -86,6 +88,8 @@ def chunk_gated_delta_rule_fwd(
         factor_lengths=factor_lengths,
         fp32_checkpoints=fp32_checkpoints,
         capture_factor_tokens=capture_factor_tokens,
+        capture_factor_start=capture_factor_start,
+        capture_g_prefix=capture_g_prefix,
         capture_raw_g=raw_g if capture_factor_tokens else None,
         update_state=update_state,
     )
@@ -130,6 +134,8 @@ class ChunkGatedDeltaRuleFunction(torch.autograd.Function):
         fp32_checkpoints: bool = False,
         capture_factor_tokens: int = 0,
         update_state: bool = True,
+        capture_factor_start: int = 0,
+        capture_g_prefix: bool = False,
     ):
         q_orig = q
         k_orig = k
@@ -162,6 +168,8 @@ class ChunkGatedDeltaRuleFunction(torch.autograd.Function):
             factor_lengths=factor_lengths,
             fp32_checkpoints=fp32_checkpoints,
             capture_factor_tokens=capture_factor_tokens,
+            capture_factor_start=capture_factor_start,
+            capture_g_prefix=capture_g_prefix,
             update_state=update_state,
         )
         return o.to(q.dtype), h
@@ -189,6 +197,8 @@ def chunk_gated_delta_rule(
     fp32_checkpoints: bool = False,
     capture_factor_tokens: int = 0,
     update_state: bool = True,
+    capture_factor_start: int = 0,
+    capture_g_prefix: bool = False,
 ):
     r"""
     Args:
@@ -221,11 +231,16 @@ def chunk_gated_delta_rule(
             Preserve FP32 chunk-boundary States for cache capture. Attention
             output arithmetic remains in the original input dtype.
         capture_factor_tokens (int):
-            Write this many prefix innovations to the supplied Factor pages.
+            Write this many innovations, starting at capture_factor_start, to the supplied pages.
             Capture and initial Factor restoration are mutually exclusive.
         update_state (bool):
             Write the final State back to the input pool. Disabling this leaves
             output and checkpoint computation unchanged.
+        capture_factor_start (int):
+            Sequence-relative capture offset inside the normal chunk prefill.
+        capture_g_prefix (bool):
+            Store native chunk-local cumulative gates instead of raw gates.
+            These pages require tagged canonical-group recovery, never raw-gate folds.
 
     Returns:
         o (torch.Tensor):
@@ -327,6 +342,8 @@ def chunk_gated_delta_rule(
         fp32_checkpoints,
         capture_factor_tokens,
         update_state,
+        capture_factor_start,
+        capture_g_prefix,
     )
     if head_first:
         o = rearrange(o, "b t h ... -> b h t ...")

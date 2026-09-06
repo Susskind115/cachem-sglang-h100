@@ -5,6 +5,173 @@ from __future__ import annotations
 import torch
 import triton
 import triton.language as tl
+from sglang.kernels.ops.attention.fla.op import exp, safe_exp
+
+
+@triton.jit
+def _canonical_factor_group_kernel(
+    state,
+    d,
+    k,
+    g,
+    slots,
+    pages,
+    offsets,
+    S_LAYER: tl.constexpr,
+    S_SLOT: tl.constexpr,
+    D_LAYER: tl.constexpr,
+    D_PAGE: tl.constexpr,
+    K_LAYER: tl.constexpr,
+    K_PAGE: tl.constexpr,
+    G_LAYER: tl.constexpr,
+    G_PAGE: tl.constexpr,
+    HV: tl.constexpr,
+    HK: tl.constexpr,
+    K: tl.constexpr,
+    V: tl.constexpr,
+    BV: tl.constexpr,
+):
+    iv, lh = tl.program_id(0), tl.program_id(1)
+    layer, hv = lh // HV, lh % HV
+    hk = hv // (HV // HK)
+    slot = tl.load(slots).to(tl.int64)
+    t = tl.arange(0, 64)
+    page = tl.load(pages + t // 16).to(tl.int64)
+    pos = tl.load(offsets + t // 16) + t % 16
+    last_page = tl.load(pages + 3).to(tl.int64)
+    last_pos = tl.load(offsets + 3) + 15
+    last_g = tl.load(g + layer * G_LAYER + last_page * G_PAGE + hv * 16 + last_pos)
+    prefix_g = tl.load(g + layer * G_LAYER + page * G_PAGE + hv * 16 + pos)
+    ov = iv * BV + tl.arange(0, BV)
+    delta = tl.load(
+        d
+        + layer * D_LAYER
+        + page[:, None] * D_PAGE
+        + hv * 16 * V
+        + pos[:, None] * V
+        + ov[None, :],
+        mask=ov[None, :] < V,
+        other=0,
+    ).to(tl.float32)
+    scaled = (delta * safe_exp(last_g - prefix_g)[:, None]).to(tl.bfloat16)
+    gamma = exp(last_g)
+    for tile in range(tl.cdiv(K, 64)):
+        ok = tile * 64 + tl.arange(0, 64)
+        keys = tl.load(
+            k
+            + layer * K_LAYER
+            + page[None, :] * K_PAGE
+            + hk * 16 * K
+            + pos[None, :] * K
+            + ok[:, None],
+            mask=ok[:, None] < K,
+            other=0,
+        ).to(tl.bfloat16)
+        ptr = (
+            state
+            + layer * S_LAYER
+            + slot * S_SLOT
+            + hv * V * K
+            + ov[:, None] * K
+            + ok[None, :]
+        )
+        old = tl.load(ptr, mask=(ov[:, None] < V) & (ok[None, :] < K), other=0).to(
+            tl.float32
+        )
+        # Native chunk_h accumulates the dot from zero, then fuses State decay.
+        restored = tl.fma(old, gamma, tl.trans(tl.dot(keys, scaled)))
+        tl.store(ptr, restored, mask=(ov[:, None] < V) & (ok[None, :] < K))
+
+
+def recover_replayssm_canonical_group_all_layers(
+    *,
+    checkpoint_state,
+    d_cache,
+    k_cache,
+    g_cache,
+    state_indices,
+    factor_page_indices,
+    factor_offsets,
+):
+    """Restore one BF16-native 64-token group from four tagged 16-token pages."""
+    if checkpoint_state.dtype != torch.float32:
+        raise ValueError("canonical groups require FP32 State storage")
+    tensors = (
+        checkpoint_state,
+        d_cache,
+        k_cache,
+        g_cache,
+        state_indices,
+        factor_page_indices,
+        factor_offsets,
+    )
+    if not checkpoint_state.is_cuda or any(
+        t.device != checkpoint_state.device for t in tensors
+    ):
+        raise ValueError("canonical tensors must share one CUDA device")
+    if (checkpoint_state.ndim, d_cache.ndim, k_cache.ndim, g_cache.ndim) != (
+        5,
+        5,
+        5,
+        4,
+    ):
+        raise ValueError("canonical State/Factor tensor ranks are invalid")
+    if any(t.dtype != torch.float32 for t in (d_cache, k_cache, g_cache)):
+        raise ValueError("canonical Factor payloads must use FP32 storage")
+    if (
+        state_indices.numel() != 1
+        or factor_page_indices.numel() != 4
+        or factor_offsets.numel() != 4
+    ):
+        raise ValueError("canonical recovery requires one State and four Factor spans")
+    if d_cache.shape[-2] != 16 or k_cache.shape[-2] != 16 or g_cache.shape[-1] != 16:
+        raise ValueError("canonical recovery requires 16-token physical pages")
+    layers, _, hv, vdim, kdim = checkpoint_state.shape
+    hk = k_cache.shape[2]
+    pages = d_cache.shape[1]
+    if (
+        hk < 1
+        or hv % hk
+        or not 1 <= kdim <= 256
+        or d_cache.shape != (layers, pages, hv, 16, vdim)
+        or k_cache.shape != (layers, pages, hk, 16, kdim)
+        or g_cache.shape != (layers, pages, hv, 16)
+    ):
+        raise ValueError("canonical State and Factor dimensions do not match")
+    if any(
+        t.stride()[-3:] != (t.shape[-2] * t.shape[-1], t.shape[-1], 1)
+        for t in (checkpoint_state, d_cache, k_cache)
+    ) or g_cache.stride()[-2:] != (16, 1):
+        raise ValueError("canonical tensor inner dimensions must be contiguous")
+    if any(
+        t.dtype not in (torch.int32, torch.int64) or not t.is_contiguous()
+        for t in (state_indices, factor_page_indices, factor_offsets)
+    ):
+        raise ValueError("canonical metadata must be contiguous integer tensors")
+    _canonical_factor_group_kernel[(triton.cdiv(vdim, 32), layers * hv)](
+        checkpoint_state,
+        d_cache,
+        k_cache,
+        g_cache,
+        state_indices,
+        factor_page_indices,
+        factor_offsets,
+        checkpoint_state.stride(0),
+        checkpoint_state.stride(1),
+        d_cache.stride(0),
+        d_cache.stride(1),
+        k_cache.stride(0),
+        k_cache.stride(1),
+        g_cache.stride(0),
+        g_cache.stride(1),
+        hv,
+        k_cache.shape[2],
+        kdim,
+        vdim,
+        32,
+        num_warps=4,
+        num_stages=2,
+    )
 
 
 @triton.jit

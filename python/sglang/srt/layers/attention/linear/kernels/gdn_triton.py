@@ -65,7 +65,11 @@ class TritonGDNKernel(LinearAttnKernelBase):
         capture_tokens: int | None = None,
         native_forward: bool = False,
         capture_in_chunk: bool = False,
+        capture_start: int = 0,
+        capture_g_prefix: bool = False,
     ) -> torch.Tensor:
+        if (capture_start or capture_g_prefix) and not (native_forward and capture_in_chunk):
+            raise ValueError("canonical windows require native in-chunk capture")
         if native_forward:
             if capture_tokens is None or capture_tokens < 1:
                 raise ValueError(
@@ -98,6 +102,8 @@ class TritonGDNKernel(LinearAttnKernelBase):
                     factor_g=factor_g,
                     factor_page_indices=factor_page_indices,
                     capture_factor_tokens=capture_tokens,
+                    capture_factor_start=capture_start,
+                    capture_g_prefix=capture_g_prefix,
                     update_state=update_state,
                 )
                 return output
@@ -399,6 +405,8 @@ class TritonGDNKernel(LinearAttnKernelBase):
             factor_lengths=kwargs.get("factor_lengths"),
             **({"fp32_checkpoints": True} if kwargs.get("fp32_checkpoints") else {}),
             **({"capture_factor_tokens": kwargs["capture_factor_tokens"]} if kwargs.get("capture_factor_tokens") else {}),
+            **({"capture_factor_start": kwargs["capture_factor_start"]} if kwargs.get("capture_factor_start") else {}),
+            **({"capture_g_prefix": True} if kwargs.get("capture_g_prefix") else {}),
             **({"update_state": False} if not kwargs.get("update_state", True) else {}),
             **recurrent_state_indices_args,
         )

@@ -92,6 +92,8 @@ def chunk_gated_delta_rule_fwd_kernel_h_blockdim64(
     USE_INITIAL_STATE: tl.constexpr,
     USE_FACTOR_INITIAL: tl.constexpr,
     CAPTURE_FACTOR_TOKENS: tl.constexpr,
+    CAPTURE_FACTOR_START: tl.constexpr,
+    CAPTURE_G_PREFIX: tl.constexpr,
     MAX_FACTOR_PAGES: tl.constexpr,
     FACTOR_PAGE_TOKENS: tl.constexpr,
     INPLACE_UPDATE: tl.constexpr,
@@ -340,19 +342,21 @@ def chunk_gated_delta_rule_fwd_kernel_h_blockdim64(
             # Record the innovation already used by this canonical chunk. The
             # extra stores do not change its output or State-update arithmetic.
             capture_t = i_t * BT + tl.arange(0, BT)
-            capture_slot = capture_t // FACTOR_PAGE_TOKENS
+            capture_pos = capture_t - CAPTURE_FACTOR_START
+            capture_slot = tl.maximum(capture_pos, 0) // FACTOR_PAGE_TOKENS
             capture_page = tl.load(
                 factor_page_indices + i_n * stride_factor_meta_seq + capture_slot,
-                mask=(capture_t < CAPTURE_FACTOR_TOKENS)
+                mask=(capture_pos >= 0) & (capture_pos < CAPTURE_FACTOR_TOKENS)
                 & (capture_slot < MAX_FACTOR_PAGES),
                 other=0,
             ).to(tl.int64)
             capture_valid = (
                 (capture_t < T)
-                & (capture_t < CAPTURE_FACTOR_TOKENS)
+                & (capture_pos >= 0)
+                & (capture_pos < CAPTURE_FACTOR_TOKENS)
                 & (capture_page > 0)
             )
-            capture_offset = capture_t % FACTOR_PAGE_TOKENS
+            capture_offset = tl.maximum(capture_pos, 0) % FACTOR_PAGE_TOKENS
             capture_v = i_v * BV + tl.arange(0, BV)
             pd = (
                 factor_d
@@ -363,7 +367,7 @@ def chunk_gated_delta_rule_fwd_kernel_h_blockdim64(
             tl.store(pd, b_v, mask=capture_valid[:, None] & (capture_v[None, :] < V))
             if i_v == 0:
                 gates = tl.load(
-                    capture_raw_g + (bos + capture_t) * H + i_h,
+                    (g if CAPTURE_G_PREFIX else capture_raw_g) + (bos + capture_t) * H + i_h,
                     mask=capture_valid,
                     other=0,
                 )
@@ -533,6 +537,8 @@ def chunk_gated_delta_rule_fwd_h(
     capture_factor_tokens: int = 0,
     capture_raw_g: Optional[torch.Tensor] = None,
     update_state: bool = True,
+    capture_factor_start: int = 0,
+    capture_g_prefix: bool = False,
 ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     assert not (
         use_exp2 and g is not None
@@ -548,9 +554,11 @@ def chunk_gated_delta_rule_fwd_h(
         factor_offsets,
         factor_lengths,
     )
-    if capture_factor_tokens < 0:
+    if capture_factor_tokens < 0 or capture_factor_start < 0:
         raise ValueError("Factor capture length must be non-negative")
     use_factor_capture = capture_factor_tokens > 0
+    if capture_g_prefix and (not use_factor_capture or k.dtype != torch.bfloat16):
+        raise ValueError("canonical gate capture requires BF16 chunk inputs")
     use_factor_initial = any(arg is not None for arg in factor_args) and not use_factor_capture
     use_factor_storage = use_factor_initial or use_factor_capture
     if use_factor_storage:
@@ -682,6 +690,8 @@ def chunk_gated_delta_rule_fwd_h(
         USE_INITIAL_STATE=initial_state is not None,
         USE_FACTOR_INITIAL=use_factor_initial,
         CAPTURE_FACTOR_TOKENS=capture_factor_tokens,
+        CAPTURE_FACTOR_START=capture_factor_start,
+        CAPTURE_G_PREFIX=capture_g_prefix,
         MAX_FACTOR_PAGES=max_factor_pages,
         FACTOR_PAGE_TOKENS=factor_page_tokens,
         INPLACE_UPDATE=update_state,
