@@ -119,7 +119,9 @@ def replayssm_factor_recovery_kernel(
                 keys = keys_fp32.to(tl.float16)
             else:
                 keys = keys_fp32.to(checkpoint.dtype.element_ty)
-            recovered = state * total_decay + tl.dot(d_tc, keys).to(tl.float32)
+            recovered = state * total_decay + tl.dot(
+                d_tc, keys, input_precision="ieee"
+            ).to(tl.float32)
         else:
             p_g = (
                 g_cache
@@ -147,7 +149,9 @@ def replayssm_factor_recovery_kernel(
                 keys = keys.to(tl.float16)
             else:
                 keys = keys.to(checkpoint.dtype.element_ty)
-            recovered = state * tl.exp(gate_total)[None, :] + tl.dot(d_tc, keys).to(
+            recovered = state * tl.exp(gate_total)[None, :] + tl.dot(
+                d_tc, keys, input_precision="ieee"
+            ).to(
                 tl.float32
             )
         tl.store(
@@ -279,7 +283,9 @@ def replayssm_factor_run_recovery_kernel(
                     keys = keys_fp32.to(tl.float16)
                 else:
                     keys = keys_fp32.to(checkpoint.dtype.element_ty)
-                state = state * total_decay + tl.dot(d_tc, keys).to(tl.float32)
+                state = state * total_decay + tl.dot(
+                    d_tc, keys, input_precision="ieee"
+                ).to(tl.float32)
             else:
                 p_g = (
                     g_cache
@@ -307,7 +313,9 @@ def replayssm_factor_run_recovery_kernel(
                     keys = keys.to(tl.float16)
                 else:
                     keys = keys.to(checkpoint.dtype.element_ty)
-                state = state * tl.exp(gate_total)[None, :] + tl.dot(d_tc, keys).to(
+                state = state * tl.exp(gate_total)[None, :] + tl.dot(
+                    d_tc, keys, input_precision="ieee"
+                ).to(
                     tl.float32
                 )
 

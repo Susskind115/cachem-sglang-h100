@@ -162,13 +162,7 @@ def _capture_replayssm_conv_packed(
     base_conv[pages[:, 0]] = source_base
     conv_window = base_conv.shape[-1]
     if pages.shape[1] > 1:
-        sequence_tokens = token_indices.shape[0]
-        sequence_starts = (
-            torch.arange(pages.shape[0], device=pages.device, dtype=torch.long)[
-                :, None, None
-            ]
-            * sequence_tokens
-        )
+        sequence_starts = token_indices[0].to(torch.long)[:, None, None]
         page_starts = (
             torch.arange(1, pages.shape[1], device=pages.device, dtype=torch.long)
             * conv_inputs.shape[-1]
@@ -480,11 +474,15 @@ class GDNAttnBackend(MambaAttnBackendBase):
         decode_backend = get_linear_attn_decode_backend()
         prefill_backend = get_linear_attn_prefill_backend()
         self.kernel_dispatcher = GDNKernelDispatcher(decode_backend, prefill_backend)
-        if model_runner.server_args.linear_replayssm_prefix_fp32_checkpoints and (
+        if (
+            model_runner.server_args.linear_replayssm_prefix_fp32_checkpoints
+            or model_runner.server_args.linear_replayssm_native_factor_capture
+            or model_runner.server_args.linear_replayssm_chunk_factor_capture
+        ) and (
             not (is_cuda() or is_hip())
             or not isinstance(self.kernel_dispatcher.extend_kernel, TritonGDNKernel)
         ):
-            raise ValueError("FP32 GDN checkpoints require the GPU Triton prefill backend")
+            raise ValueError("Precise GDN checkpoint/capture modes require GPU Triton prefill")
         # Sized past the pool for attn_tp-padded warmup/MLP-sync batches (see helper).
         self.verify_intermediate_state_indices = (
             build_verify_intermediate_state_indices(
@@ -1188,10 +1186,7 @@ class GDNAttnBackend(MambaAttnBackendBase):
                 token_offsets = torch.arange(
                     capture_tokens, device=self.device, dtype=torch.int64
                 )[:, None]
-                sequence_starts = (
-                    torch.arange(batch_size, device=self.device, dtype=torch.int64)
-                    * capture_tokens
-                )[None, :]
+                sequence_starts = query_start_loc[:-1].to(torch.int64)[None, :]
                 conv_token_indices = sequence_starts + token_offsets
                 conv_write_pos = token_offsets.expand(-1, batch_size)
             else:
@@ -1331,9 +1326,17 @@ class GDNAttnBackend(MambaAttnBackendBase):
                 factor_g=mamba_cache_params.replayssm_g,
                 factor_page_indices=(forward_metadata.replayssm_factor_page_indices),
                 update_state=forward_batch.mamba_factor_capture_update_state,
+                capture_tokens=forward_batch.mamba_factor_capture_tokens,
+                native_forward=(
+                    get_server_args().linear_replayssm_native_factor_capture
+                    or get_server_args().linear_replayssm_chunk_factor_capture
+                ),
+                capture_in_chunk=get_server_args().linear_replayssm_chunk_factor_capture,
             )
             if needs_state_gather:
                 conv_states[conv_cache_indices] = conv_states_contig
+                if forward_batch.mamba_factor_capture_update_state:
+                    ssm_states[state_cache_indices] = ssm_states_contig
             return core_attn_out
 
         if is_target_verify:

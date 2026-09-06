@@ -2074,7 +2074,7 @@ class HybridReqToTokenPool(ReqToTokenPool):
         self._reset_replayssm_checkpoint_slots(slots)
 
     def _reset_replayssm_checkpoint_slots(self, slots: torch.Tensor) -> None:
-        """Mark ping-pong slots as fully-flushed ReplaySSM checkpoints."""
+        """Mark physical State slots as fully-flushed ReplaySSM checkpoints."""
         slots = slots.view(-1).to(torch.long)
         if self.mamba_pool.replayssm_write_pos is not None:
             self.mamba_pool.replayssm_write_pos[slots] = 0

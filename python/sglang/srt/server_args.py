@@ -2886,6 +2886,16 @@ class ServerArgs:
         "Preserve FP32 GDN checkpoints for tracked prefill State capture.",
         NS("exec.mamba"),
     ] = False
+    linear_replayssm_native_factor_capture: A[
+        bool,
+        "Keep native chunk prefill output while side-capturing demanded Factor prefixes.",
+        NS("exec.mamba"),
+    ] = False
+    linear_replayssm_chunk_factor_capture: A[
+        bool,
+        "Capture GDN Factor innovations inside the canonical chunk State kernel.",
+        NS("exec.mamba"),
+    ] = False
     linear_replayssm_planner_milp_latency_profile: A[
         Optional[str],
         "JSON latency profile required by latency_v2 and latency_v3.",

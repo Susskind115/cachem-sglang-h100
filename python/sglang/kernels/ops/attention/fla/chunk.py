@@ -51,7 +51,10 @@ def chunk_gated_delta_rule_fwd(
     factor_offsets: Optional[torch.Tensor] = None,
     factor_lengths: Optional[torch.Tensor] = None,
     fp32_checkpoints: bool = False,
+    capture_factor_tokens: int = 0,
+    update_state: bool = True,
 ):
+    raw_g = g
     g = chunk_local_cumsum(
         g, chunk_size=CHUNK_SIZE, cu_seqlens=cu_seqlens, chunk_indices=chunk_indices
     )
@@ -82,6 +85,9 @@ def chunk_gated_delta_rule_fwd(
         factor_offsets=factor_offsets,
         factor_lengths=factor_lengths,
         fp32_checkpoints=fp32_checkpoints,
+        capture_factor_tokens=capture_factor_tokens,
+        capture_raw_g=raw_g if capture_factor_tokens else None,
+        update_state=update_state,
     )
     o = chunk_fwd_o(
         q=q,
@@ -122,6 +128,8 @@ class ChunkGatedDeltaRuleFunction(torch.autograd.Function):
         factor_offsets: Optional[torch.Tensor] = None,
         factor_lengths: Optional[torch.Tensor] = None,
         fp32_checkpoints: bool = False,
+        capture_factor_tokens: int = 0,
+        update_state: bool = True,
     ):
         q_orig = q
         k_orig = k
@@ -153,6 +161,8 @@ class ChunkGatedDeltaRuleFunction(torch.autograd.Function):
             factor_offsets=factor_offsets,
             factor_lengths=factor_lengths,
             fp32_checkpoints=fp32_checkpoints,
+            capture_factor_tokens=capture_factor_tokens,
+            update_state=update_state,
         )
         return o.to(q.dtype), h
 
@@ -177,6 +187,8 @@ def chunk_gated_delta_rule(
     factor_offsets: Optional[torch.Tensor] = None,
     factor_lengths: Optional[torch.Tensor] = None,
     fp32_checkpoints: bool = False,
+    capture_factor_tokens: int = 0,
+    update_state: bool = True,
 ):
     r"""
     Args:
@@ -208,6 +220,12 @@ def chunk_gated_delta_rule(
         fp32_checkpoints (bool):
             Preserve FP32 chunk-boundary States for cache capture. Attention
             output arithmetic remains in the original input dtype.
+        capture_factor_tokens (int):
+            Write this many prefix innovations to the supplied Factor pages.
+            Capture and initial Factor restoration are mutually exclusive.
+        update_state (bool):
+            Write the final State back to the input pool. Disabling this leaves
+            output and checkpoint computation unchanged.
 
     Returns:
         o (torch.Tensor):
@@ -283,6 +301,12 @@ def chunk_gated_delta_rule(
             )
     if scale is None:
         scale = k.shape[-1] ** -0.5
+    if capture_factor_tokens:
+        # input_guard may copy inputs, but capture destinations must retain their
+        # identity so that writes publish into the caller's physical cache.
+        for destination in (factor_d, factor_k, factor_g):
+            if destination is not None and not destination.is_contiguous():
+                raise ValueError("Factor capture output buffers must be contiguous")
     o, h = ChunkGatedDeltaRuleFunction.apply(
         q,
         k,
@@ -301,6 +325,8 @@ def chunk_gated_delta_rule(
         factor_offsets,
         factor_lengths,
         fp32_checkpoints,
+        capture_factor_tokens,
+        update_state,
     )
     if head_first:
         o = rearrange(o, "b t h ... -> b h t ...")

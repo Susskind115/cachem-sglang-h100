@@ -1950,6 +1950,18 @@ class ModelRunner:
         )
 
         try:
+            reset_ring = getattr(
+                self.req_to_token_pool, "_reset_replayssm_checkpoint_slots", None
+            )
+            if reset_ring is not None:
+                # A restored State is fully materialized; an allocator-reused
+                # slot must not replay the previous request's decode debt.
+                restored_slots = torch.tensor(
+                    [request.active_slot for request in requests],
+                    dtype=torch.long,
+                    device=self.device,
+                )
+                reset_ring(restored_slots)
             batch_state_load = getattr(
                 runtime, "try_execute_hbm_state_load_batch", None
             )

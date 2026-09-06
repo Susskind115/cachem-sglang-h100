@@ -67,6 +67,7 @@ def chunk_gated_delta_rule_fwd_kernel_h_blockdim64(
     factor_page_indices,
     factor_offsets,
     factor_lengths,
+    capture_raw_g,
     stride_factor_meta_seq,
     stride_factor_d_page,
     stride_factor_d_head,
@@ -90,6 +91,7 @@ def chunk_gated_delta_rule_fwd_kernel_h_blockdim64(
     USE_GK: tl.constexpr,
     USE_INITIAL_STATE: tl.constexpr,
     USE_FACTOR_INITIAL: tl.constexpr,
+    CAPTURE_FACTOR_TOKENS: tl.constexpr,
     MAX_FACTOR_PAGES: tl.constexpr,
     FACTOR_PAGE_TOKENS: tl.constexpr,
     INPLACE_UPDATE: tl.constexpr,
@@ -230,7 +232,7 @@ def chunk_gated_delta_rule_fwd_kernel_h_blockdim64(
                 other=0.0,
             ).to(tl.float32)
             b_h1 = b_h1 * b_factor_gamma + tl.dot(
-                b_factor_d, b_factor_k1
+                b_factor_d, b_factor_k1, input_precision="ieee"
             ).to(tl.float32)
             if K > 64:
                 o_factor_k2 = 64 + o_factor_k
@@ -247,7 +249,7 @@ def chunk_gated_delta_rule_fwd_kernel_h_blockdim64(
                     other=0.0,
                 ).to(tl.float32)
                 b_h2 = b_h2 * b_factor_gamma + tl.dot(
-                    b_factor_d, b_factor_k2
+                    b_factor_d, b_factor_k2, input_precision="ieee"
                 ).to(tl.float32)
             if K > 128:
                 o_factor_k3 = 128 + o_factor_k
@@ -264,7 +266,7 @@ def chunk_gated_delta_rule_fwd_kernel_h_blockdim64(
                     other=0.0,
                 ).to(tl.float32)
                 b_h3 = b_h3 * b_factor_gamma + tl.dot(
-                    b_factor_d, b_factor_k3
+                    b_factor_d, b_factor_k3, input_precision="ieee"
                 ).to(tl.float32)
             if K > 192:
                 o_factor_k4 = 192 + o_factor_k
@@ -281,7 +283,7 @@ def chunk_gated_delta_rule_fwd_kernel_h_blockdim64(
                     other=0.0,
                 ).to(tl.float32)
                 b_h4 = b_h4 * b_factor_gamma + tl.dot(
-                    b_factor_d, b_factor_k4
+                    b_factor_d, b_factor_k4, input_precision="ieee"
                 ).to(tl.float32)
 
     # main recurrence
@@ -333,6 +335,67 @@ def chunk_gated_delta_rule_fwd_kernel_h_blockdim64(
             v, (T, V), (stride_v, 1), (i_t * BT, i_v * BV), (BT, BV), (1, 0)
         )
         b_v = tl.load(p_v, boundary_check=(0, 1)) - b_v
+
+        if CAPTURE_FACTOR_TOKENS > 0:
+            # Record the innovation already used by this canonical chunk. The
+            # extra stores do not change its output or State-update arithmetic.
+            capture_t = i_t * BT + tl.arange(0, BT)
+            capture_slot = capture_t // FACTOR_PAGE_TOKENS
+            capture_page = tl.load(
+                factor_page_indices + i_n * stride_factor_meta_seq + capture_slot,
+                mask=(capture_t < CAPTURE_FACTOR_TOKENS)
+                & (capture_slot < MAX_FACTOR_PAGES),
+                other=0,
+            ).to(tl.int64)
+            capture_valid = (
+                (capture_t < T)
+                & (capture_t < CAPTURE_FACTOR_TOKENS)
+                & (capture_page > 0)
+            )
+            capture_offset = capture_t % FACTOR_PAGE_TOKENS
+            capture_v = i_v * BV + tl.arange(0, BV)
+            pd = (
+                factor_d
+                + capture_page[:, None] * stride_factor_d_page
+                + i_h * stride_factor_d_head
+            )
+            pd += capture_offset[:, None] * stride_factor_d_token + capture_v[None, :]
+            tl.store(pd, b_v, mask=capture_valid[:, None] & (capture_v[None, :] < V))
+            if i_v == 0:
+                gates = tl.load(
+                    capture_raw_g + (bos + capture_t) * H + i_h,
+                    mask=capture_valid,
+                    other=0,
+                )
+                pg = (
+                    factor_g
+                    + capture_page * stride_factor_g_page
+                    + i_h * stride_factor_g_head
+                    + capture_offset * stride_factor_g_token
+                )
+                tl.store(pg, gates, mask=capture_valid)
+                if i_h % (H // Hg) == 0:
+                    for capture_tile in range(tl.cdiv(K, 64)):
+                        capture_k = capture_tile * 64 + tl.arange(0, 64)
+                        keys = tl.load(
+                            k + capture_t[:, None] * stride_k + capture_k[None, :],
+                            mask=capture_valid[:, None] & (capture_k[None, :] < K),
+                            other=0,
+                        )
+                        pk = (
+                            factor_k
+                            + capture_page[:, None] * stride_factor_k_page
+                            + (i_h // (H // Hg)) * stride_factor_k_head
+                        )
+                        pk += (
+                            capture_offset[:, None] * stride_factor_k_token
+                            + capture_k[None, :]
+                        )
+                        tl.store(
+                            pk,
+                            keys,
+                            mask=capture_valid[:, None] & (capture_k[None, :] < K),
+                        )
 
         if SAVE_NEW_VALUE:
             p_v = tl.make_block_ptr(
@@ -467,6 +530,9 @@ def chunk_gated_delta_rule_fwd_h(
     factor_offsets: Optional[torch.Tensor] = None,
     factor_lengths: Optional[torch.Tensor] = None,
     fp32_checkpoints: bool = False,
+    capture_factor_tokens: int = 0,
+    capture_raw_g: Optional[torch.Tensor] = None,
+    update_state: bool = True,
 ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     assert not (
         use_exp2 and g is not None
@@ -482,9 +548,22 @@ def chunk_gated_delta_rule_fwd_h(
         factor_offsets,
         factor_lengths,
     )
-    use_factor_initial = any(arg is not None for arg in factor_args)
-    if use_factor_initial:
-        if not all(arg is not None for arg in factor_args):
+    if capture_factor_tokens < 0:
+        raise ValueError("Factor capture length must be non-negative")
+    use_factor_capture = capture_factor_tokens > 0
+    use_factor_initial = any(arg is not None for arg in factor_args) and not use_factor_capture
+    use_factor_storage = use_factor_initial or use_factor_capture
+    if use_factor_storage:
+        if use_factor_capture:
+            if any(arg is None for arg in factor_args[:4]) or capture_raw_g is None:
+                raise ValueError("Factor capture requires d/k/g, page metadata, and raw gates")
+            if gk is not None or g is None:
+                raise ValueError("Factor capture requires scalar GDN gates")
+            if factor_offsets is not None or factor_lengths is not None:
+                raise ValueError("Factor capture cannot also restore initial Factors")
+            if factor_page_indices.ndim == 1:
+                factor_page_indices = factor_page_indices[:, None]
+        elif not all(arg is not None for arg in factor_args):
             raise ValueError("Factor initial State requires all Factor tensors")
         if initial_state is None or initial_state_indices is None:
             raise ValueError("Factor initial State requires an anchor State")
@@ -492,7 +571,12 @@ def chunk_gated_delta_rule_fwd_h(
             raise ValueError("Factor caches must be per-layer paged tensors")
         if factor_page_indices.ndim != 2:
             raise ValueError("Factor page metadata must have shape [N, pages]")
-        if (
+        sequence_count = B if cu_seqlens is None else cu_seqlens.numel() - 1
+        if factor_page_indices.shape[0] != sequence_count:
+            raise ValueError("Factor page metadata must have one row per sequence")
+        if use_factor_capture and capture_raw_g.shape != (B, T, H):
+            raise ValueError("Factor capture gates do not match the packed input")
+        if use_factor_initial and (
             factor_offsets.shape != factor_page_indices.shape
             or factor_lengths.shape != factor_page_indices.shape
         ):
@@ -501,8 +585,8 @@ def chunk_gated_delta_rule_fwd_h(
             raise ValueError("Factor initial State requires at least one page")
         if (
             factor_page_indices.dtype != torch.int32
-            or factor_offsets.dtype != torch.int32
-            or factor_lengths.dtype != torch.int32
+            or (use_factor_initial and factor_offsets.dtype != torch.int32)
+            or (use_factor_initial and factor_lengths.dtype != torch.int32)
         ):
             raise ValueError("Factor metadata must use int32")
         if factor_d.dtype != torch.float32 or factor_k.dtype != torch.float32:
@@ -519,6 +603,10 @@ def chunk_gated_delta_rule_fwd_h(
             raise ValueError("Factor cache page lengths must match")
         max_factor_pages = factor_page_indices.shape[1]
         factor_page_tokens = factor_d.shape[-2]
+        if capture_factor_tokens > max_factor_pages * factor_page_tokens:
+            raise ValueError("Factor capture exceeds supplied page capacity")
+        if use_factor_capture:
+            factor_offsets = factor_lengths = initial_state_indices
     else:
         factor_d = factor_k = initial_state
         factor_g = initial_state
@@ -568,18 +656,19 @@ def chunk_gated_delta_rule_fwd_h(
         factor_page_indices=factor_page_indices,
         factor_offsets=factor_offsets,
         factor_lengths=factor_lengths,
+        capture_raw_g=capture_raw_g if use_factor_capture else g,
         stride_factor_meta_seq=(
-            factor_page_indices.stride(0) if use_factor_initial else 0
+            factor_page_indices.stride(0) if use_factor_storage else 0
         ),
-        stride_factor_d_page=(factor_d.stride(0) if use_factor_initial else 0),
-        stride_factor_d_head=(factor_d.stride(1) if use_factor_initial else 0),
-        stride_factor_d_token=(factor_d.stride(2) if use_factor_initial else 0),
-        stride_factor_k_page=(factor_k.stride(0) if use_factor_initial else 0),
-        stride_factor_k_head=(factor_k.stride(1) if use_factor_initial else 0),
-        stride_factor_k_token=(factor_k.stride(2) if use_factor_initial else 0),
-        stride_factor_g_page=(factor_g.stride(0) if use_factor_initial else 0),
-        stride_factor_g_head=(factor_g.stride(1) if use_factor_initial else 0),
-        stride_factor_g_token=(factor_g.stride(2) if use_factor_initial else 0),
+        stride_factor_d_page=(factor_d.stride(0) if use_factor_storage else 0),
+        stride_factor_d_head=(factor_d.stride(1) if use_factor_storage else 0),
+        stride_factor_d_token=(factor_d.stride(2) if use_factor_storage else 0),
+        stride_factor_k_page=(factor_k.stride(0) if use_factor_storage else 0),
+        stride_factor_k_head=(factor_k.stride(1) if use_factor_storage else 0),
+        stride_factor_k_token=(factor_k.stride(2) if use_factor_storage else 0),
+        stride_factor_g_page=(factor_g.stride(0) if use_factor_storage else 0),
+        stride_factor_g_head=(factor_g.stride(1) if use_factor_storage else 0),
+        stride_factor_g_token=(factor_g.stride(2) if use_factor_storage else 0),
         cu_seqlens=cu_seqlens,
         chunk_offsets=chunk_offsets,
         T=T,
@@ -592,9 +681,10 @@ def chunk_gated_delta_rule_fwd_h(
         USE_GK=gk is not None,
         USE_INITIAL_STATE=initial_state is not None,
         USE_FACTOR_INITIAL=use_factor_initial,
+        CAPTURE_FACTOR_TOKENS=capture_factor_tokens,
         MAX_FACTOR_PAGES=max_factor_pages,
         FACTOR_PAGE_TOKENS=factor_page_tokens,
-        INPLACE_UPDATE=True,
+        INPLACE_UPDATE=update_state,
         SAVE_NEW_VALUE=v_new is not None,
         IS_VARLEN=cu_seqlens is not None,
         NT_BUCKET=(0 if NT <= 32 else (1 if NT <= 128 else 2)),

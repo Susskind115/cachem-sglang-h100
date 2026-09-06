@@ -62,7 +62,111 @@ class TritonGDNKernel(LinearAttnKernelBase):
         factor_g: torch.Tensor,
         factor_page_indices: torch.Tensor,
         update_state: bool = False,
+        capture_tokens: int | None = None,
+        native_forward: bool = False,
+        capture_in_chunk: bool = False,
     ) -> torch.Tensor:
+        if native_forward:
+            if capture_tokens is None or capture_tokens < 1:
+                raise ValueError(
+                    "natural Factor capture requires a positive prefix length"
+                )
+            batch_size = query_start_loc.numel() - 1
+            if batch_size < 1:
+                raise ValueError(
+                    "natural Factor capture requires at least one sequence"
+                )
+            if capture_tokens * batch_size > q.shape[1]:
+                raise ValueError("Factor prefix exceeds the packed prefill input")
+            from sglang.kernels.ops.attention.fla.fused_gdn_gating import (
+                fused_gdn_gating,
+            )
+
+            if capture_in_chunk:
+                g, beta = fused_gdn_gating(A_log, a, b, dt_bias)
+                output, _, _ = self.extend(
+                    q,
+                    k,
+                    v,
+                    g,
+                    beta,
+                    ssm_states=ssm_states,
+                    cache_indices=cache_indices,
+                    query_start_loc=query_start_loc,
+                    factor_d=factor_d,
+                    factor_k=factor_k,
+                    factor_g=factor_g,
+                    factor_page_indices=factor_page_indices,
+                    capture_factor_tokens=capture_tokens,
+                    update_state=update_state,
+                )
+                return output
+            if batch_size > 1 and capture_tokens > factor_d.shape[-2]:
+                raise ValueError(
+                    "batched natural capture currently supports one Factor page per request"
+                )
+            capture_pages = factor_page_indices
+            if capture_pages.ndim == 2 and capture_pages.shape[1] == 1:
+                capture_pages = capture_pages.flatten()
+            if batch_size == 1:
+                cq, ck, cv = (
+                    q[:, :capture_tokens],
+                    k[:, :capture_tokens],
+                    v[:, :capture_tokens],
+                )
+                ca, cb = a[:capture_tokens], b[:capture_tokens]
+            else:
+                token_indices = (
+                    (
+                        query_start_loc[:-1, None]
+                        + torch.arange(capture_tokens, device=q.device)[None, :]
+                    )
+                    .flatten()
+                    .to(torch.long)
+                )
+                cq, ck, cv = (
+                    tensor.index_select(1, token_indices) for tensor in (q, k, v)
+                )
+                ca, cb = (tensor.index_select(0, token_indices) for tensor in (a, b))
+            capture_sequence = torch.arange(
+                0,
+                (batch_size + 1) * capture_tokens,
+                capture_tokens,
+                device=query_start_loc.device,
+                dtype=query_start_loc.dtype,
+            )
+            # The side capture reads the initial State without mutating it. Only
+            # the canonical chunk prefill below produces the live output/State.
+            self.factor_capture_extend(
+                cq,
+                ck,
+                cv,
+                ca,
+                cb,
+                A_log=A_log,
+                dt_bias=dt_bias,
+                ssm_states=ssm_states,
+                cache_indices=cache_indices,
+                query_start_loc=capture_sequence,
+                factor_d=factor_d,
+                factor_k=factor_k,
+                factor_g=factor_g,
+                factor_page_indices=capture_pages,
+                update_state=False,
+            )
+            g, beta = fused_gdn_gating(A_log, a, b, dt_bias)
+            output, _, _ = self.extend(
+                q,
+                k,
+                v,
+                g,
+                beta,
+                ssm_states=ssm_states,
+                cache_indices=cache_indices,
+                query_start_loc=query_start_loc,
+                update_state=update_state,
+            )
+            return output
         return fused_sigmoid_gating_delta_rule_update(
             A_log=A_log,
             dt_bias=dt_bias,
@@ -294,6 +398,8 @@ class TritonGDNKernel(LinearAttnKernelBase):
             factor_offsets=kwargs.get("factor_offsets"),
             factor_lengths=kwargs.get("factor_lengths"),
             **({"fp32_checkpoints": True} if kwargs.get("fp32_checkpoints") else {}),
+            **({"capture_factor_tokens": kwargs["capture_factor_tokens"]} if kwargs.get("capture_factor_tokens") else {}),
+            **({"update_state": False} if not kwargs.get("update_state", True) else {}),
             **recurrent_state_indices_args,
         )
 
