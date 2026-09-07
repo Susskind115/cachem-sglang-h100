@@ -1614,6 +1614,7 @@ class ReplaySSMPrefixRuntime:
                 )
             ]
         cursor = start_node
+        factor_records = []
         while cursor != stop_node:
             candidates = [
                 record
@@ -1637,17 +1638,21 @@ class ReplaySSMPrefixRuntime:
             )
             edge = record.logical_id
             records.append(record)
+            factor_records.append(record)
+            cursor = edge.child
+        if factor_records:
+            # Selected recovery admits one contiguous, compatible HBM run.
+            # Keep it in one step so the executor can batch the existing fold.
             steps.append(
                 ReplaySSMRestoreStep(
                     mode=ReplaySSMRestoreMode.FOLD_FACTORS,
-                    start=cursor,
-                    end=edge.child,
+                    start=start_node,
+                    end=stop_node,
                     tier=ReplaySSMReplicaTier.HBM,
-                    replicas=(record.handle,),
-                    edges=(edge,),
+                    replicas=tuple(record.handle for record in factor_records),
+                    edges=tuple(record.logical_id for record in factor_records),
                 )
             )
-            cursor = edge.child
         program = ReplaySSMRestoreProgram(
             catalog_epoch=snapshot.epoch,
             compatibility=binding.compatibility,
