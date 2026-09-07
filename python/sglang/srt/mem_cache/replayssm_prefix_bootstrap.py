@@ -198,6 +198,7 @@ def _select_binding_recovery(
         from sglang.srt.mem_cache.replayssm_prefix_latency_profile import (
             latency_v3_padding_mask_matches,
             latency_v3_gdn_graph_matches,
+            latency_v3_execution_optimizations_match,
         )
 
         model = getattr(
@@ -205,6 +206,10 @@ def _select_binding_recovery(
             "milp_latency_v3_model",
             None,
         )
+        if model is not None and not latency_v3_execution_optimizations_match(
+            model, model_runner.server_args
+        ):
+            return None
         mask_enabled = getattr(
             model_runner.server_args, "enable_prefill_moe_padding_mask", False
         )

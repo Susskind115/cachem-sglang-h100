@@ -166,6 +166,25 @@ class RadixAttention(nn.Module):
             else:
                 k = k.view(-1, self.tp_k_head_num, self.v_head_dim)
 
+        if getattr(forward_batch, "mha_prefill_graph_enabled", False):
+            from sglang.srt.model_executor.mha_prefill_graph import (
+                mha_prefill_graph_forward,
+            )
+
+            if kwargs or key_value_num_tokens is not None:
+                raise ValueError(
+                    "prefill MHA graph does not support extra attention arguments"
+                )
+            return mha_prefill_graph_forward(
+                q,
+                k,
+                v,
+                self,
+                forward_batch,
+                get_attn_backend().full_attn_backend,
+                save_kv_cache,
+            )
+
         context = get_tc_piecewise_forward_context()
         if (
             forward_batch.forward_mode.is_extend()

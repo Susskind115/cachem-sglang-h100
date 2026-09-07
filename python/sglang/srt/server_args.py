@@ -698,6 +698,11 @@ class ServerArgs:
     enable_fp32_lm_head: A[
         bool, "If set, the LM head outputs (logits) are in FP32.", NS("exec.features")
     ] = False
+    enable_fp32_lm_head_weight_cache: A[
+        bool,
+        "Reuse an FP32 copy of dense LM head weights with an eager logits tail.",
+        NS("exec.features"),
+    ] = False
     modelopt_quant: A[
         Optional[Union[str, Dict]],
         (
@@ -1849,6 +1854,11 @@ class ServerArgs:
         bool,
         "Mask padded prefill Graph rows from routed experts (experimental CUDA Qwen3.5 MoE TP1/EP1 Triton path).",
         NS("exec.moe"),
+    ] = False
+    enable_prefill_mha_graph: A[
+        bool,
+        "Capture ordinary FA2 attention with dense GDN prefill graphs (single request).",
+        NS("exec.features"),
     ] = False
     enable_prefill_gdn_graph: A[
         bool,
@@ -4662,6 +4672,25 @@ class ServerArgs:
         self._apply_deepep_adjustments()
         self._apply_cuda_graph_disaggregation_roles()
         self._validate_cuda_graph_config()
+        if getattr(self, "enable_prefill_mha_graph", False) and (
+            not self.enable_prefill_gdn_graph or self.max_running_requests != 1
+        ):
+            raise ValueError(
+                "prefill MHA graph currently requires prefill GDN graph "
+                "and --max-running-requests 1"
+            )
+        if getattr(self, "enable_fp32_lm_head_weight_cache", False) and (
+            not self.enable_fp32_lm_head
+            or self.cuda_graph_config.decode.backend != Backend.DISABLED
+            or self.cuda_graph_config.prefill.backend not in (Backend.DISABLED, Backend.BREAKABLE)
+            or self.enable_torch_compile
+        ):
+            raise ValueError(
+                "FP32 LM head weight caching requires --enable-fp32-lm-head "
+                "and disabled decode CUDA graphs with disabled/breakable "
+                "prefill and no torch.compile so weight updates cannot "
+                "leave captured references to stale derived weights"
+            )
         if getattr(self, "enable_prefill_gdn_graph", False) and (
             self.device != "cuda"
             or self.tp_size != 1

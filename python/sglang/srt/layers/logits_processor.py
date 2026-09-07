@@ -15,6 +15,7 @@
 
 import dataclasses
 import logging
+import weakref
 from contextlib import contextmanager
 from typing import Any, Dict, List, Optional, Tuple, Union
 
@@ -351,6 +352,10 @@ class LogitsProcessor(nn.Module):
         self.logit_scale = logit_scale
         self.use_attn_tp_group = get_parallel().enable_dp_lm_head
         self.use_fp32_lm_head = get_exec().features.enable_fp32_lm_head
+        self.cache_fp32_lm_head_weight = getattr(
+            get_exec().features, "enable_fp32_lm_head_weight_cache", False
+        )
+        self._fp32_lm_head_weight_cache = None
         if self.use_attn_tp_group:
             self.attn_tp_size = get_parallel().attn_tp_size
             self.do_tensor_parallel_all_gather = (
@@ -751,6 +756,34 @@ class LogitsProcessor(nn.Module):
 
         return logits
 
+    def clear_fp32_lm_head_weight_cache(self) -> None:
+        """Invalidate derived weights before a loader can mutate through .data."""
+        self._fp32_lm_head_weight_cache = None
+
+    def _get_fp32_lm_head_weight(self, weight: torch.Tensor) -> torch.Tensor:
+        if not self.cache_fp32_lm_head_weight or weight.dtype == torch.float32:
+            return weight.to(torch.float32)
+        try:
+            version = weight._version
+        except RuntimeError:
+            # Inference tensors cannot detect writes via a version counter.
+            self.clear_fp32_lm_head_weight_cache()
+            return weight.to(torch.float32)
+        key = (
+            version,
+            weight.data_ptr(),
+            tuple(weight.shape),
+            tuple(weight.stride()),
+            weight.dtype,
+            weight.device,
+        )
+        cached = self._fp32_lm_head_weight_cache
+        if cached is not None and cached[0]() is weight and cached[1] == key:
+            return cached[2]
+        value = weight.detach().to(torch.float32)
+        self._fp32_lm_head_weight_cache = (weakref.ref(weight), key, value)
+        return value
+
     def _compute_lm_head(
         self,
         hidden_states: torch.Tensor,
@@ -767,7 +800,8 @@ class LogitsProcessor(nn.Module):
             # Normal linear layer
             if self.use_fp32_lm_head:
                 logits = torch.matmul(
-                    hidden_states.to(torch.float32), lm_head.weight.to(torch.float32).T
+                    hidden_states.to(torch.float32),
+                    self._get_fp32_lm_head_weight(lm_head.weight).T,
                 )
             elif use_intel_amx_backend(lm_head):
                 logits = torch.ops.sgl_kernel.weight_packed_linear(

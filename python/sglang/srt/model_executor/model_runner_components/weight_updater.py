@@ -137,6 +137,17 @@ class WeightUpdater:
                 f"corrupt the daemon's master copy and every co-attached engine. "
                 f"Restart with --weight-cache-mode off to use this operation."
             )
+        if getattr(
+            self.get_model_runner().server_args,
+            "enable_fp32_lm_head_weight_cache",
+            False,
+        ):
+            # Loaders may update param.data without bumping its version counter.
+            # Clear before mutation, including partial-update failure paths.
+            for module in self.get_model().modules():
+                clear = getattr(module, "clear_fp32_lm_head_weight_cache", None)
+                if clear is not None:
+                    clear()
 
     def update_weights_from_disk(
         self: WeightUpdater,

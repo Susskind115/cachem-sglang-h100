@@ -295,6 +295,32 @@ class PrefillCudaGraphRunner(BaseCudaGraphRunner):
             model_runner.server_args, "enable_prefill_gdn_graph", False
         )
         self.gdn_graph_metadata = {}
+        self.enable_prefill_mha_graph = getattr(
+            model_runner.server_args, "enable_prefill_mha_graph", False
+        )
+        if getattr(self, "enable_prefill_mha_graph", False):
+            from sglang.srt.layers.attention.flashinfer_backend import (
+                FlashInferAttnBackend,
+            )
+            from sglang.srt.mem_cache.memory_pool import MHATokenToKVPool
+
+            full_backend = getattr(model_runner.attn_backend, "full_attn_backend", None)
+            if (
+                not isinstance(full_backend, FlashInferAttnBackend)
+                or full_backend.prefill_backend != "fa2"
+                or full_backend.dispatch_reason is not None
+                or full_backend.page_size != 1
+                or type(full_backend.token_to_kv_pool.full_kv_pool)
+                is not MHATokenToKVPool
+                or full_backend.token_to_kv_pool.full_kv_pool.dtype != torch.bfloat16
+                or self.prefill_backend_name != Backend.BREAKABLE
+            ):
+                raise ValueError(
+                    "prefill MHA graph requires ordinary BF16 FA2 page-size1 KV"
+                )
+            full_backend.full_cg_prefill_wrappers = (
+                full_backend._create_full_cg_prefill_wrappers(1, self.max_num_tokens)
+            )
         self.gdn_graph_stats = {
             "replays": 0,
             "fallbacks": {},
@@ -1046,6 +1072,13 @@ class PrefillCudaGraphRunner(BaseCudaGraphRunner):
         and stash the returned per-bucket metadata object; otherwise fall
         back to the generic eager init that BCG/TC_PIECEWISE use today."""
         attn_backend = self.model_runner.attn_backend
+        if getattr(self, "enable_prefill_mha_graph", False):
+            attn_backend.linear_attn_backend.init_forward_metadata(forward_batch)
+            attn_backend.full_attn_backend.init_forward_metadata_out_graph(
+                forward_batch, in_capture=True
+            )
+            forward_batch.mha_prefill_graph_enabled = True
+            return
         if not self.use_captured_attn_metadata:
             attn_backend.init_forward_metadata(forward_batch)
             return
@@ -1069,6 +1102,13 @@ class PrefillCudaGraphRunner(BaseCudaGraphRunner):
         real seq_lens / prefix_lens; the captured kernels read the
         updated state at replay."""
         attn_backend = self.model_runner.attn_backend
+        if getattr(self, "enable_prefill_mha_graph", False):
+            attn_backend.linear_attn_backend.init_forward_metadata(forward_batch)
+            attn_backend.full_attn_backend.init_forward_metadata_out_graph(
+                forward_batch
+            )
+            static_forward_batch.mha_prefill_graph_enabled = True
+            return
         if self._is_full_backend:
             # Slot-padded shallow view: plan() must see exactly req_slots
             # entries (real values in [:bs], sentinels in [bs:req_slots]
@@ -1179,11 +1219,15 @@ class PrefillCudaGraphRunner(BaseCudaGraphRunner):
             and padded_num_tokens == self.capture_num_tokens[0]
         )
         return smallest_bucket_override or (
-            padded_num_tokens
-            <= num_tokens * _MAX_PREFILL_CUDA_GRAPH_PADDING_FACTOR
+            padded_num_tokens <= num_tokens * _MAX_PREFILL_CUDA_GRAPH_PADDING_FACTOR
         )
 
     def can_run_graph(self, forward_batch: ForwardBatch) -> bool:
+        if (
+            getattr(self, "enable_prefill_mha_graph", False)
+            and forward_batch.batch_size != 1
+        ):
+            return False
         if self.enable_prefill_gdn_graph:
             from sglang.srt.model_executor.gdn_prefill_graph import (
                 gdn_graph_ineligible_reason,
@@ -1878,8 +1922,10 @@ class PrefillCudaGraphRunner(BaseCudaGraphRunner):
         with self.backend.replay_session():
             static_forward_batch = self.load_batch(forward_batch, **kwargs)
             static_num_tokens = len(static_forward_batch.input_ids)
+            self.last_replay_num_tokens = static_num_tokens
             if self.enable_prefill_gdn_graph:
                 self.gdn_graph_stats["replays"] += 1
+                self.gdn_graph_stats["last_bucket"] = static_num_tokens
                 self.gdn_graph_stats["captured_segments"] = {
                     str(key.size): len(graph._segments)
                     for key, graph in self.backend._graphs.items()

@@ -1558,7 +1558,13 @@ class ModelRunner:
                     self.prefill_cuda_graph_runner, "capture_num_tokens", ()
                 )
                 bucket = (
-                    next((b for b in buckets if b >= len(forward_batch.input_ids)), 0)
+                    getattr(
+                        self.prefill_cuda_graph_runner,
+                        "last_replay_num_tokens",
+                        next(
+                            (b for b in buckets if b >= len(forward_batch.input_ids)), 0
+                        ),
+                    )
                     if output.can_run_graph
                     else 0
                 )

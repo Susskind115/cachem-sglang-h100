@@ -91,8 +91,24 @@ def latency_v3_gdn_graph_matches(model, enabled):
     return expected == json.dumps(bool(enabled))
 
 
+def latency_v3_execution_optimizations_match(model, server_args):
+    contract = dict(model.execution_contract)
+    return all(
+        contract.get(key, "false") == json.dumps(bool(getattr(server_args, key, False)))
+        for key in ("enable_prefill_mha_graph", "enable_fp32_lm_head_weight_cache")
+    )
+
+
 def validate_latency_v3_execution_contract(model, server_args):
     """A measured execution model must not silently price another runtime path."""
+    if not latency_v3_execution_optimizations_match(model, server_args) and not (
+        getattr(server_args, "linear_replayssm_prefix_static_policy", None)
+        == "planner_v3_cluster_manual"
+        and getattr(server_args, "linear_replayssm_planner_recovery_probe", False)
+    ):
+        raise ValueError(
+            "latency_v3 execution profile mismatch: MHA graph or FP32 weight cache"
+        )
     if not latency_v3_gdn_graph_matches(
         model, getattr(server_args, "enable_prefill_gdn_graph", False)
     ) and not (
