@@ -1850,6 +1850,11 @@ class ServerArgs:
         "Mask padded prefill Graph rows from routed experts (experimental CUDA Qwen3.5 MoE TP1/EP1 Triton path).",
         NS("exec.moe"),
     ] = False
+    enable_prefill_gdn_graph: A[
+        bool,
+        "Capture ordinary dense-State Qwen3.5 GDN inside breakable prefill graphs (experimental, CUDA TP1).",
+        NS("exec.graph"),
+    ] = False
     cuda_graph_tc_compiler: A[
         Optional[Literal["eager", "inductor"]],
         "Compiler used by the tc_piecewise backend (currently only the prefill phase consumes it).",
@@ -4657,6 +4662,30 @@ class ServerArgs:
         self._apply_deepep_adjustments()
         self._apply_cuda_graph_disaggregation_roles()
         self._validate_cuda_graph_config()
+        if getattr(self, "enable_prefill_gdn_graph", False) and (
+            self.device != "cuda"
+            or self.tp_size != 1
+            or self.ep_size != 1
+            or self.pp_size != 1
+            or self.dp_size != 1
+            or self.enable_dp_attention
+            or self.enable_lora
+            or self.speculative_algorithm is not None
+            or self.quantization is not None
+            or self.enable_deterministic_inference
+            or self.enable_torch_compile
+            or not self.disable_overlap_schedule
+            or not self.enable_prefill_moe_padding_mask
+            or self.enable_two_batch_overlap
+            or self.enable_single_batch_overlap
+            or self.attn_cp_size != 1
+            or self.dcp_size != 1
+            or self.cuda_graph_config.prefill.backend != Backend.BREAKABLE
+        ):
+            raise ValueError(
+                "prefill GDN graph requires CUDA unquantized TP1/EP1/PP1/DP1, "
+                "non-deterministic breakable prefill, MoE padding mask, no overlap scheduling/LoRA/speculative/compile"
+            )
         if self.enable_prefill_moe_padding_mask and (
             self.device != "cuda"
             or self.tp_size != 1

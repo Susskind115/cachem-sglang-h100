@@ -83,6 +83,32 @@ class RadixLinearAttention(nn.Module):
         a: torch.Tensor,
         b: torch.Tensor,
     ) -> torch.Tensor:
+        if getattr(forward_batch, "gdn_prefill_graph_metadata", None) is not None:
+            from sglang.srt.model_executor.gdn_prefill_graph import (
+                gdn_prefill_graph_forward,
+            )
+
+            backend = get_attn_backend().linear_attn_backend
+            cache = backend.req_to_token_pool.mamba2_layer_cache(self.layer_id)
+            return gdn_prefill_graph_forward(
+                mixed_qkv,
+                a,
+                b,
+                self.conv_weights,
+                self.bias,
+                self.activation,
+                self.A_log,
+                self.dt_bias,
+                cache.temporal,
+                cache.conv[0],
+                forward_batch.gdn_prefill_graph_metadata,
+                num_q_heads=self.num_q_heads,
+                num_k_heads=self.num_k_heads,
+                num_v_heads=self.num_v_heads,
+                head_q_dim=self.head_q_dim,
+                head_k_dim=self.head_k_dim,
+                head_v_dim=self.head_v_dim,
+            )
         if (
             forward_batch.forward_mode.is_extend()
             and get_tc_piecewise_forward_context() is not None

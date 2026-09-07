@@ -254,6 +254,7 @@ class PrefillCudaGraphRunner(BaseCudaGraphRunner):
     # default keeps __new__-built test instances on the ban.
     dsa_sparse_prefill_forced: bool = False
     allow_smallest_bucket_padding: bool = False
+    enable_prefill_gdn_graph: bool = False
 
     def __init__(self, model_runner: ModelRunner):
         super().__init__(model_runner)
@@ -290,6 +291,68 @@ class PrefillCudaGraphRunner(BaseCudaGraphRunner):
         # --- runner bounds --------------------------------------------
         self.max_num_tokens = max(self.capture_num_tokens)
         self.max_bs = model_runner.req_to_token_pool.size
+        self.enable_prefill_gdn_graph = getattr(
+            model_runner.server_args, "enable_prefill_gdn_graph", False
+        )
+        self.gdn_graph_metadata = {}
+        self.gdn_graph_stats = {
+            "replays": 0,
+            "fallbacks": {},
+            "captured_segments": {},
+            "metadata_bytes": 0,
+        }
+        if self.enable_prefill_gdn_graph:
+            from sglang.srt.layers.attention.linear.gdn_backend import (
+                GDNAttnBackend,
+                TritonGDNKernel,
+            )
+            from sglang.srt.model_executor.gdn_prefill_graph import (
+                GDNPrefillGraphMetadata,
+            )
+
+            backend = getattr(model_runner.attn_backend, "linear_attn_backend", None)
+            if model_runner.dtype != torch.bfloat16 or any(
+                bucket not in (16, 32, 64, 128, 256)
+                for bucket in self.capture_num_tokens
+            ):
+                raise ValueError(
+                    "prefill GDN graph supports BF16 and token buckets 16/32/64/128/256"
+                )
+            if not isinstance(backend, GDNAttnBackend) or self.quant_config is not None:
+                raise ValueError("prefill GDN graph requires an unquantized GDN model")
+            if not isinstance(backend.kernel_dispatcher.extend_kernel, TritonGDNKernel):
+                raise ValueError(
+                    "prefill GDN graph currently requires the Triton extend kernel"
+                )
+            self.gdn_graph_max_requests = min(
+                self.max_bs,
+                model_runner.server_args.max_running_requests or self.max_bs,
+                4,
+            )
+            for bucket in self.capture_num_tokens:
+                metadata = GDNPrefillGraphMetadata.allocate(
+                    bucket, self.gdn_graph_max_requests, self.device
+                )
+                self.gdn_graph_metadata[bucket] = metadata
+                self.gdn_graph_stats["metadata_bytes"] += sum(
+                    t.numel() * t.element_size() for t in metadata.tensors()
+                )
+            for layer_id in model_runner.req_to_token_pool.mamba_pool.mamba_layer_ids:
+                cache = model_runner.req_to_token_pool.mamba2_layer_cache(layer_id)
+                if (
+                    cache.temporal.dtype != torch.float32
+                    or cache.conv[0].dtype != torch.bfloat16
+                ):
+                    raise ValueError(
+                        "prefill GDN graph requires FP32 State and BF16 conv pools"
+                    )
+                if (
+                    not cache.temporal.is_contiguous()
+                    or not cache.conv[0].is_contiguous()
+                ):
+                    raise ValueError(
+                        "prefill GDN graph currently requires contiguous State/conv pools"
+                    )
 
         # --- capture modes --------------------------------------------
         self.capture_forward_mode = ForwardMode.EXTEND
@@ -1121,6 +1184,18 @@ class PrefillCudaGraphRunner(BaseCudaGraphRunner):
         )
 
     def can_run_graph(self, forward_batch: ForwardBatch) -> bool:
+        if self.enable_prefill_gdn_graph:
+            from sglang.srt.model_executor.gdn_prefill_graph import (
+                gdn_graph_ineligible_reason,
+            )
+
+            reason = gdn_graph_ineligible_reason(
+                forward_batch, self.gdn_graph_max_requests
+            )
+            if reason:
+                counts = self.gdn_graph_stats["fallbacks"]
+                counts[reason] = counts.get(reason, 0) + 1
+                return False
         # DP check: group verdict from the schedule-time all-gather
         # (min-reduced votes; also requires every rank to hold tokens).
         if (
@@ -1417,6 +1492,15 @@ class PrefillCudaGraphRunner(BaseCudaGraphRunner):
         else:
             self._init_forward_metadata_for_capture(forward_batch, num_tokens)
 
+        if self.enable_prefill_gdn_graph:
+            metadata = self.gdn_graph_metadata[num_tokens]
+            metadata.fill(
+                forward_batch.extend_seq_lens_cpu,
+                attn_backend.linear_attn_backend.forward_metadata.mamba_cache_indices,
+                forward_batch.extend_prefix_lens_cpu,
+            )
+            forward_batch.gdn_prefill_graph_metadata = metadata
+
         def run_once():
             return self._run_forward(forward_batch, num_tokens)
 
@@ -1654,6 +1738,14 @@ class PrefillCudaGraphRunner(BaseCudaGraphRunner):
         self._prepare_forward_metadata_for_replay(
             metadata_forward_batch, static_forward_batch, static_num_tokens
         )
+        if self.enable_prefill_gdn_graph:
+            metadata = self.gdn_graph_metadata[static_num_tokens]
+            metadata.fill(
+                forward_batch.extend_seq_lens_cpu,
+                self.model_runner.attn_backend.linear_attn_backend.forward_metadata.mamba_cache_indices,
+                forward_batch.extend_prefix_lens_cpu,
+            )
+            static_forward_batch.gdn_prefill_graph_metadata = metadata
 
         return static_forward_batch
 
@@ -1786,6 +1878,12 @@ class PrefillCudaGraphRunner(BaseCudaGraphRunner):
         with self.backend.replay_session():
             static_forward_batch = self.load_batch(forward_batch, **kwargs)
             static_num_tokens = len(static_forward_batch.input_ids)
+            if self.enable_prefill_gdn_graph:
+                self.gdn_graph_stats["replays"] += 1
+                self.gdn_graph_stats["captured_segments"] = {
+                    str(key.size): len(graph._segments)
+                    for key, graph in self.backend._graphs.items()
+                }
             raw_num_tokens = self.raw_num_tokens
             shape_key = self._shape_key(static_num_tokens, forward_batch)
             # The only variants this runner records are chunked-prefix ones.

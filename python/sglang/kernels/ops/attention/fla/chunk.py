@@ -55,6 +55,8 @@ def chunk_gated_delta_rule_fwd(
     update_state: bool = True,
     capture_factor_start: int = 0,
     capture_g_prefix: bool = False,
+    chunk_offsets: Optional[torch.Tensor] = None,
+    output_chunk_indices: Optional[torch.Tensor] = None,
 ):
     raw_g = g
     g = chunk_local_cumsum(
@@ -92,6 +94,7 @@ def chunk_gated_delta_rule_fwd(
         capture_g_prefix=capture_g_prefix,
         capture_raw_g=raw_g if capture_factor_tokens else None,
         update_state=update_state,
+        chunk_offsets=chunk_offsets,
     )
     o = chunk_fwd_o(
         q=q,
@@ -101,6 +104,7 @@ def chunk_gated_delta_rule_fwd(
         g=g,
         scale=scale,
         cu_seqlens=cu_seqlens,
+        chunk_indices=output_chunk_indices,
     )
     if SUPPRESS_LEVEL < 3:
         return g, o, A, None, h, None

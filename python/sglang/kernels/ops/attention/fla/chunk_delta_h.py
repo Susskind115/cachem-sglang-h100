@@ -539,6 +539,7 @@ def chunk_gated_delta_rule_fwd_h(
     update_state: bool = True,
     capture_factor_start: int = 0,
     capture_g_prefix: bool = False,
+    chunk_offsets: Optional[torch.Tensor] = None,
 ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     assert not (
         use_exp2 and g is not None
@@ -631,7 +632,9 @@ def chunk_gated_delta_rule_fwd_h(
         N, NT, chunk_offsets = (
             len(cu_seqlens) - 1,
             len(chunk_indices),
-            prepare_chunk_offsets(cu_seqlens, BT),
+            chunk_offsets
+            if chunk_offsets is not None
+            else prepare_chunk_offsets(cu_seqlens, BT),
         )
     assert K <= 256, "current kernel does not support head dimension larger than 256."
 

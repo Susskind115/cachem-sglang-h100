@@ -86,8 +86,21 @@ def latency_v3_padding_mask_matches(model, enabled):
     return expected == json.dumps(bool(enabled))
 
 
+def latency_v3_gdn_graph_matches(model, enabled):
+    expected = dict(model.execution_contract).get("enable_prefill_gdn_graph", "false")
+    return expected == json.dumps(bool(enabled))
+
+
 def validate_latency_v3_execution_contract(model, server_args):
     """A measured execution model must not silently price another runtime path."""
+    if not latency_v3_gdn_graph_matches(
+        model, getattr(server_args, "enable_prefill_gdn_graph", False)
+    ) and not (
+        getattr(server_args, "linear_replayssm_prefix_static_policy", None)
+        == "planner_v3_cluster_manual"
+        and getattr(server_args, "linear_replayssm_planner_recovery_probe", False)
+    ):
+        raise ValueError("latency_v3 execution profile mismatch: prefill GDN graph")
     mask_enabled = getattr(server_args, "enable_prefill_moe_padding_mask", False)
     if not latency_v3_padding_mask_matches(model, mask_enabled) and not (
         getattr(server_args, "linear_replayssm_prefix_static_policy", None)
@@ -102,7 +115,7 @@ def validate_latency_v3_execution_contract(model, server_args):
     if tuple(server_args.cuda_graph_config.prefill.bs) != model.execution_buckets:
         raise ValueError("latency_v3 execution profile Graph buckets do not match")
     for key, expected in model.execution_contract:
-        if key == "enable_prefill_moe_padding_mask":
+        if key in ("enable_prefill_moe_padding_mask", "enable_prefill_gdn_graph"):
             continue
         actual = (
             server_args.cuda_graph_config.prefill.backend

@@ -491,6 +491,7 @@ class ForwardBatch(ForwardBatchDeepSeekMHAMixin):
     replayssm_direct_factor_offsets: Optional[torch.Tensor] = None
     replayssm_direct_factor_lengths: Optional[torch.Tensor] = None
     replayssm_factor_initial_ready_event: Optional[Any] = None
+    gdn_prefill_graph_metadata: Optional[Any] = None
 
     # For input embeddings
     input_embeds: Optional[torch.Tensor] = None

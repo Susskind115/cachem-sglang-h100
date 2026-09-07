@@ -4614,6 +4614,12 @@ class Scheduler(
         if RECORD_STEP_TIME:
             ret["step_time_dict"] = self.metrics_reporter.step_time_dict
 
+        gdn_runner = getattr(
+            self.tp_worker.model_runner, "prefill_cuda_graph_runner", None
+        )
+        if getattr(gdn_runner, "enable_prefill_gdn_graph", False):
+            ret["gdn_prefill_graph"] = gdn_runner.gdn_graph_stats
+
         replayssm_runtime = getattr(
             self.req_to_token_pool, "replayssm_prefix_runtime", None
         )
