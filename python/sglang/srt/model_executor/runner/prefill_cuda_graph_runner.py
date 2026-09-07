@@ -277,6 +277,15 @@ class PrefillCudaGraphRunner(BaseCudaGraphRunner):
         self.allow_smallest_bucket_padding = (
             model_runner.server_args.prefill_cuda_graph_allow_smallest_bucket_padding
         )
+        self.enable_prefill_moe_padding_mask = getattr(
+            model_runner.server_args, "enable_prefill_moe_padding_mask", False
+        )
+        if self.enable_prefill_moe_padding_mask and getattr(
+            model_runner.model_config.hf_config, "model_type", None
+        ) not in ("qwen3_5_moe", "qwen3_5_moe_text"):
+            raise ValueError(
+                "prefill MoE padding mask currently supports Qwen3.5 MoE only"
+            )
 
         # --- runner bounds --------------------------------------------
         self.max_num_tokens = max(self.capture_num_tokens)
@@ -327,6 +336,7 @@ class PrefillCudaGraphRunner(BaseCudaGraphRunner):
             embed_dtype=self.model_runner.dtype,
             enable_mamba_track=self.mamba_track_enabled,
             enable_num_token_non_padded=enable_num_token_non_padded(),
+            enable_prefill_moe_padding_mask=self.enable_prefill_moe_padding_mask,
             require_gathered_buffer=require_gathered_buffer(model_runner.server_args),
             enable_prefill_cp=(
                 is_dsa_enable_prefill_cp() or is_mla_prefill_cp_enabled()

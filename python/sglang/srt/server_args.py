@@ -1845,6 +1845,11 @@ class ServerArgs:
         "Allow the smallest prefill CUDA graph bucket regardless of padding ratio.",
         NS("exec.graph"),
     ] = False
+    enable_prefill_moe_padding_mask: A[
+        bool,
+        "Mask padded prefill Graph rows from routed experts (experimental CUDA Qwen3.5 MoE TP1/EP1 Triton path).",
+        NS("exec.moe"),
+    ] = False
     cuda_graph_tc_compiler: A[
         Optional[Literal["eager", "inductor"]],
         "Compiler used by the tc_piecewise backend (currently only the prefill phase consumes it).",
@@ -4652,6 +4657,25 @@ class ServerArgs:
         self._apply_deepep_adjustments()
         self._apply_cuda_graph_disaggregation_roles()
         self._validate_cuda_graph_config()
+        if self.enable_prefill_moe_padding_mask and (
+            self.device != "cuda"
+            or self.tp_size != 1
+            or self.ep_size != 1
+            or self.pp_size != 1
+            or self.dp_size != 1
+            or self.enable_dp_attention
+            or self.enable_lora
+            or self.speculative_algorithm is not None
+            or self.quantization is not None
+            or self.enable_deterministic_inference
+            or self.enable_torch_compile
+            or self.moe_runner_backend not in ("auto", "triton")
+            or self.cuda_graph_config.prefill.backend != Backend.BREAKABLE
+        ):
+            raise ValueError(
+                "prefill MoE padding mask requires CUDA unquantized non-deterministic "
+                "breakable Graph, Triton, TP1/EP1/PP1/DP1, no LoRA/speculative/compile"
+            )
         # Warn on the final resolved config (not inside the compat cascade —
         # that path is skipped when the user explicitly sets the backend,
         # which is the only way to get 'full' for prefill today).

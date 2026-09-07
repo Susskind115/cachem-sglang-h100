@@ -16,6 +16,7 @@ from sglang.srt.layers.moe.moe_runner.base import (
     register_pre_permute,
 )
 from sglang.srt.layers.moe.utils import MoeRunnerBackend
+from sglang.srt.runtime_context import get_exec
 from sglang.srt.utils import is_cuda, is_gfx95_supported, is_hip
 
 if TYPE_CHECKING:
@@ -121,9 +122,11 @@ class TritonRunnerCore(MoeRunnerCore):
             _fused_moe_kernel_sequence,
         )
 
+        # Padding introduces -1 routes even when all experts are local.
         filter_expert = (
             self.config.num_experts is None
             or self.config.num_experts != self.config.num_local_experts
+            or get_exec().moe.enable_prefill_moe_padding_mask
         )
 
         out = _fused_moe_kernel_sequence(

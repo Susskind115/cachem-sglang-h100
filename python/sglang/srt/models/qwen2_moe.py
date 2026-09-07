@@ -218,6 +218,8 @@ class Qwen2MoeMLP(nn.Module):
 
 
 class Qwen2MoeSparseMoeBlock(nn.Module):
+    enable_prefill_moe_padding_mask: bool = False
+
     def __init__(
         self,
         layer_id: int,
@@ -232,6 +234,11 @@ class Qwen2MoeSparseMoeBlock(nn.Module):
         super().__init__()
         self.tp_size = get_parallel().tp_size
         self.layer_id = layer_id
+        self.enable_prefill_moe_padding_mask = getattr(
+            get_exec().moe, "enable_prefill_moe_padding_mask", False
+        )
+        if self.enable_prefill_moe_padding_mask and quant_config is not None:
+            raise ValueError("prefill MoE padding mask requires unquantized experts")
         self.alt_stream = alt_stream
         if self.tp_size > config.num_experts:
             raise ValueError(
@@ -266,6 +273,10 @@ class Qwen2MoeSparseMoeBlock(nn.Module):
 
         if self.enable_shared_expert_fusion:
             self.num_fused_shared_experts = self.num_shared_experts
+        if self.enable_prefill_moe_padding_mask and self.enable_shared_expert_fusion:
+            raise ValueError(
+                "prefill padding mask does not support fused shared experts yet"
+            )
 
         self.topk = TopK(
             top_k=config.num_experts_per_tok,
@@ -500,10 +511,16 @@ class Qwen2MoeSparseMoeBlock(nn.Module):
 
         return final_hidden_states
 
-    def _forward_router_experts(self, hidden_states: torch.Tensor):
+    def _forward_router_experts(
+        self,
+        hidden_states: torch.Tensor,
+        num_token_non_padded: Optional[torch.Tensor] = None,
+    ):
         # router_logits: (num_tokens, n_experts)
         router_logits, _ = self.gate(hidden_states)
-        topk_output = self.topk(hidden_states, router_logits)
+        topk_output = self.topk(
+            hidden_states, router_logits, num_token_non_padded=num_token_non_padded
+        )
         if self.enable_shared_expert_fusion and TopKOutputChecker.format_is_standard(
             topk_output
         ):
@@ -514,6 +531,7 @@ class Qwen2MoeSparseMoeBlock(nn.Module):
         self,
         hidden_states: torch.Tensor,
         use_fused_gate: bool = False,
+        num_token_non_padded: Optional[torch.Tensor] = None,
     ) -> torch.Tensor:
         current_stream = torch.cuda.current_stream()
         self.alt_stream.wait_stream(current_stream)
@@ -542,7 +560,9 @@ class Qwen2MoeSparseMoeBlock(nn.Module):
         # ===== END TO BE REFACTORED ====
 
         with torch.cuda.stream(self.alt_stream):
-            router_output = self._forward_router_experts(hidden_states)
+            router_output = self._forward_router_experts(
+                hidden_states, num_token_non_padded=num_token_non_padded
+            )
 
         current_stream.wait_stream(self.alt_stream)
 
@@ -563,6 +583,14 @@ class Qwen2MoeSparseMoeBlock(nn.Module):
         if get_moe_a2a_backend().is_deepep():
             return self._forward_deepep(hidden_states, forward_batch)
 
+        num_token_non_padded = (
+            forward_batch.num_token_non_padded
+            if self.enable_prefill_moe_padding_mask
+            and forward_batch is not None
+            and forward_batch.forward_mode.is_extend()
+            else None
+        )
+
         use_fused_gate = (
             self.shared_expert_gate is not None
             and not use_intel_amx_backend(self.shared_expert_gate)
@@ -582,13 +610,17 @@ class Qwen2MoeSparseMoeBlock(nn.Module):
             and not torch.compiler.is_compiling()
         ):
             final_hidden_states, shared_output = self.forward_normal_dual_stream(
-                hidden_states, use_fused_gate=use_fused_gate
+                hidden_states,
+                use_fused_gate=use_fused_gate,
+                num_token_non_padded=num_token_non_padded,
             )
         else:
             shared_output = self._forward_shared_experts(
                 hidden_states, apply_gate=not use_fused_gate
             )
-            final_hidden_states = self._forward_router_experts(hidden_states)
+            final_hidden_states = self._forward_router_experts(
+                hidden_states, num_token_non_padded=num_token_non_padded
+            )
 
         if shared_output is not None:
             if use_fused_gate:

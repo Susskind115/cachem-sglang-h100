@@ -256,9 +256,11 @@ def fused_experts(
     a1_q: Optional[torch.Tensor] = None,
 ):
     topk_weights, topk_ids, _ = topk_output
+    # Padding introduces -1 routes even when all experts are local.
     filter_expert = (
         moe_runner_config.num_experts is None
         or moe_runner_config.num_experts != moe_runner_config.num_local_experts
+        or get_exec().moe.enable_prefill_moe_padding_mask
     )
     if moe_runner_config.inplace:
         assert not moe_runner_config.no_combine, "no combine + inplace makes no sense"
