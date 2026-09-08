@@ -1343,7 +1343,7 @@ class ReplaySSMPrefixRuntime:
         prefix_length: int,
         sequence_length: int,
     ) -> ReplaySSMLogicalEdgeId | None:
-        """Match one pending Factor crossed by a long extend from a bound State."""
+        """Match a pending Factor contained in an extend from a bound State."""
         if (
             binding.compatibility is None
             or prefix_length != binding.node.token_length

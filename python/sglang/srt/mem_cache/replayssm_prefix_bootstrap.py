@@ -431,7 +431,11 @@ def build_replayssm_prefix_restore_requests(batch, model_runner):
                         token_ids=fill_ids,
                         target_length=capture_target,
                     )
-                elif not state_capture_pending and capture_target <= len(fill_ids):
+                if (
+                    capture_edge is None
+                    and not state_capture_pending
+                    and capture_target <= len(fill_ids)
+                ):
                     capture_edge = runtime.match_desired_segmented_factor_capture(
                         binding=binding,
                         token_ids=fill_ids,
