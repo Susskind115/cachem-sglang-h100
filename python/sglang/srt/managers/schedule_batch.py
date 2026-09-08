@@ -942,7 +942,7 @@ class Req(ReqDllmMixin):
         self.replayssm_seed_track_length: Optional[int] = None
         self.replayssm_seed_track_endpoint: bool = True
         self.replayssm_factor_capture_edge: Optional[Any] = None
-        self.replayssm_factor_capture_run: Optional[Any] = None
+        self.replayssm_factor_capture_run: Any | None = None
         self.replayssm_seed_restore_source_length: Optional[int] = None
         self.replayssm_factor_capture_length: Optional[int] = None
         self.replayssm_factor_capture_start: int = 0

@@ -174,18 +174,20 @@ def gdn_prefill_graph_forward(
 
     factor_args = {}
     if metadata.capture_pages is not None:
-        from sglang.srt.model_executor.gdn_factor_capture_graph import capture_graph_conv
+        from sglang.srt.model_executor.gdn_factor_capture_graph import (
+            capture_graph_conv,
+        )
 
         if factor_cache is None:
             raise ValueError("Factor capture Graph requires resident Factor buffers")
         capture_graph_conv(factor_cache, mixed_qkv, conv_pool, metadata)
-        factor_args = dict(
-            factor_d=factor_cache.replayssm_d,
-            factor_k=factor_cache.replayssm_k,
-            factor_g=factor_cache.replayssm_g,
-            factor_page_indices=metadata.capture_pages,
-            capture_factor_tokens=metadata.capture_pages.shape[1] * 16,
-        )
+        factor_args = {
+            "factor_d": factor_cache.replayssm_d,
+            "factor_k": factor_cache.replayssm_k,
+            "factor_g": factor_cache.replayssm_g,
+            "factor_page_indices": metadata.capture_pages,
+            "capture_factor_tokens": metadata.capture_pages.shape[1] * 16,
+        }
     convolved = causal_conv1d_fn(
         mixed_qkv.T,
         conv_weights,

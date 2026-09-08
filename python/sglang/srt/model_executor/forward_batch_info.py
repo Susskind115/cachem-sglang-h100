@@ -870,7 +870,9 @@ class ForwardBatch(ForwardBatchDeepSeekMHAMixin):
                 mamba_factor_capture_tokens = capture_len
         mamba_factor_capture_page_indices = None
         if len(batch.reqs) == 1 and getattr(batch.reqs[0], "replayssm_factor_capture_run", None) is not None:
-            from sglang.srt.mem_cache.replayssm_prefix_capture import allocate_capture_run
+            from sglang.srt.mem_cache.replayssm_prefix_capture import (
+                allocate_capture_run,
+            )
 
             mamba_factor_capture_page_indices = allocate_capture_run(
                 batch.reqs[0], model_runner.req_to_token_pool

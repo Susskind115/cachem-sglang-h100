@@ -2188,7 +2188,9 @@ class HybridReqToTokenPool(ReqToTokenPool):
         self.free_mamba_ping_pong_buffer(req)
         self.release_replayssm_seed_track_slot(req)
         if getattr(self, "_replayssm_capture_runs", None):
-            from sglang.srt.mem_cache.replayssm_prefix_capture import release_capture_run
+            from sglang.srt.mem_cache.replayssm_prefix_capture import (
+                release_capture_run,
+            )
 
             release_capture_run(req, self)
         if self.req_index_to_replayssm_factor_page_mapping is not None:

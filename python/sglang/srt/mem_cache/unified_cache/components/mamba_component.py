@@ -974,7 +974,9 @@ class MambaComponent(TreeComponent):
                     self.cache.req_to_token_pool.release_replayssm_seed_track_slot(req)
             if binding is not None:
                 if getattr(req, "replayssm_factor_capture_run", None) is not None:
-                    from sglang.srt.mem_cache.replayssm_prefix_capture import finish_capture_run
+                    from sglang.srt.mem_cache.replayssm_prefix_capture import (
+                        finish_capture_run,
+                    )
 
                     binding = finish_capture_run(
                         req, self.cache.req_to_token_pool, runtime, binding
