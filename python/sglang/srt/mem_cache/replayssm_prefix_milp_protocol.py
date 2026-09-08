@@ -80,9 +80,12 @@ class ReplaySSMLatencyV3Model:
     state_admission_ms: float | None = None
     factor_admission_ms: float | None = None
     state_backfill_ms: float | None = None
+    execution_recompute_ramp_tokens: int = 0
 
     def __post_init__(self) -> None:
         suffixes = [suffix for suffix, _latency in self.endpoint_state_ms]
+        if self.execution_recompute_ramp_tokens < 0:
+            raise ValueError("recompute ramp length must be non-negative")
         if not suffixes or len(suffixes) != len(set(suffixes)):
             raise ValueError("latency_v3 endpoint State suffixes must be unique")
         if min(suffixes) < 0 or self.max_state_recovery_tokens < 16:
@@ -396,7 +399,7 @@ def estimate_profile_latency(
 
 
 def latency_v3_execution_features(
-    buckets, *, recovery_tokens, factor_tokens, new_tokens
+    buckets, *, recovery_tokens, factor_tokens, new_tokens, recompute_ramp_tokens=0
 ):
     """Price the actual normal-prefill body and graph-outside recovery work."""
     active = recovery_tokens - factor_tokens + new_tokens
@@ -411,7 +414,10 @@ def latency_v3_execution_features(
         + (
             float(factor_tokens > 0),
             float(math.ceil(factor_tokens / 16)),
-            float(recovery_tokens > factor_tokens),
+            (
+                min(max(0, recovery_tokens - factor_tokens) / recompute_ramp_tokens, 1.0)
+                if recompute_ramp_tokens else float(recovery_tokens > factor_tokens)
+            ),
         )
     )
 
@@ -438,6 +444,7 @@ def estimate_latency_v3(
             recovery_tokens=recovery_tokens,
             factor_tokens=factor_tokens,
             new_tokens=new_tokens,
+            recompute_ramp_tokens=model.execution_recompute_ramp_tokens,
         )
         if features is not None:
             return max(

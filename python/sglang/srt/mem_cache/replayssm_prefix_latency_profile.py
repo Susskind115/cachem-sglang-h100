@@ -73,6 +73,7 @@ def load_replayssm_latency_v3_model(path: str) -> ReplaySSMLatencyV3Model:
             )
         ),
         execution_max_factor_tokens=int(raw.get("execution_max_factor_tokens", 0)),
+        execution_recompute_ramp_tokens=int(raw.get("execution_recompute_ramp_tokens", 0)),
         state_admission_ms=raw.get("state_admission_ms"),
         factor_admission_ms=raw.get("factor_admission_ms"),
         state_backfill_ms=raw.get("state_backfill_ms"),
