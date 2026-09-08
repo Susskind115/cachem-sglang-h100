@@ -2073,6 +2073,10 @@ class ReplaySSMPrefixRuntime:
         self._last_access.clear()
         self._restore_index_epoch = -1
         self._restore_indexes.clear()
+        # Catalog clear restarts its epoch while replica generations advance.
+        # A later snapshot with the same epoch must not reuse an old handle.
+        self._binding_path_epoch = -1
+        self._binding_paths.clear()
         self._pending_restore_measurements.clear()
         self._state_binding_is_endpoint.clear()
         for key in self._telemetry:
