@@ -40,8 +40,11 @@ class ReplaySSMModelRestoreRequest:
     factor_native_spans: tuple[ReplaySSMFactorSpan, ...] = ()
     async_factor_initial: bool = False
     selected_recovery: bool = False
+    forward_state_capture: bool = False
 
     def __post_init__(self) -> None:
+        if self.forward_state_capture and not self.selected_recovery:
+            raise ValueError("forward State capture requires selected recovery")
         if self.active_slot < 1 or self.req_pool_index < 0:
             raise ValueError("restore request has an invalid request or State slot")
         if self.token_ids.ndim != 1 or self.kv_indices.ndim != 1:

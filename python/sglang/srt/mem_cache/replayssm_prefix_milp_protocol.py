@@ -602,6 +602,39 @@ def evaluate_latency_candidate(
     )
 
 
+def latency_candidate_samples(cluster, candidate, **kwargs):
+    """Return predicted request latencies with their forecast probability mass."""
+    if candidate.namespace != cluster.namespace:
+        raise ValueError("MILP candidate belongs to another cluster")
+    return tuple(
+        (
+            select_latency_recovery(target, suffix, candidate, **kwargs).expected_latency_ms,
+            demand,
+        )
+        for target, suffix, demand in _request_targets(cluster)
+    )
+
+
+def weighted_latency_quantile(samples, quantile=0.95):
+    if not 0 < quantile <= 1:
+        raise ValueError("latency quantile must be in (0, 1]")
+    samples = tuple(samples)
+    if any(
+        not math.isfinite(latency) or not math.isfinite(mass) or mass < 0
+        for latency, mass in samples
+    ):
+        raise ValueError("latency samples must be finite with nonnegative mass")
+    total = sum(mass for _, mass in samples)
+    if total <= 0:
+        return 0.0
+    cumulative = 0.0
+    for latency, mass in sorted(samples):
+        cumulative += mass
+        if cumulative >= quantile * total:
+            return latency
+    return max(latency for latency, _ in samples)
+
+
 def state_needs_backfill(
     prefix, current_states, current_factors, state_stride_tokens=64
 ):
@@ -618,7 +651,16 @@ def state_needs_backfill(
         endpoint for endpoint in endpoints if prefix[: len(endpoint)] == endpoint
     ]
     source = max(ancestors, key=len, default=())
-    return bool(len(source) % state_stride_tokens)
+    if not len(source) % state_stride_tokens:
+        return False
+    # A future checkpoint can be captured by replaying the upcoming prefill
+    # from a READY aligned State. Covered historical checkpoints stay rejected
+    # by the descendant check above.
+    return not any(
+        not len(state) % state_stride_tokens
+        and prefix[: len(state)] == state
+        for state in current_states
+    )
 
 
 def normalize_milp_forecast(clusters, horizon_hits):

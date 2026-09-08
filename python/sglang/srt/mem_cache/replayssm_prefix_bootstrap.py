@@ -173,6 +173,59 @@ def _select_binding_recovery(
     ):
         return None
     req = batch.reqs[0]
+    capture_source = getattr(req, "replayssm_seed_restore_source_length", None)
+    if capture_source is not None and getattr(
+        req, "replayssm_seed_track_length", None
+    ) is not None:
+        from sglang.srt.mem_cache.replayssm_prefix_milp_protocol import (
+            ReplaySSMLatencyRecoveryOption,
+        )
+
+        boundary = req.replayssm_seed_track_length
+        if not (
+            0 < capture_source <= len(token_ids) < boundary < len(req.get_fill_ids())
+        ):
+            raise ValueError(
+                "forward State capture must be strictly after the cached prefix"
+            )
+        if capture_source % 64 or boundary % 64:
+            raise ValueError("forward State capture requires an aligned source and target")
+        allocator = getattr(model_runner, "token_to_kv_pool_allocator", None)
+        required = len(token_ids) - capture_source
+        custom = getattr(getattr(req, "sampling_params", None), "custom_params", None)
+        legacy_requested = (
+            getattr(
+                model_runner.server_args, "linear_replayssm_planner_recovery_probe", False
+            )
+            and isinstance(custom, dict)
+            and custom.get("replayssm_recovery_mode") == "legacy"
+        )
+        enough = not legacy_requested and (
+            allocator is None
+            or allocator.available_size()
+            >= (required + allocator.page_size - 1)
+            // allocator.page_size
+            * allocator.page_size
+        )
+        source_prefix = tuple(token_ids[:capture_source])
+        selected = (
+            runtime.compile_selected_recovery(
+                binding,
+                option=ReplaySSMLatencyRecoveryOption(source_prefix, source_prefix, 0.0),
+                token_ids=token_ids,
+                costs=_restore_costs(model_runner, policy_name),
+            )
+            if enough
+            else None
+        )
+        if selected is None:
+            model_runner.req_to_token_pool.release_replayssm_seed_track_slot(req)
+            req.replayssm_seed_track_length = None
+            req.replayssm_seed_restore_source_length = None
+            batch.mamba_track_indices = None
+            batch.mamba_track_mask = None
+            batch.mamba_track_seqlens = None
+        return selected
     if (
         getattr(req, "replayssm_seed_track_length", None) is not None
         or getattr(req, "replayssm_segmented_factor_capture_edge", None) is not None
@@ -432,6 +485,11 @@ def build_replayssm_prefix_restore_requests(batch, model_runner):
                             else ()
                         ),
                         selected_recovery=selected is not None,
+                        forward_state_capture=(
+                            selected is not None
+                            and getattr(req, "replayssm_seed_restore_source_length", None)
+                            is not None
+                        ),
                     )
                 )
                 continue
@@ -635,7 +693,19 @@ def apply_replayssm_mixed_prefix_extend(forward_batch, batch, model_runner) -> N
         raise RuntimeError("ReplaySSM mixed prefix extend does not support input embeds")
     if forward_batch.global_num_tokens_cpu is not None:
         raise RuntimeError("ReplaySSM mixed prefix extend does not support DP attention")
-    if getattr(request, "selected_recovery", False):
+    forward_state_capture = getattr(request, "forward_state_capture", False)
+    if forward_state_capture:
+        req = batch.reqs[0]
+        boundary = getattr(req, "replayssm_seed_track_length", None)
+        if (
+            boundary is None
+            or boundary <= attention_prefix
+            or start % 64
+            or boundary % 64
+            or getattr(req, "replayssm_factor_capture_edge", None) is not None
+        ):
+            raise RuntimeError("invalid forward State capture rewind")
+    elif getattr(request, "selected_recovery", False):
         req = batch.reqs[0]
         if (
             getattr(req, "replayssm_seed_track_length", None) is not None
@@ -646,7 +716,7 @@ def apply_replayssm_mixed_prefix_extend(forward_batch, batch, model_runner) -> N
         forward_batch.mamba_track_indices = None
         forward_batch.mamba_track_mask = None
         forward_batch.mamba_track_seqlens = None
-    if any(
+    if not forward_state_capture and any(
         value is not None
         for value in (
             forward_batch.mamba_track_indices,
@@ -724,7 +794,9 @@ def apply_replayssm_mixed_prefix_extend(forward_batch, batch, model_runner) -> N
     forward_batch.replayssm_mixed_extend_start_length = start
     forward_batch.replayssm_mixed_extend_attention_prefix_length = attention_prefix
     forward_batch.replayssm_selected_graph_eligible = bool(
-        getattr(request, "selected_recovery", False) and not factor_spans
+        getattr(request, "selected_recovery", False)
+        and not factor_spans
+        and not forward_state_capture
     )
     runtime = model_runner.req_to_token_pool.replayssm_prefix_runtime
     replay_tokens = attention_prefix - start

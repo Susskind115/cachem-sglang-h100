@@ -942,6 +942,7 @@ class Req(ReqDllmMixin):
         self.replayssm_seed_track_length: Optional[int] = None
         self.replayssm_seed_track_endpoint: bool = True
         self.replayssm_factor_capture_edge: Optional[Any] = None
+        self.replayssm_seed_restore_source_length: Optional[int] = None
         self.replayssm_factor_capture_length: Optional[int] = None
         self.replayssm_factor_capture_start: int = 0
         self.replayssm_factor_capture_origin: Optional[Any] = None
@@ -1713,6 +1714,7 @@ class Req(ReqDllmMixin):
         self.replayssm_seed_track_length = None
         self.replayssm_seed_track_endpoint = True
         self.replayssm_factor_capture_edge = None
+        self.replayssm_seed_restore_source_length = None
         self.replayssm_factor_capture_length = None
         self.replayssm_factor_capture_start = 0
         self.replayssm_factor_capture_origin = None
@@ -2768,6 +2770,8 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
     def _replayssm_planner_seed_prepare_for_extend(
         self, req: Req, *, seq_len: int, prefix_len: int
     ) -> _MambaRadixCacheV2TrackEntry:
+        req.replayssm_seed_restore_source_length = None
+        capture_source = None
         server_args = get_server_args()
         state_stride = (
             server_args.linear_replayssm_prefix_state_stride
@@ -2837,12 +2841,18 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
         binding_length = -1 if binding is None else binding.node.token_length
         if boundary is None or boundary <= binding_length or boundary <= prefix_len:
             return _MambaRadixCacheV2TrackEntry(False, active_index, seq_len)
-        if (
-            getattr(server_args, "linear_replayssm_planner_recovery_mode", "legacy")
-            == "selected"
-            and (boundary - prefix_len) % 64
-        ):
-            return _MambaRadixCacheV2TrackEntry(False, active_index, seq_len)
+        if (boundary - prefix_len) % 64:
+            if (
+                getattr(server_args, "linear_replayssm_planner_recovery_mode", "legacy")
+                != "selected"
+            ):
+                return _MambaRadixCacheV2TrackEntry(False, active_index, seq_len)
+            source = runtime.aligned_forward_capture_source(
+                binding=binding, token_ids=req.get_fill_ids(), boundary=boundary
+            )
+            if source is None or (boundary - source) % 64:
+                return _MambaRadixCacheV2TrackEntry(False, active_index, seq_len)
+            capture_source = source
         should_capture = getattr(
             getattr(runtime, "online_planner", None), "should_capture_seed", None
         )
@@ -2854,6 +2864,7 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
         if track_index is None:
             return _MambaRadixCacheV2TrackEntry(False, active_index, seq_len)
         req.replayssm_seed_track_length = boundary
+        req.replayssm_seed_restore_source_length = capture_source
         req.replayssm_seed_track_endpoint = endpoint
         # An aligned non-final boundary must select the intermediate h checkpoint,
         # not the request's final recurrent State.

@@ -25,6 +25,8 @@ from sglang.srt.mem_cache.replayssm_prefix_milp_protocol import (
     select_latency_recovery,
     normalize_milp_forecast,
     state_needs_backfill,
+    latency_candidate_samples,
+    weighted_latency_quantile,
 )
 from sglang.srt.mem_cache.replayssm_prefix_milp_worker import (
     ReplaySSMMILPWorkerClient,
@@ -53,6 +55,9 @@ def _prefix_hash(token_ids: tuple[int, ...]) -> str:
 
 @dataclass
 class ReplaySSMClusterOnlineTelemetry:
+    milp_predicted_tail_guard_rejections: int = 0
+    milp_last_current_p95_ms: float = 0.0
+    milp_last_candidate_p95_ms: float = 0.0
     opportunities: int = 0
     entries: int = 0
     lexical_only_entries: int = 0
@@ -1377,6 +1382,12 @@ class ReplaySSMClusterOnlinePlannerRuntime:
             self.telemetry.milp_net_benefit_guard_rejections += 1
             self.telemetry.milp_last_guard_reason = "net_benefit_guard"
             return
+        if self.config.milp_recovery_mode == "selected" and (
+            self._predicted_tail_regresses(current_snapshots, candidate_by_namespace)
+        ):
+            self.telemetry.milp_predicted_tail_guard_rejections += 1
+            self.telemetry.milp_last_guard_reason = "predicted_p95_guard"
+            return
         self.telemetry.milp_last_guard_reason = "accepted"
         if self._milp_authoritative:
             self._apply_milp_authoritative(current_snapshots, candidate_by_namespace)
@@ -1412,6 +1423,32 @@ class ReplaySSMClusterOnlinePlannerRuntime:
             and factors <= self.config.hbm_factor_budget_bytes
             and states + factors <= self.config.hbm_budget_bytes
         )
+
+    def _predicted_tail_regresses(self, snapshots, candidates):
+        """Guard forecast P95 before mutation; this is not a statistical SLO guarantee."""
+        current, proposed = [], []
+        kwargs = dict(
+            profile=self.config.milp_latency_profile,
+            state_load_ms=self.config.state_hbm_ms,
+            joint_recompute_ms_per_token=self.config.milp_joint_recompute_ms_per_token,
+            latency_v3_model=self.config.milp_latency_v3_model,
+            allow_factor_early_stop=True,
+        )
+        for snapshot in snapshots:
+            incumbent = ReplaySSMMILPClusterCandidate(
+                snapshot.namespace,
+                snapshot.current_state_prefixes,
+                snapshot.current_factor_edges,
+            )
+            current.extend(latency_candidate_samples(snapshot, incumbent, **kwargs))
+            proposed.extend(
+                latency_candidate_samples(snapshot, candidates[snapshot.namespace], **kwargs)
+            )
+        before = weighted_latency_quantile(current)
+        after = weighted_latency_quantile(proposed)
+        self.telemetry.milp_last_current_p95_ms = before
+        self.telemetry.milp_last_candidate_p95_ms = after
+        return after > before * 1.03
 
     def _selected_admission_costs(self):
         model = self.config.milp_latency_v3_model

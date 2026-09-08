@@ -940,6 +940,10 @@ class MambaComponent(TreeComponent):
                 binding is None or track_length > binding.node.token_length
             )
             if should_advance_seed and runtime is not None and track_index is not None:
+                # Forward has completed and owns a private active State. A
+                # full prefix State pool may need to retire this request's old
+                # cache source before publishing the captured replacement.
+                self._release_consumed_planner_state_lock(req)
                 token_ids = (req.origin_input_ids + req.output_ids)[:token_ids_len]
                 previous_binding = binding
                 try:
@@ -1175,6 +1179,22 @@ class MambaComponent(TreeComponent):
                 )
             insert_params.mamba_value = mamba_value_donated
             return cache_len
+
+    def _release_consumed_planner_state_lock(self, req) -> None:
+        """Release only this request's consumed State lock, keeping KV pinned."""
+        node = self.tree_core.node_by_id(req.last_node)
+        ct = self.component_type
+        skipped = getattr(req, "skip_lock_node_ids", None) or {}
+        if node is self.tree_core.root_node or node.id in skipped.get(ct, ()):
+            return
+        self.release_component_lock(
+            node, DecLockRefParams(skip_lock_node_ids=skipped)
+        )
+        # The ordinary request cleanup must not release this lock a second
+        # time, especially if another request still owns the same State.
+        skipped = {kind: set(ids) for kind, ids in skipped.items()}
+        skipped.setdefault(ct, set()).add(node.id)
+        req.skip_lock_node_ids = skipped
 
     def cleanup_after_caching_req(
         self,

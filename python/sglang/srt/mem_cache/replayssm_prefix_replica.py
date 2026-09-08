@@ -927,6 +927,28 @@ class ReplaySSMPrefixRuntime:
         attach(controller)
         return True
 
+    def aligned_forward_capture_source(self, *, binding, token_ids, boundary):
+        """Find a READY aligned ancestor for a strictly future State capture."""
+        if binding is None or boundary <= binding.node.token_length:
+            return None
+        matches = []
+        for record in self._catalog.snapshot().records:
+            node = record.logical_id
+            if (
+                record.handle.kind == ReplaySSMReplicaKind.STATE
+                and record.handle.tier == ReplaySSMReplicaTier.HBM
+                and record.compatibility == binding.compatibility
+                and node.namespace == binding.node.namespace
+                and node.token_length <= binding.node.token_length
+                and self.block.is_state_candidate(node)
+                and node.prefix_hash
+                == hashlib.sha256(
+                    array("q", token_ids[: node.token_length]).tobytes()
+                ).hexdigest()
+            ):
+                matches.append(node.token_length)
+        return max(matches, default=None)
+
     def capture_state(
         self,
         *,
