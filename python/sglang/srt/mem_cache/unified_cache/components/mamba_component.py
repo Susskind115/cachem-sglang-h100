@@ -943,7 +943,11 @@ class MambaComponent(TreeComponent):
                 # Forward has completed and owns a private active State. A
                 # full prefix State pool may need to retire this request's old
                 # cache source before publishing the captured replacement.
-                self._release_consumed_planner_state_lock(req)
+                if (
+                    getattr(get_server_args(), "linear_replayssm_planner_recovery_mode", "legacy")
+                    == "selected"
+                ):
+                    self._release_consumed_planner_state_lock(req)
                 token_ids = (req.origin_input_ids + req.output_ids)[:token_ids_len]
                 previous_binding = binding
                 try:
