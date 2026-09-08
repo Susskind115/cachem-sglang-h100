@@ -1396,7 +1396,7 @@ class ReplaySSMPrefixRuntime:
                 candidates.append(edge)
         return min(candidates, key=lambda edge: edge.child.token_length, default=None)
 
-    def prepare_factor_capture(self, req, edge, *, prefix_length):
+    def prepare_factor_capture(self, req, edge, *, prefix_length, max_pages=1):
         """Attach the capture window and numerical provenance before batch creation."""
         origin = None
         start = 0
@@ -1420,6 +1420,21 @@ class ReplaySSMPrefixRuntime:
         req.replayssm_factor_capture_length = edge.token_length
         req.replayssm_factor_capture_start = start
         req.replayssm_factor_capture_origin = origin
+        req.replayssm_factor_capture_run = None
+        if max_pages > 1 and not self.canonical_factor_groups:
+            from sglang.srt.mem_cache.replayssm_prefix_capture import plan_capture_run
+
+            binding = req.replayssm_prefix_state_binding
+            layout = self.desired_store.get(edge.parent.namespace, binding.compatibility)
+            ready = {
+                record.logical_id for record in self.snapshot().records
+                if record.handle.kind == ReplaySSMReplicaKind.FACTOR
+                and record.compatibility == binding.compatibility
+            }
+            run = plan_capture_run(layout, edge, req.get_fill_ids(), ready, max_pages)
+            if run is not None:
+                req.replayssm_factor_capture_run = run
+                req.replayssm_factor_capture_length = run.token_length
 
     def offer_factor_block(
         self,

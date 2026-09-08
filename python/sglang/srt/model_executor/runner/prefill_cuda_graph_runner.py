@@ -295,6 +295,9 @@ class PrefillCudaGraphRunner(BaseCudaGraphRunner):
             model_runner.server_args, "enable_prefill_gdn_graph", False
         )
         self.gdn_graph_metadata = {}
+        self.enable_prefill_factor_capture_graph = getattr(
+            model_runner.server_args, "enable_prefill_factor_capture_graph", False
+        )
         self.enable_prefill_mha_graph = getattr(
             model_runner.server_args, "enable_prefill_mha_graph", False
         )
@@ -357,7 +360,11 @@ class PrefillCudaGraphRunner(BaseCudaGraphRunner):
             )
             for bucket in self.capture_num_tokens:
                 metadata = GDNPrefillGraphMetadata.allocate(
-                    bucket, self.gdn_graph_max_requests, self.device
+                    bucket, self.gdn_graph_max_requests, self.device,
+                    capture_max_pages=(
+                        model_runner.server_args.linear_replayssm_prefix_capture_max_pages
+                        if self.enable_prefill_factor_capture_graph else 0
+                    ),
                 )
                 self.gdn_graph_metadata[bucket] = metadata
                 self.gdn_graph_stats["metadata_bytes"] += sum(
@@ -1234,7 +1241,8 @@ class PrefillCudaGraphRunner(BaseCudaGraphRunner):
             )
 
             reason = gdn_graph_ineligible_reason(
-                forward_batch, self.gdn_graph_max_requests
+                forward_batch, self.gdn_graph_max_requests,
+                allow_factor_capture=getattr(self, "enable_prefill_factor_capture_graph", False),
             )
             if reason:
                 counts = self.gdn_graph_stats["fallbacks"]
@@ -1788,6 +1796,10 @@ class PrefillCudaGraphRunner(BaseCudaGraphRunner):
                 forward_batch.extend_seq_lens_cpu,
                 self.model_runner.attn_backend.linear_attn_backend.forward_metadata.mamba_cache_indices,
                 forward_batch.extend_prefix_lens_cpu,
+                capture_pages=(
+                    self.model_runner.attn_backend.linear_attn_backend.forward_metadata.replayssm_factor_page_indices
+                    if forward_batch.mamba_factor_capture_tokens is not None else None
+                ),
             )
             static_forward_batch.gdn_prefill_graph_metadata = metadata
 

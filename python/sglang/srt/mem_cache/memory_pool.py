@@ -2187,6 +2187,10 @@ class HybridReqToTokenPool(ReqToTokenPool):
         # cleanup paths leak-free even if no physical state was ever materialized.
         self.free_mamba_ping_pong_buffer(req)
         self.release_replayssm_seed_track_slot(req)
+        if getattr(self, "_replayssm_capture_runs", None):
+            from sglang.srt.mem_cache.replayssm_prefix_capture import release_capture_run
+
+            release_capture_run(req, self)
         if self.req_index_to_replayssm_factor_page_mapping is not None:
             req_idx = int(req.req_pool_idx)
             page = self._replayssm_factor_page_by_req[req_idx]
@@ -2216,6 +2220,7 @@ class HybridReqToTokenPool(ReqToTokenPool):
                 self.replayssm_virtual_state_store.clear()
                 self.replayssm_recovery_bundle_pool.clear()
             self.replayssm_factor_page_allocator.clear()
+            self._replayssm_capture_runs = {}
         if self.req_index_to_replayssm_factor_page_mapping is not None:
             self.req_index_to_replayssm_factor_page_mapping.zero_()
             self._replayssm_factor_page_by_req[:] = [-1] * len(

@@ -942,6 +942,7 @@ class Req(ReqDllmMixin):
         self.replayssm_seed_track_length: Optional[int] = None
         self.replayssm_seed_track_endpoint: bool = True
         self.replayssm_factor_capture_edge: Optional[Any] = None
+        self.replayssm_factor_capture_run: Optional[Any] = None
         self.replayssm_seed_restore_source_length: Optional[int] = None
         self.replayssm_factor_capture_length: Optional[int] = None
         self.replayssm_factor_capture_start: int = 0
@@ -2822,7 +2823,10 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
                 and factor_edge.token_length
                 <= getattr(server_args, "linear_replayssm_cache_len", 0)
             ):
-                runtime.prepare_factor_capture(req, factor_edge, prefix_length=prefix_len)
+                runtime.prepare_factor_capture(
+                    req, factor_edge, prefix_length=prefix_len,
+                    max_pages=getattr(server_args, "linear_replayssm_prefix_capture_max_pages", 1),
+                )
                 return _MambaRadixCacheV2TrackEntry(False, active_index, seq_len)
             scratch = self.req_to_token_pool.alloc_replayssm_seed_track_slot(req)
             if scratch is not None:

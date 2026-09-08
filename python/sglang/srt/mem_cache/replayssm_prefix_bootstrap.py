@@ -358,6 +358,7 @@ def build_replayssm_prefix_restore_requests(batch, model_runner):
     requests = []
     for req in batch.reqs:
         req.replayssm_factor_capture_edge = None
+        req.replayssm_factor_capture_run = None
         req.replayssm_factor_capture_length = None
         req.replayssm_factor_capture_start = 0
         req.replayssm_factor_capture_origin = None
@@ -438,7 +439,10 @@ def build_replayssm_prefix_restore_requests(batch, model_runner):
                         sequence_length=capture_target,
                     )
                 if capture_edge is not None:
-                    runtime.prepare_factor_capture(req, capture_edge, prefix_length=target_length)
+                    runtime.prepare_factor_capture(
+                        req, capture_edge, prefix_length=target_length,
+                        max_pages=getattr(model_runner.server_args, "linear_replayssm_prefix_capture_max_pages", 1),
+                    )
                 selected = None
                 if capture_edge is None:
                     try:

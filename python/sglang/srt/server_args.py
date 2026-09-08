@@ -1865,6 +1865,11 @@ class ServerArgs:
         "Capture ordinary dense-State Qwen3.5 GDN inside breakable prefill graphs (experimental, CUDA TP1).",
         NS("exec.graph"),
     ] = False
+    enable_prefill_factor_capture_graph: A[
+        bool,
+        "Capture planned Factor pages inside ordinary BS1 GDN prefill graphs.",
+        NS("exec.features"),
+    ] = False
     cuda_graph_tc_compiler: A[
         Optional[Literal["eager", "inductor"]],
         "Compiler used by the tc_piecewise backend (currently only the prefill phase consumes it).",
@@ -2708,6 +2713,11 @@ class ServerArgs:
         "Active-request and staging Factor pages are accounted separately.",
         NS("exec.mamba"),
     ] = None
+    linear_replayssm_prefix_capture_max_pages: A[
+        int,
+        "Maximum contiguous desired Factor pages captured by one natural prefill (1-3).",
+        NS("exec.mamba"),
+    ] = 1
     linear_replayssm_prefix_hbm_state_ratio: A[
         float,
         "Target State share when partitioning the physical HBM prefix budget.",
@@ -4672,6 +4682,15 @@ class ServerArgs:
         self._apply_deepep_adjustments()
         self._apply_cuda_graph_disaggregation_roles()
         self._validate_cuda_graph_config()
+        if getattr(self, "enable_prefill_factor_capture_graph", False) and (
+            not self.enable_prefill_gdn_graph
+            or self.linear_replayssm_cache_len != 16
+            or not self.enable_linear_replayssm_prefix_runtime
+            or not self.linear_replayssm_chunk_factor_capture
+            or self.linear_replayssm_canonical_factor_groups
+            or self.max_running_requests != 1
+        ):
+            raise ValueError("Factor capture Graph requires BS1 ordinary Planner chunk capture and GDN Graph")
         if getattr(self, "enable_prefill_mha_graph", False) and (
             not self.enable_prefill_gdn_graph or self.max_running_requests != 1
         ):
@@ -6812,6 +6831,17 @@ class ServerArgs:
                 if self.linear_replayssm_prefix_state_stride is not None
                 else self.mamba_cache_chunk_size
             )
+            capture_pages = getattr(self, "linear_replayssm_prefix_capture_max_pages", 1)
+            if capture_pages not in (1, 2, 3):
+                raise ValueError("natural prefix capture supports one to three pages")
+            if capture_pages > 1 and (
+                not self.linear_replayssm_chunk_factor_capture
+                or self.linear_replayssm_canonical_factor_groups
+                or self.max_running_requests != 1
+                or self.linear_attn_prefill_backend != "triton"
+                or self.linear_replayssm_cache_len != 16
+            ):
+                raise ValueError("multi-page natural capture requires BS1 ordinary chunk capture with Factor16")
             if prefix_block_size < 1:
                 raise ValueError(
                     "--linear-replayssm-prefix-block-size must be positive."

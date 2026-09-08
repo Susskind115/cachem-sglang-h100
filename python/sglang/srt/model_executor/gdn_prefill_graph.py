@@ -5,7 +5,7 @@ from dataclasses import dataclass
 import torch
 
 
-def gdn_graph_ineligible_reason(batch, max_requests):
+def gdn_graph_ineligible_reason(batch, max_requests, allow_factor_capture=False):
     if not batch.forward_mode.is_extend() or batch.spec_info is not None:
         return "forward_mode"
     if batch.batch_size > max_requests:
@@ -18,6 +18,8 @@ def gdn_graph_ineligible_reason(batch, max_requests):
         "replayssm_segmented_factor_capture_requests",
         "replayssm_factor_initial_ready_event",
     ):
+        if field == "mamba_factor_capture_tokens" and allow_factor_capture:
+            continue
         if getattr(batch, field, None) is not None:
             return field
     if getattr(batch, "replayssm_prefix_recompute", False):
@@ -31,6 +33,15 @@ def gdn_graph_ineligible_reason(batch, max_requests):
         or any(length <= 0 for length in lengths)
     ):
         return "sequence_lengths"
+    capture = getattr(batch, "mamba_factor_capture_tokens", None)
+    if capture is not None and allow_factor_capture and (
+        batch.batch_size != 1
+        or not getattr(batch, "mamba_factor_capture_update_state", False)
+        or getattr(batch, "mamba_factor_capture_start", 0)
+        or getattr(batch, "mamba_factor_capture_g_prefix", False)
+        or not 0 < capture <= lengths[0]
+    ):
+        return "factor_capture_shape"
     return None
 
 
@@ -44,9 +55,12 @@ class GDNPrefillGraphMetadata:
     chunk_indices: torch.Tensor
     chunk_offsets: torch.Tensor
     output_chunk_indices: torch.Tensor
+    capture_pages: torch.Tensor | None = None
 
     @classmethod
-    def allocate(cls, capacity, max_requests, device):
+    def allocate(cls, capacity, max_requests, device, capture_max_pages=0):
+        if capture_max_pages and max_requests != 1:
+            raise ValueError("Factor capture Graph currently supports one request")
         if capacity < 1 or max_requests < 1:
             raise ValueError("GDN graph capacities must be positive")
         output_tile = min(64, max(16, 1 << (capacity - 1).bit_length()))
@@ -62,6 +76,8 @@ class GDNPrefillGraphMetadata:
             torch.full((chunks, 2), -1, dtype=torch.int32, device=device),
             torch.zeros(max_requests + 1, dtype=torch.int32, device=device),
             torch.full((output_chunks, 2), -1, dtype=torch.int32, device=device),
+            torch.zeros((max_requests, min(capture_max_pages, (capacity + 15) // 16)), dtype=torch.int32, device=device)
+            if capture_max_pages else None,
         )
 
     def tensors(self):
@@ -72,9 +88,9 @@ class GDNPrefillGraphMetadata:
             self.chunk_indices,
             self.chunk_offsets,
             self.output_chunk_indices,
-        )
+        ) + ((self.capture_pages,) if self.capture_pages is not None else ())
 
-    def fill(self, lengths, state_indices, prefix_lengths):
+    def fill(self, lengths, state_indices, prefix_lengths, capture_pages=None):
         lengths = tuple(int(length) for length in lengths)
         if (
             not lengths
@@ -88,6 +104,13 @@ class GDNPrefillGraphMetadata:
             raise ValueError("GDN graph requires positive valid sequence lengths")
         if state_indices.numel() != len(lengths):
             raise ValueError("GDN graph State indices must match requests")
+        if self.capture_pages is not None:
+            self.capture_pages.zero_()
+            if capture_pages is not None:
+                pages = capture_pages.reshape(len(lengths), -1)
+                if len(lengths) != 1 or pages.shape[1] > self.capture_pages.shape[1]:
+                    raise ValueError("Factor capture metadata exceeds its Graph capacity")
+                self.capture_pages[:len(lengths), :pages.shape[1]].copy_(pages)
         ends = [0]
         offsets = [0]
         chunks = []
@@ -139,6 +162,7 @@ def gdn_prefill_graph_forward(
     head_q_dim,
     head_k_dim,
     head_v_dim,
+    factor_cache=None,
 ):
     from sglang.kernels.ops.attention.fla.chunk import chunk_gated_delta_rule_fwd
     from sglang.kernels.ops.attention.fla.fused_gdn_gating import fused_gdn_gating
@@ -148,6 +172,20 @@ def gdn_prefill_graph_forward(
     )
     from sglang.kernels.ops.mamba.causal_conv1d_triton import causal_conv1d_fn
 
+    factor_args = {}
+    if metadata.capture_pages is not None:
+        from sglang.srt.model_executor.gdn_factor_capture_graph import capture_graph_conv
+
+        if factor_cache is None:
+            raise ValueError("Factor capture Graph requires resident Factor buffers")
+        capture_graph_conv(factor_cache, mixed_qkv, conv_pool, metadata)
+        factor_args = dict(
+            factor_d=factor_cache.replayssm_d,
+            factor_k=factor_cache.replayssm_k,
+            factor_g=factor_cache.replayssm_g,
+            factor_page_indices=metadata.capture_pages,
+            capture_factor_tokens=metadata.capture_pages.shape[1] * 16,
+        )
     convolved = causal_conv1d_fn(
         mixed_qkv.T,
         conv_weights,
@@ -183,5 +221,6 @@ def gdn_prefill_graph_forward(
         chunk_indices=metadata.chunk_indices,
         chunk_offsets=metadata.chunk_offsets,
         output_chunk_indices=metadata.output_chunk_indices,
+        **factor_args,
     )
     return output

@@ -868,6 +868,13 @@ class ForwardBatch(ForwardBatchDeepSeekMHAMixin):
                 )
             ):
                 mamba_factor_capture_tokens = capture_len
+        mamba_factor_capture_page_indices = None
+        if len(batch.reqs) == 1 and getattr(batch.reqs[0], "replayssm_factor_capture_run", None) is not None:
+            from sglang.srt.mem_cache.replayssm_prefix_capture import allocate_capture_run
+
+            mamba_factor_capture_page_indices = allocate_capture_run(
+                batch.reqs[0], model_runner.req_to_token_pool
+            )
         planner_capture_lens = [
             getattr(req, "replayssm_factor_capture_length", None) for req in batch.reqs
         ]
@@ -877,7 +884,10 @@ class ForwardBatch(ForwardBatchDeepSeekMHAMixin):
             capture_len = planner_capture_lens[0]
             if (
                 len(set(planner_capture_lens)) == 1
-                and 0 < capture_len <= server_args.linear_replayssm_cache_len
+                and 0 < capture_len <= server_args.linear_replayssm_cache_len * (
+                    mamba_factor_capture_page_indices.shape[1]
+                    if mamba_factor_capture_page_indices is not None else 1
+                )
                 and getattr(server_args, "linear_attn_prefill_backend", None)
                 == "triton"
                 and batch.forward_mode.is_extend()
@@ -937,6 +947,7 @@ class ForwardBatch(ForwardBatchDeepSeekMHAMixin):
                 batch.mamba_logical_materialize_state_indices
             ),
             mamba_factor_capture_tokens=mamba_factor_capture_tokens,
+            mamba_factor_capture_page_indices=mamba_factor_capture_page_indices,
             mamba_factor_capture_start=(
                 getattr(batch.reqs[0], "replayssm_factor_capture_start", 0)
                 if mamba_factor_capture_tokens is not None

@@ -1943,7 +1943,10 @@ class ModelRunner:
             elif (
                 forward_batch.forward_mode.is_extend(include_draft_extend_v2=True)
                 and forward_batch.mamba_factor_continuation_tokens is None
-                and forward_batch.mamba_factor_capture_tokens is None
+                and (
+                    forward_batch.mamba_factor_capture_tokens is None
+                    or getattr(self.server_args, "enable_prefill_factor_capture_graph", False)
+                )
                 and (
                     forward_batch.replayssm_mixed_extend_start_length is None
                     or forward_batch.replayssm_selected_graph_eligible

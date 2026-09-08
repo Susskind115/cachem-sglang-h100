@@ -108,6 +108,7 @@ class RadixLinearAttention(nn.Module):
                 head_q_dim=self.head_q_dim,
                 head_k_dim=self.head_k_dim,
                 head_v_dim=self.head_v_dim,
+                factor_cache=cache,
             )
         if (
             forward_batch.forward_mode.is_extend()

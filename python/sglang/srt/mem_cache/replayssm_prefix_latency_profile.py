@@ -95,7 +95,7 @@ def latency_v3_execution_optimizations_match(model, server_args):
     contract = dict(model.execution_contract)
     return all(
         contract.get(key, "false") == json.dumps(bool(getattr(server_args, key, False)))
-        for key in ("enable_prefill_mha_graph", "enable_fp32_lm_head_weight_cache")
+        for key in ("enable_prefill_mha_graph", "enable_fp32_lm_head_weight_cache", "enable_prefill_factor_capture_graph")
     )
 
 
