@@ -1595,7 +1595,8 @@ class ReplaySSMPrefixRuntime:
         req.replayssm_factor_capture_start = start
         req.replayssm_factor_capture_origin = origin
         req.replayssm_factor_capture_run = None
-        if max_pages > 1 and not self.canonical_factor_groups:
+        shared = self._state_pool.shared_store is not None
+        if (max_pages > 1 or shared) and not self.canonical_factor_groups:
             from sglang.srt.mem_cache.replayssm_prefix_capture import plan_capture_run
 
             binding = req.replayssm_prefix_state_binding
@@ -1605,7 +1606,14 @@ class ReplaySSMPrefixRuntime:
                 if record.handle.kind == ReplaySSMReplicaKind.FACTOR
                 and record.compatibility == binding.compatibility
             }
-            run = plan_capture_run(layout, edge, req.get_fill_ids(), ready, max_pages)
+            run = plan_capture_run(
+                layout,
+                edge,
+                req.get_fill_ids(),
+                ready,
+                max_pages,
+                allow_single_page=shared,
+            )
             if run is not None:
                 req.replayssm_factor_capture_run = run
                 req.replayssm_factor_capture_length = run.token_length
@@ -1620,6 +1628,12 @@ class ReplaySSMPrefixRuntime:
         endpoint: bool = False,
         canonical_origin: ReplaySSMLogicalNodeId | None = None,
     ) -> ReplaySSMFactorBlockRef:
+        spans = tuple(spans)
+        shared = self._state_pool.shared_store
+        if shared is not None and any(
+            not shared.is_persistent_factor_page(span.page_id) for span in spans
+        ):
+            raise ValueError("prefix Factor must reside in the persistent arena")
         if self.canonical_factor_groups and canonical_origin is None:
             raise ValueError("canonical runtime cannot publish untagged Factors")
         if canonical_origin is not None and (
