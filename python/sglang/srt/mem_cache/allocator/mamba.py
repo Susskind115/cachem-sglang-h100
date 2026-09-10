@@ -131,6 +131,8 @@ class ReplaySSMFactorPageAllocator:
     ) -> Optional[list[int]]:
         if need_size < 0:
             raise ValueError(f"need_size must be >= 0, got {need_size}")
+        if need_size == 0:
+            return []
         if need_size > len(self._free_pages):
             return None
         if self.shared_store is None:
@@ -156,7 +158,7 @@ class ReplaySSMFactorPageAllocator:
                     for page in self._free_pages
                     if page >= first_persistent
                 ]
-            for candidate in candidates:
+            for candidate in sorted(candidates):
                 if not self.shared_store.reserve_factor(candidate):
                     continue
                 if self.shared_store.is_persistent_factor_page(candidate):

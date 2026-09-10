@@ -1159,6 +1159,8 @@ class Scheduler(
         args = self.server_args
         mib = 1024**2
         factor_page_bytes = runtime.factor_page_bytes
+        planner_state_bytes = runtime.planner_state_bytes
+        planner_factor_bytes = runtime.planner_factor_block_bytes
         block_pages = (
             1
             if factor_page_bytes == 0
@@ -1173,10 +1175,11 @@ class Scheduler(
             )
         )
         default_hbm_budget = (
-            runtime.state_capacity * runtime.state_replica_bytes
-            + max(0, runtime.factor_page_capacity - reserved_factor_pages)
-            * runtime.factor_page_bytes
+            runtime.state_capacity * planner_state_bytes
+            + (max(0, runtime.factor_page_capacity - reserved_factor_pages) // block_pages)
+            * planner_factor_bytes
         )
+        default_hbm_budget = min(default_hbm_budget, runtime.planner_hbm_capacity_bytes)
         default_dram_budget = max(
             0, runtime.dram_capacity_bytes - runtime.factor_block_bytes
         )
@@ -1190,13 +1193,15 @@ class Scheduler(
             if args.linear_replayssm_planner_dram_budget_mb is None
             else int(args.linear_replayssm_planner_dram_budget_mb * mib)
         )
-        hbm_state_budget = runtime.state_capacity * runtime.state_replica_bytes
+        hbm_state_budget = runtime.state_capacity * planner_state_bytes
         hbm_factor_budget = (
             0
             if factor_page_bytes == 0
-            else runtime.persistent_factor_page_capacity * runtime.factor_block_bytes
+            else (runtime.persistent_factor_page_capacity // block_pages) * planner_factor_bytes
         )
-        hbm_budget = min(hbm_budget, hbm_state_budget + hbm_factor_budget)
+        hbm_budget = min(
+            hbm_budget, hbm_state_budget + hbm_factor_budget, runtime.planner_hbm_capacity_bytes
+        )
         dram_state_budget = (
             runtime.dram_state_capacity * runtime.state_replica_bytes
         )
@@ -1281,8 +1286,8 @@ class Scheduler(
                 min_sample_mass=args.linear_replayssm_planner_min_sample_mass,
                 hbm_budget_bytes=hbm_budget,
                 dram_budget_bytes=dram_budget,
-                state_bytes=runtime.state_replica_bytes,
-                factor_bytes=max(1, runtime.factor_block_bytes),
+                state_bytes=planner_state_bytes,
+                factor_bytes=max(1, planner_factor_bytes),
                 hbm_state_budget_bytes=hbm_state_budget,
                 hbm_factor_budget_bytes=hbm_factor_budget,
                 dram_state_budget_bytes=dram_state_budget,

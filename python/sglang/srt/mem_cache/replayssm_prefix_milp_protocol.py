@@ -81,6 +81,7 @@ class ReplaySSMLatencyV3Model:
     factor_admission_ms: float | None = None
     state_backfill_ms: float | None = None
     execution_recompute_ramp_tokens: int = 0
+    paired_p95_error_ms: float | None = None
 
     def __post_init__(self) -> None:
         suffixes = [suffix for suffix, _latency in self.endpoint_state_ms]
@@ -101,6 +102,11 @@ class ReplaySSMLatencyV3Model:
             raise ValueError("latency_v3 endpoint State costs must be non-negative")
         if self.p95_error_ms < 0:
             raise ValueError("latency_v3 P95 error must be non-negative")
+        if self.paired_p95_error_ms is not None and (
+            not math.isfinite(self.paired_p95_error_ms)
+            or self.paired_p95_error_ms < 0
+        ):
+            raise ValueError("latency_v3 paired P95 error must be non-negative")
         if any(
             value is not None and (not math.isfinite(value) or value < 0)
             for value in (

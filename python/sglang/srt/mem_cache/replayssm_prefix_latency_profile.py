@@ -60,6 +60,11 @@ def load_replayssm_latency_v3_model(path: str) -> ReplaySSMLatencyV3Model:
         ),
         max_state_recovery_tokens=int(raw["max_state_recovery_tokens"]),
         p95_error_ms=float(raw["p95_error_ms"]),
+        paired_p95_error_ms=(
+            None
+            if raw.get("paired_p95_error_ms") is None
+            else float(raw["paired_p95_error_ms"])
+        ),
         execution_buckets=tuple(
             int(value) for value in raw.get("execution_buckets", ())
         ),

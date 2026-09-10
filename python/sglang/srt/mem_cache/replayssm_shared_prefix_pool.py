@@ -128,6 +128,9 @@ class ReplaySSMSharedPrefixStore:
             state_temporal_bytes + state_conv_bytes, block_align_bytes
         )
         self.state_capacity = persistent_bytes // self.state_frame_bytes
+        # Opposite growth directions avoid stranding a Factor frame between
+        # State slots and the arena end. Live objects never move.
+        self.state_base_bytes = persistent_bytes - self.state_capacity * self.state_frame_bytes
 
         factor_payload = sum(_tensor_page_bytes(tensor) for tensor in tensors)
         self.factor_frame_bytes = _round_up(factor_payload, block_align_bytes)
@@ -159,13 +162,13 @@ class ReplaySSMSharedPrefixStore:
 
         self.state_temporal = self._make_state_tensor(
             reference=active_temporal,
-            offset_bytes=self.shared_base_bytes,
+            offset_bytes=self.shared_base_bytes + self.state_base_bytes,
             capacity=self.state_capacity,
         )
         self.state_conv = [
             self._make_state_tensor(
                 reference=tensor,
-                offset_bytes=self.shared_base_bytes + state_temporal_bytes,
+                offset_bytes=self.shared_base_bytes + self.state_base_bytes + state_temporal_bytes,
                 capacity=self.state_capacity,
             )
             for tensor in active_conv
@@ -250,7 +253,7 @@ class ReplaySSMSharedPrefixStore:
     def reserve_state(self, slot_id: int) -> bool:
         if not 1 <= slot_id <= self.state_capacity:
             raise ValueError("shared State slot is out of range")
-        start = (slot_id - 1) * self.state_frame_bytes
+        start = self.state_base_bytes + (slot_id - 1) * self.state_frame_bytes
         return self.intervals.reserve(
             ("state", slot_id), start=start, length=self.state_frame_bytes
         )
@@ -288,6 +291,35 @@ class ReplaySSMSharedPrefixStore:
 
     def clear_factor(self) -> None:
         self.intervals.release_prefix(("factor",))
+
+    def can_fit(self, *, states: int, factors: int, released=()) -> bool:
+        """Dry-run new objects while keeping live addresses fixed."""
+        if min(states, factors) < 0:
+            raise ValueError("object counts must be non-negative")
+        trial = ReplaySSMSharedIntervalPool(capacity_bytes=self.intervals.capacity_bytes)
+        released = set(released)
+        trial._intervals = {
+            label: interval for label, interval in self.intervals._intervals.items()
+            if label not in released
+        }
+        for slot in range(self.state_capacity, 0, -1):
+            if states == 0:
+                break
+            label = ("state", slot)
+            if label not in trial._intervals and trial.reserve(
+                label, start=self.state_base_bytes + (slot - 1) * self.state_frame_bytes,
+                length=self.state_frame_bytes,
+            ):
+                states -= 1
+        for offset in range(self.persistent_factor_capacity):
+            if factors == 0:
+                break
+            label = ("factor", self.first_persistent_factor_page + offset)
+            if label not in trial._intervals and trial.reserve(
+                label, start=offset * self.factor_frame_bytes, length=self.factor_frame_bytes,
+            ):
+                factors -= 1
+        return states == factors == 0
 
     def usage_counts(self) -> dict[str, object]:
         counts = {

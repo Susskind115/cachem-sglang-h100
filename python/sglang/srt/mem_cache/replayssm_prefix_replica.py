@@ -138,7 +138,7 @@ class ReplaySSMStateReplicaPool:
         if self.shared_store is None:
             slot = self._free_slots.pop()
         else:
-            for candidate in self._free_slots:
+            for candidate in sorted(self._free_slots, reverse=True):
                 if self.shared_store.reserve_state(candidate):
                     slot = candidate
                     break
@@ -854,11 +854,18 @@ class ReplaySSMPrefixRuntime:
             getattr(self._executor, "factor_g", None),
             getattr(self._executor, "conv_inputs", None),
         )
-        return sum(
+        payload_bytes = sum(
             tensor[:, 0].numel() * tensor.element_size()
             for tensor in tensors
             if tensor is not None
         )
+        budget = self.physical_budget
+        if budget is not None and budget.persistent_factor_pages:
+            return (
+                budget.persistent_factor_reserved_bytes
+                // budget.persistent_factor_pages
+            )
+        return payload_bytes
 
     @property
     def factor_page_capacity(self) -> int:
@@ -880,7 +887,94 @@ class ReplaySSMPrefixRuntime:
         return self.factor_page_bytes * (self.block.factor_block_size // page_tokens)
 
     @property
+    def planner_state_bytes(self) -> int:
+        shared_store = self._state_pool.shared_store
+        return (
+            self.state_replica_bytes
+            if shared_store is None
+            else shared_store.state_frame_bytes
+        )
+
+    @property
+    def planner_factor_block_bytes(self) -> int:
+        shared_store = self._state_pool.shared_store
+        return (
+            self.factor_block_bytes
+            if shared_store is None
+            else shared_store.factor_frame_bytes
+            * (self.block.factor_block_size // self._executor.factor_d.shape[-2])
+        )
+
+    @property
+    def planner_hbm_capacity_bytes(self) -> int:
+        shared_store = self._state_pool.shared_store
+        if shared_store is not None:
+            return shared_store.intervals.capacity_bytes
+        return self.state_capacity * self.state_replica_bytes + (
+            self.persistent_factor_page_capacity * self.factor_page_bytes
+        )
+
+    def shared_layout_fits(self, layouts) -> bool:
+        """Account for retained addresses and unique physical owners at admission."""
+        store = self._state_pool.shared_store
+        if store is None:
+            return True
+        layouts = {(layout.namespace, layout.compatibility): layout for layout in layouts}
+        needed_states = {
+            (layout.namespace, layout.compatibility, node)
+            for layout in layouts.values() for node, tiers in layout.state_replicas.items()
+            if ReplaySSMReplicaTier.HBM in tiers
+        }
+        needed_factors = {
+            (layout.namespace, layout.compatibility, edge)
+            for layout in layouts.values() for edge, tiers in layout.factor_replicas.items()
+            if ReplaySSMReplicaTier.HBM in tiers
+        }
+        retired_owners = {}
+        for record in self.snapshot().records:
+            if record.handle.tier != ReplaySSMReplicaTier.HBM:
+                continue
+            is_state = record.handle.kind == ReplaySSMReplicaKind.STATE
+            logical = record.logical_id
+            namespace = logical.namespace if is_state else logical.parent.namespace
+            key = (namespace, record.compatibility, logical)
+            needed = needed_states if is_state else needed_factors
+            if key in needed:
+                needed.discard(key)
+                continue
+            if (namespace, record.compatibility) not in layouts:
+                continue
+            if self._catalog.reader_count(record.handle):
+                continue
+            if is_state:
+                label = ("state", record.payload.slot_id)
+                entry = (record.payload, self._state_pool)
+                retired_owners.setdefault(label, []).append(entry)
+            else:
+                for span in record.payload.spans:
+                    label = ("factor", span.page_id)
+                    entry = (span, self._factor_store.factor_allocator)
+                    retired_owners.setdefault(label, []).append(entry)
+        released = []
+        for label, owners in retired_owners.items():
+            ref, pool = owners[0]
+            cache_refs, reader_refs = pool.ref_counts(ref)
+            if cache_refs == len(owners) and reader_refs == 0:
+                released.append(label)
+        page_tokens = (
+            self.block.factor_block_size if self._executor is None
+            else self._executor.factor_d.shape[-2]
+        )
+        pages = sum(
+            (edge.token_length + page_tokens - 1) // page_tokens
+            for _, _, edge in needed_factors
+        )
+        return store.can_fit(states=len(needed_states), factors=pages, released=released)
+
+    @property
     def hbm_capacity_bytes(self) -> int:
+        if self._state_pool.shared_store is not None:
+            return self._state_pool.shared_store.backing.numel()
         return (
             self.state_capacity * self.state_replica_bytes
             + self._factor_store.factor_allocator.size * self.factor_page_bytes

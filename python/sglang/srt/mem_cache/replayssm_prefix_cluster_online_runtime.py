@@ -20,12 +20,12 @@ from sglang.srt.mem_cache.replayssm_prefix_milp_protocol import (
     ReplaySSMMILPPlanningSnapshot,
     ReplaySSMMILPRequestTarget,
     ReplaySSMMILPWorkerConfig,
+    _request_targets,
     evaluate_latency_candidate,
     evaluate_milp_candidate,
-    select_latency_recovery,
     normalize_milp_forecast,
+    select_latency_recovery,
     state_needs_backfill,
-    latency_candidate_samples,
     weighted_latency_quantile,
 )
 from sglang.srt.mem_cache.replayssm_prefix_milp_worker import (
@@ -55,9 +55,19 @@ def _prefix_hash(token_ids: tuple[int, ...]) -> str:
 
 @dataclass
 class ReplaySSMClusterOnlineTelemetry:
+    shared_transition_states_retired: int = 0
+    shared_transition_waits: int = 0
     milp_predicted_tail_guard_rejections: int = 0
+    milp_tail_candidate_repairs_attempted: int = 0
+    milp_tail_candidate_repairs_succeeded: int = 0
+    milp_tail_candidate_repairs_rejected: int = 0
     milp_last_current_p95_ms: float = 0.0
     milp_last_candidate_p95_ms: float = 0.0
+    milp_last_current_state_lengths: tuple[int, ...] = ()
+    milp_last_candidate_state_lengths: tuple[int, ...] = ()
+    milp_last_p95_samples: tuple[dict, ...] = ()
+    milp_last_tail_repair_anchor_state_lengths: tuple[int, ...] = ()
+    milp_last_tail_repair_dropped_state_lengths: tuple[int, ...] = ()
     opportunities: int = 0
     entries: int = 0
     lexical_only_entries: int = 0
@@ -206,14 +216,18 @@ class ReplaySSMClusterOnlinePlannerRuntime:
         self._epoch_opportunities = 0
         self._control_epoch = 0
         self._last_switch_epoch = 0
-        if sum(
-            (
-                milp_shadow,
-                milp_advisory,
-                milp_authoritative,
-                manual_candidate is not None,
+        self._shared_transition_namespaces: set[str] = set()
+        if (
+            sum(
+                (
+                    milp_shadow,
+                    milp_advisory,
+                    milp_authoritative,
+                    manual_candidate is not None,
+                )
             )
-        ) > 1:
+            > 1
+        ):
             raise ValueError("planner rollout modes are mutually exclusive")
         if (
             milp_authoritative
@@ -275,9 +289,7 @@ class ReplaySSMClusterOnlinePlannerRuntime:
             self._milp_worker = ReplaySSMMILPWorkerClient(
                 ReplaySSMMILPWorkerConfig(
                     thread_count=config.milp_thread_count,
-                    shutdown_timeout_seconds=(
-                        config.milp_shutdown_timeout_seconds
-                    ),
+                    shutdown_timeout_seconds=(config.milp_shutdown_timeout_seconds),
                     restart_limit=1,
                 )
             )
@@ -285,6 +297,7 @@ class ReplaySSMClusterOnlinePlannerRuntime:
 
     def clear(self) -> None:
         self.telemetry = ReplaySSMClusterOnlineTelemetry()
+        self._shared_transition_namespaces.clear()
         self._clusters.clear()
         self._clusters_by_namespace.clear()
         self._epoch_opportunities = 0
@@ -345,9 +358,7 @@ class ReplaySSMClusterOnlinePlannerRuntime:
         prefixes.extend(parent for parent, _child in candidate.factor_edges)
         prefixes.extend(child for _parent, child in candidate.factor_edges)
         if not prefixes or any(len(prefix) < 16 for prefix in prefixes):
-            raise ValueError(
-                "manual layout must identify one 16-token cluster root"
-            )
+            raise ValueError("manual layout must identify one 16-token cluster root")
         roots = {prefix[:16] for prefix in prefixes}
         if len(roots) != 1:
             raise ValueError("manual layout objects must share one cluster root")
@@ -531,12 +542,17 @@ class ReplaySSMClusterOnlinePlannerRuntime:
         matched_tokens: int | None = None,
     ) -> None:
         if matched_tokens is not None:
-            if lexical_matched_tokens is not None or physical_recoverable_tokens is not None:
+            if (
+                lexical_matched_tokens is not None
+                or physical_recoverable_tokens is not None
+            ):
                 raise ValueError("legacy overlap cannot be mixed with typed overlap")
             lexical_matched_tokens = matched_tokens
             physical_recoverable_tokens = matched_tokens
         if lexical_matched_tokens is None or physical_recoverable_tokens is None:
-            raise ValueError("cluster observations require lexical and physical overlap")
+            raise ValueError(
+                "cluster observations require lexical and physical overlap"
+            )
         if min(lexical_matched_tokens, physical_recoverable_tokens) < 0:
             raise ValueError("cluster overlap lengths must be non-negative")
         self.telemetry.opportunities += 1
@@ -554,10 +570,9 @@ class ReplaySSMClusterOnlinePlannerRuntime:
             cluster = self._clusters_by_namespace[chain.namespace]
             trajectory = cluster.trajectories[chain.trajectory_id]
             full_tokens = tuple(int(token) for token in token_ids)
-            if (
-                full_tokens[: len(trajectory.token_ids)] == trajectory.token_ids
-                and len(full_tokens) >= len(trajectory.full_token_ids)
-            ):
+            if full_tokens[: len(trajectory.token_ids)] == trajectory.token_ids and len(
+                full_tokens
+            ) >= len(trajectory.full_token_ids):
                 if trajectory.full_token_ids != full_tokens:
                     trajectory.full_token_ids = full_tokens
                     self._mark_cluster_topology_changed(cluster)
@@ -573,7 +588,9 @@ class ReplaySSMClusterOnlinePlannerRuntime:
             )
             lexical = min(lexical, reuse_limit)
             lexical -= lexical % block_size
-            physical = physical_recoverable_tokens - physical_recoverable_tokens % block_size
+            physical = (
+                physical_recoverable_tokens - physical_recoverable_tokens % block_size
+            )
             trajectory.observed_requests += 1
             exact_lexical = min(
                 max(
@@ -627,8 +644,7 @@ class ReplaySSMClusterOnlinePlannerRuntime:
                     trajectory.pending[index] = 0.0
                     sample_mass += trajectory.demand[index]
                 token_lengths = (
-                    trajectory.token_demand.keys()
-                    | trajectory.token_pending.keys()
+                    trajectory.token_demand.keys() | trajectory.token_pending.keys()
                 )
                 trajectory.token_demand = {
                     length: value
@@ -642,8 +658,7 @@ class ReplaySSMClusterOnlinePlannerRuntime:
                 }
                 trajectory.token_pending.clear()
                 request_shapes = (
-                    trajectory.request_demand.keys()
-                    | trajectory.request_pending.keys()
+                    trajectory.request_demand.keys() | trajectory.request_pending.keys()
                 )
                 trajectory.request_demand = {
                     shape: value
@@ -699,10 +714,14 @@ class ReplaySSMClusterOnlinePlannerRuntime:
         )
         retirable_states = self._retirable_endpoint_states(snapshot)
         remaining_state = max(
-            0, self.config.hbm_state_budget_bytes - realized_states * self.config.state_bytes
+            0,
+            self.config.hbm_state_budget_bytes
+            - realized_states * self.config.state_bytes,
         )
         remaining_factor = max(
-            0, self.config.hbm_factor_budget_bytes - realized_factors * self.config.factor_bytes
+            0,
+            self.config.hbm_factor_budget_bytes
+            - realized_factors * self.config.factor_bytes,
         )
         remaining_total = max(
             0,
@@ -799,9 +818,7 @@ class ReplaySSMClusterOnlinePlannerRuntime:
                 trajectory.token_ids[index : index + block_size]
                 for index in range(0, len(trajectory.token_ids), block_size)
             )
-            result.append(
-                ReplaySSMClusterPath(blocks, tuple(trajectory.demand))
-            )
+            result.append(ReplaySSMClusterPath(blocks, tuple(trajectory.demand)))
         return tuple(result)
 
     def _placement_layout(self, cluster, placement):
@@ -906,7 +923,9 @@ class ReplaySSMClusterOnlinePlannerRuntime:
             state_replicas=states,
             factor_replicas={} if current is None else current.factor_replicas,
             endpoint_states=frozenset(endpoints),
-            endpoint_factors=(frozenset() if current is None else current.endpoint_factors),
+            endpoint_factors=(
+                frozenset() if current is None else current.endpoint_factors
+            ),
         )
 
     def prepare_state_swap(self, *, layout, node):
@@ -1053,6 +1072,7 @@ class ReplaySSMClusterOnlinePlannerRuntime:
         return False
 
     def poll_async(self) -> None:
+        self._advance_shared_transitions()
         worker = self._milp_worker
         if worker is None:
             return
@@ -1084,13 +1104,8 @@ class ReplaySSMClusterOnlinePlannerRuntime:
             self._milp_idle_since = now
             if not force:
                 return
-        if (
-            not self._milp_idle_released
-            and (
-                force
-                or now - self._milp_idle_since
-                >= self.config.milp_idle_grace_seconds
-            )
+        if not self._milp_idle_released and (
+            force or now - self._milp_idle_since >= self.config.milp_idle_grace_seconds
         ):
             worker.resume()
             self._milp_idle_released = True
@@ -1327,6 +1342,12 @@ class ReplaySSMClusterOnlinePlannerRuntime:
             current_snapshots = normalize_milp_forecast(
                 current_snapshots, self.config.horizon_hits
             )
+            if self._milp_authoritative:
+                repaired_candidates = self._repair_milp_candidate_for_tail(
+                    current_snapshots, candidate_by_namespace
+                )
+                if repaired_candidates is not None:
+                    candidate_by_namespace = repaired_candidates
         self.telemetry.milp_last_candidate_states_added = sum(
             len(
                 set(candidate_by_namespace[snapshot.namespace].state_prefixes)
@@ -1355,6 +1376,20 @@ class ReplaySSMClusterOnlinePlannerRuntime:
             )
             for snapshot in current_snapshots
         )
+        self.telemetry.milp_last_current_state_lengths = tuple(
+            sorted(
+                len(state)
+                for snapshot in current_snapshots
+                for state in snapshot.current_state_prefixes
+            )
+        )
+        self.telemetry.milp_last_candidate_state_lengths = tuple(
+            sorted(
+                len(state)
+                for snapshot in current_snapshots
+                for state in candidate_by_namespace[snapshot.namespace].state_prefixes
+            )
+        )
         fast_objective = 0.0
         candidate_objective = 0.0
         for snapshot in current_snapshots:
@@ -1364,9 +1399,7 @@ class ReplaySSMClusterOnlinePlannerRuntime:
                 state_prefixes=snapshot.current_state_prefixes,
                 factor_edges=snapshot.current_factor_edges,
             )
-            fast_objective += self._evaluate_milp_candidate(
-                snapshot, current_candidate
-            )
+            fast_objective += self._evaluate_milp_candidate(snapshot, current_candidate)
             candidate_objective += self._evaluate_milp_candidate(snapshot, candidate)
         self.telemetry.milp_last_fast_objective_ms = fast_objective
         self.telemetry.milp_last_candidate_objective_ms = candidate_objective
@@ -1418,9 +1451,7 @@ class ReplaySSMClusterOnlinePlannerRuntime:
         if self._milp_authoritative:
             self._apply_milp_authoritative(current_snapshots, candidate_by_namespace)
         else:
-            self._apply_milp_factor_advisory(
-                current_snapshots, candidate_by_namespace
-            )
+            self._apply_milp_factor_advisory(current_snapshots, candidate_by_namespace)
 
     def _candidate_fits_current_budget(self, candidates):
         outside_states = outside_factors = 0
@@ -1448,32 +1479,193 @@ class ReplaySSMClusterOnlinePlannerRuntime:
             states <= self.config.hbm_state_budget_bytes
             and factors <= self.config.hbm_factor_budget_bytes
             and states + factors <= self.config.hbm_budget_bytes
+            and self.runtime.shared_layout_fits(
+                self._candidate_layout(self._clusters_by_namespace[namespace], candidate)
+                for namespace, candidate in candidates.items()
+            )
         )
 
-    def _predicted_tail_regresses(self, snapshots, candidates):
-        """Guard forecast P95 before mutation; this is not a statistical SLO guarantee."""
-        current, proposed = [], []
-        kwargs = dict(
-            profile=self.config.milp_latency_profile,
-            state_load_ms=self.config.state_hbm_ms,
-            joint_recompute_ms_per_token=self.config.milp_joint_recompute_ms_per_token,
-            latency_v3_model=self.config.milp_latency_v3_model,
-            allow_factor_early_stop=True,
-        )
+    def _repair_milp_candidate_for_tail(self, snapshots, candidates):
+        """Repair a mean-optimal candidate without weakening the tail guard."""
+        self.telemetry.milp_last_tail_repair_anchor_state_lengths = ()
+        self.telemetry.milp_last_tail_repair_dropped_state_lengths = ()
+        if (
+            self.config.milp_recovery_mode != "selected"
+            or self.config.milp_objective_mode
+            not in ("latency_v2", "latency_v3")
+            or any(s.current_factor_edges for s in snapshots)
+            or any(c.factor_edges for c in candidates.values())
+            or sum(len(c.state_prefixes) for c in candidates.values()) > 16
+            or sum(len(_request_targets(s)) for s in snapshots) > 128
+            or not self._predicted_tail_regresses(snapshots, candidates)
+        ):
+            return None
+
+        self.telemetry.milp_tail_candidate_repairs_attempted += 1
+        kwargs = {
+            "profile": self.config.milp_latency_profile,
+            "state_load_ms": self.config.state_hbm_ms,
+            "joint_recompute_ms_per_token": (
+                self.config.milp_joint_recompute_ms_per_token
+            ),
+            "latency_v3_model": (
+                self.config.milp_latency_v3_model
+                if self.config.milp_objective_mode == "latency_v3"
+                else None
+            ),
+            "allow_factor_early_stop": True,
+        }
+        anchors_by_namespace: dict[str, set[tuple[int, ...]]] = {}
         for snapshot in snapshots:
             incumbent = ReplaySSMMILPClusterCandidate(
                 snapshot.namespace,
                 snapshot.current_state_prefixes,
                 snapshot.current_factor_edges,
             )
-            current.extend(latency_candidate_samples(snapshot, incumbent, **kwargs))
-            proposed.extend(
-                latency_candidate_samples(snapshot, candidates[snapshot.namespace], **kwargs)
+            proposed = candidates[snapshot.namespace]
+            removed_states = set(snapshot.current_state_prefixes) - set(
+                proposed.state_prefixes
             )
+            if not removed_states:
+                continue
+            anchors = anchors_by_namespace.setdefault(snapshot.namespace, set())
+            for target, suffix, _demand in _request_targets(snapshot):
+                current_option = select_latency_recovery(
+                    target, suffix, incumbent, **kwargs
+                )
+                proposed_option = select_latency_recovery(
+                    target, suffix, proposed, **kwargs
+                )
+                if (
+                    current_option.source_prefix in removed_states
+                    and proposed_option.expected_latency_ms
+                    > current_option.expected_latency_ms + 1e-9
+                ):
+                    anchors.add(current_option.source_prefix)
+
+        anchors_by_namespace = {
+            namespace: anchors
+            for namespace, anchors in anchors_by_namespace.items()
+            if anchors
+        }
+        self.telemetry.milp_last_tail_repair_anchor_state_lengths = tuple(
+            sorted(
+                len(prefix)
+                for anchors in anchors_by_namespace.values()
+                for prefix in anchors
+            )
+        )
+        if not anchors_by_namespace:
+            self.telemetry.milp_tail_candidate_repairs_rejected += 1
+            self.telemetry.milp_last_guard_reason = "tail_repair_no_anchor"
+            return None
+
+        repaired = {
+            namespace: ReplaySSMMILPClusterCandidate(
+                namespace=namespace,
+                state_prefixes=tuple(
+                    sorted(
+                        set(candidate.state_prefixes)
+                        | anchors_by_namespace.get(namespace, set())
+                    )
+                ),
+                factor_edges=candidate.factor_edges,
+            )
+            for namespace, candidate in candidates.items()
+        }
+        dropped: list[tuple[int, ...]] = []
+        while not self._candidate_fits_current_budget(repaired):
+            choices = []
+            for snapshot in snapshots:
+                namespace = snapshot.namespace
+                droppable = (
+                    set(repaired[namespace].state_prefixes)
+                    - anchors_by_namespace.get(namespace, set())
+                )
+                for prefix in droppable:
+                    trial = dict(repaired)
+                    trial[namespace] = ReplaySSMMILPClusterCandidate(
+                        namespace=namespace,
+                        state_prefixes=tuple(
+                            sorted(set(repaired[namespace].state_prefixes) - {prefix})
+                        ),
+                        factor_edges=repaired[namespace].factor_edges,
+                    )
+                    objective = sum(
+                        self._evaluate_milp_candidate(item, trial[item.namespace])
+                        for item in snapshots
+                    )
+                    choices.append((objective, namespace, prefix))
+            if not choices:
+                self.telemetry.milp_tail_candidate_repairs_rejected += 1
+                self.telemetry.milp_last_guard_reason = "tail_repair_capacity"
+                return None
+            _objective, namespace, prefix = min(
+                choices, key=lambda choice: (choice[0], choice[1], choice[2])
+            )
+            repaired[namespace] = ReplaySSMMILPClusterCandidate(
+                namespace=namespace,
+                state_prefixes=tuple(
+                    sorted(set(repaired[namespace].state_prefixes) - {prefix})
+                ),
+                factor_edges=repaired[namespace].factor_edges,
+            )
+            dropped.append(prefix)
+
+        if self._predicted_tail_regresses(snapshots, repaired):
+            self.telemetry.milp_tail_candidate_repairs_rejected += 1
+            self.telemetry.milp_last_guard_reason = "tail_repair_still_regresses"
+            return None
+        self.telemetry.milp_last_tail_repair_dropped_state_lengths = tuple(
+            sorted(len(prefix) for prefix in dropped)
+        )
+        self.telemetry.milp_tail_candidate_repairs_succeeded += 1
+        return repaired
+
+    def _predicted_tail_regresses(self, snapshots, candidates):
+        """Guard forecast P95 before mutation; this is not a statistical SLO guarantee."""
+        current, proposed = [], []
+        kwargs = {
+            "profile": self.config.milp_latency_profile,
+            "state_load_ms": self.config.state_hbm_ms,
+            "joint_recompute_ms_per_token": self.config.milp_joint_recompute_ms_per_token,
+            "latency_v3_model": self.config.milp_latency_v3_model,
+            "allow_factor_early_stop": True,
+        }
+        diagnostic_samples = []
+        for snapshot in snapshots:
+            incumbent = ReplaySSMMILPClusterCandidate(
+                snapshot.namespace,
+                snapshot.current_state_prefixes,
+                snapshot.current_factor_edges,
+            )
+            for target, suffix, demand in _request_targets(snapshot):
+                current_option = select_latency_recovery(
+                    target, suffix, incumbent, **kwargs
+                )
+                proposed_option = select_latency_recovery(
+                    target, suffix, candidates[snapshot.namespace], **kwargs
+                )
+                current.append((current_option.expected_latency_ms, demand))
+                proposed.append((proposed_option.expected_latency_ms, demand))
+                if len(diagnostic_samples) >= 128:
+                    continue
+                diagnostic_samples.append(
+                    {
+                        "target_tokens": len(target),
+                        "suffix_tokens": suffix,
+                        "demand": demand,
+                        "current_source_tokens": len(current_option.source_prefix),
+                        "candidate_source_tokens": len(proposed_option.source_prefix),
+                        "current_ms": current_option.expected_latency_ms,
+                        "candidate_ms": proposed_option.expected_latency_ms,
+                    }
+                )
         before = weighted_latency_quantile(current)
         after = weighted_latency_quantile(proposed)
         self.telemetry.milp_last_current_p95_ms = before
         self.telemetry.milp_last_candidate_p95_ms = after
+        self.telemetry.milp_last_p95_samples = tuple(diagnostic_samples)
         return after > before * 1.03
 
     def _selected_admission_costs(self):
@@ -1494,12 +1686,16 @@ class ReplaySSMClusterOnlinePlannerRuntime:
             if snapshot.request_targets:
                 demand_mass += sum(target.demand for target in snapshot.request_targets)
                 continue
-            demand_mass += sum(
-                sum(path.demand_by_boundary) for path in snapshot.paths
-            )
-            demand_mass += sum(
-                target.demand for target in snapshot.partial_targets
-            )
+            demand_mass += sum(sum(path.demand_by_boundary) for path in snapshot.paths)
+            demand_mass += sum(target.demand for target in snapshot.partial_targets)
+        paired_error_ms = getattr(model, "paired_p95_error_ms", None)
+        if paired_error_ms is not None:
+            # Repeated requests can share the same systematic model error.
+            # Forecast mass is not a count of independent calibration samples.
+            # This is an empirical guard, not a confidence bound or SLO guarantee.
+            return paired_error_ms * demand_mass
+        # Legacy profiles have only absolute per-option errors. In that case the
+        # paired bound is 2*|error| per request; do not assume cancellation.
         return 2.0 * model.p95_error_ms * demand_mass
 
     def _apply_milp_factor_advisory(
@@ -1553,8 +1749,7 @@ class ReplaySSMClusterOnlinePlannerRuntime:
                 if parent not in reachable:
                     continue
                 partial = (
-                    len(edge[1]) - len(parent)
-                    < self.runtime.block.factor_block_size
+                    len(edge[1]) - len(parent) < self.runtime.block.factor_block_size
                 )
                 if partial:
                     if (
@@ -1563,10 +1758,7 @@ class ReplaySSMClusterOnlinePlannerRuntime:
                     ):
                         self.telemetry.milp_partial_factors_horizon_rejected += 1
                         continue
-                    if (
-                        observations
-                        < self.config.milp_partial_factor_min_observations
-                    ):
+                    if observations < self.config.milp_partial_factor_min_observations:
                         self.telemetry.milp_partial_factors_observation_rejected += 1
                         continue
                 objective = self._evaluate_milp_candidate(
@@ -1598,9 +1790,7 @@ class ReplaySSMClusterOnlinePlannerRuntime:
         generation = self.runtime.allocate_plan_epoch()
         for namespace, additions in by_namespace.items():
             cluster = self._clusters_by_namespace[namespace]
-            current = self.runtime.desired_store.get(
-                namespace, self.compatibility
-            )
+            current = self.runtime.desired_store.get(namespace, self.compatibility)
             if current is None:
                 continue
             factors = dict(current.factor_replicas)
@@ -1704,6 +1894,10 @@ class ReplaySSMClusterOnlinePlannerRuntime:
             cluster.pending_layout = transition
             if self.config.milp_recovery_mode == "selected":
                 cluster.authoritative_layout = target
+                if self.runtime._state_pool.shared_store is not None:
+                    if not hasattr(self, "_shared_transition_namespaces"):
+                        self._shared_transition_namespaces = set()
+                    self._shared_transition_namespaces.add(cluster.namespace)
             changes.append(
                 (
                     len(set(target.state_replicas) - set(current_states)),
@@ -1728,6 +1922,53 @@ class ReplaySSMClusterOnlinePlannerRuntime:
         self.telemetry.milp_authoritative_factors_removed += sum(
             change[3] for change in changes
         )
+        self._advance_shared_transitions()
+
+    def _advance_shared_transitions(self) -> None:
+        """Release obsolete States once the target's capture sources are READY.
+
+        Keep this on the outstanding-diff path: ordinary requests do not scan
+        the catalog or reconcile again after the transition has been finalized.
+        """
+        pending = getattr(self, "_shared_transition_namespaces", ())
+        for namespace in tuple(pending):
+            cluster = self._clusters_by_namespace.get(namespace)
+            target = None if cluster is None else cluster.authoritative_layout
+            if target is None:
+                pending.discard(namespace)
+                continue
+            records = tuple(
+                record for record in self.runtime.snapshot().records
+                if record.compatibility == self.compatibility
+                and record.handle.kind == ReplaySSMReplicaKind.STATE
+                and record.handle.tier == ReplaySSMReplicaTier.HBM
+                and record.logical_id.namespace == namespace
+            )
+            if not set(target.state_replicas) <= {record.logical_id for record in records}:
+                continue
+            obsolete = tuple(
+                record for record in records
+                if record.logical_id not in target.state_replicas
+            )
+            if any(self.runtime._catalog.reader_count(record.handle) for record in obsolete):
+                self.telemetry.shared_transition_waits += 1
+                continue
+            bindings = tuple(
+                ReplaySSMPrefixStateBinding(record.logical_id, record.compatibility)
+                for record in obsolete
+            )
+            retirement = self.runtime.retire_radix_state_bindings(bindings)
+            if not retirement.complete:
+                self.telemetry.shared_transition_waits += 1
+                continue
+            final = _with_epoch(target, self.runtime.allocate_plan_epoch())
+            self.runtime.reconcile(final)
+            cluster.target_layout = final
+            cluster.pending_layout = final
+            cluster.authoritative_layout = final
+            pending.discard(namespace)
+            self.telemetry.shared_transition_states_retired += len(obsolete)
+            self.telemetry.layouts_published += 1
 
     def _candidate_layout(self, cluster, candidate):
         states = {
@@ -1858,9 +2099,7 @@ class ReplaySSMClusterOnlinePlannerRuntime:
             and not any(any(path.demand_by_boundary) for path in paths)
         ):
             return None
-        layout = self.runtime.desired_store.get(
-            cluster.namespace, self.compatibility
-        )
+        layout = self.runtime.desired_store.get(cluster.namespace, self.compatibility)
         states, factors = self._layout_prefixes(
             cluster, layout, resident_only=self.config.milp_recovery_mode == "selected"
         )
@@ -1974,9 +2213,7 @@ class ReplaySSMClusterOnlinePlannerRuntime:
                 states.append(prefix)
         factors = []
         for edge in factor_edges:
-            parent = prefixes.get(
-                (edge.parent.prefix_hash, edge.parent.token_length)
-            )
+            parent = prefixes.get((edge.parent.prefix_hash, edge.parent.token_length))
             child = prefixes.get((edge.child.prefix_hash, edge.child.token_length))
             if parent is not None and child is not None:
                 factors.append((parent, child))
@@ -2105,7 +2342,9 @@ class ReplaySSMClusterOnlinePlannerRuntime:
         filter_retirable = getattr(
             self.runtime, "filter_planner_retirable_state_bindings", None
         )
-        return bindings if filter_retirable is None else tuple(filter_retirable(bindings))
+        return (
+            bindings if filter_retirable is None else tuple(filter_retirable(bindings))
+        )
 
     @staticmethod
     def _logical_node(namespace, prefix):
