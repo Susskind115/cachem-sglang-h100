@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import time
 from dataclasses import dataclass
+from itertools import pairwise
 
 import numpy as np
 from scipy.optimize import Bounds, LinearConstraint, milp
@@ -19,6 +20,34 @@ from sglang.srt.mem_cache.replayssm_prefix_milp_protocol import (
     state_needs_backfill,
 )
 
+
+
+def _constrain_physical_memory(snapshot, state_vars, factor_vars, add_variable, constrain):
+    model = snapshot.memory_model
+    if model is None:
+        constrain(
+            {**{v: snapshot.state_bytes for v in state_vars.values()},
+             **{v: snapshot.factor_bytes for v in factor_vars.values()}},
+            ub=snapshot.hbm_budget_bytes,
+        )
+        return
+    memory = {**{v: model.state_large_bytes for v in state_vars.values()},
+              **{v: model.factor_large_bytes for v in factor_vars.values()}}
+    outside_large = (model.outside_states * model.state_large_bytes
+                     + model.outside_factors * model.factor_large_bytes)
+    max_states = snapshot.state_budget_bytes // snapshot.state_bytes + model.outside_states
+    max_factors = snapshot.factor_budget_bytes // snapshot.factor_bytes + model.outside_factors
+    for group, (state_slots, factor_slots, capacity, slab_bytes) in enumerate(model.slab_groups):
+        maximum = (state_slots * max_states + factor_slots * max_factors + capacity - 1) // capacity
+        slab_vars = [add_variable(("slab", group, index)) for index in range(maximum)]
+        slots = {**{v: state_slots for v in state_vars.values()},
+                 **{v: factor_slots for v in factor_vars.values()}}
+        slots.update({v: -capacity for v in slab_vars})
+        constrain(slots, ub=-(model.outside_states * state_slots + model.outside_factors * factor_slots))
+        memory.update({v: slab_bytes for v in slab_vars})
+        for previous, current in pairwise(slab_vars):
+            constrain({previous: 1.0, current: -1.0}, lb=0.0)
+    constrain(memory, ub=snapshot.hbm_budget_bytes - outside_large)
 
 def _estimate_snapshot_latency(
     snapshot,
@@ -241,11 +270,7 @@ def _solve_cost_snapshot(
         {variable: snapshot.factor_bytes for variable in factor_vars.values()},
         ub=snapshot.factor_budget_bytes,
     )
-    total_memory = {
-        **{variable: snapshot.state_bytes for variable in state_vars.values()},
-        **{variable: snapshot.factor_bytes for variable in factor_vars.values()},
-    }
-    constrain(total_memory, ub=snapshot.hbm_budget_bytes)
+    _constrain_physical_memory(snapshot, state_vars, factor_vars, add_variable, constrain)
     constrain(
         {variable: 1.0 for variable in state_vars.values()},
         ub=snapshot.state_budget_bytes // snapshot.state_bytes,
@@ -599,13 +624,7 @@ def _solve_latency_snapshot(
         {variable: snapshot.factor_bytes for variable in factor_vars.values()},
         ub=snapshot.factor_budget_bytes,
     )
-    constrain(
-        {
-            **{variable: snapshot.state_bytes for variable in state_vars.values()},
-            **{variable: snapshot.factor_bytes for variable in factor_vars.values()},
-        },
-        ub=snapshot.hbm_budget_bytes,
-    )
+    _constrain_physical_memory(snapshot, state_vars, factor_vars, add_variable, constrain)
     constrain(
         {variable: 1.0 for variable in state_vars.values()},
         ub=snapshot.state_budget_bytes // snapshot.state_bytes,

@@ -118,6 +118,15 @@ class ReplaySSMStateReplicaPool:
             return None
         try:
             storage_index = self.storage_index(reserved)
+            if getattr(self.shared_store, "layout", None) == "buddy_slab":
+                from sglang.srt.mem_cache.replayssm_paged_tensor import (
+                    copy_component_layers,
+                )
+
+                copy_component_layers(temporal, self.temporal, source_slot, storage_index)
+                for destination, source in zip(self.conv, conv):
+                    copy_component_layers(source, destination, source_slot, storage_index)
+                return self.publish_reserved(reserved)
             self.temporal[:, storage_index].copy_(
                 temporal[:, source_slot], non_blocking=True
             )
@@ -170,6 +179,15 @@ class ReplaySSMStateReplicaPool:
     def restore(self, ref: ReplaySSMStateReplicaRef, *, active_slot: int) -> None:
         self._validate(ref, allow_orphan=True)
         storage_index = self.storage_index(ref)
+        if getattr(self.shared_store, "layout", None) == "buddy_slab":
+            from sglang.srt.mem_cache.replayssm_paged_tensor import (
+                copy_component_layers,
+            )
+
+            copy_component_layers(self.temporal, self.active_temporal, storage_index, active_slot)
+            for destination, source in zip(self.active_conv, self.conv):
+                copy_component_layers(source, destination, storage_index, active_slot)
+            return
         self.active_temporal[:, active_slot].copy_(
             self.temporal[:, storage_index], non_blocking=True
         )
@@ -189,6 +207,10 @@ class ReplaySSMStateReplicaPool:
             raise ValueError("batched State restore destinations must be unique")
         for ref in refs:
             self._validate(ref, allow_orphan=True)
+        if getattr(self.shared_store, "layout", None) == "buddy_slab":
+            for ref, active_slot in zip(refs, active_slots):
+                self.restore(ref, active_slot=active_slot)
+            return
         device = self.active_temporal.device
         sources = torch.tensor(
             [self.storage_index(ref) for ref in refs],
@@ -855,7 +877,7 @@ class ReplaySSMPrefixRuntime:
             getattr(self._executor, "conv_inputs", None),
         )
         payload_bytes = sum(
-            tensor[:, 0].numel() * tensor.element_size()
+            (tensor.numel() // tensor.shape[1]) * tensor.element_size()
             for tensor in tensors
             if tensor is not None
         )
@@ -906,10 +928,14 @@ class ReplaySSMPrefixRuntime:
         )
 
     @property
+    def planner_memory_model(self):
+        return getattr(self._state_pool.shared_store, "memory_model", None)
+
+    @property
     def planner_hbm_capacity_bytes(self) -> int:
         shared_store = self._state_pool.shared_store
         if shared_store is not None:
-            return shared_store.intervals.capacity_bytes
+            return shared_store.usage_counts()["persistent_budget_bytes"]
         return self.state_capacity * self.state_replica_bytes + (
             self.persistent_factor_page_capacity * self.factor_page_bytes
         )

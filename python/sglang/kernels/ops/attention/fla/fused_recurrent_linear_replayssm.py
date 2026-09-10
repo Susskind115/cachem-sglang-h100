@@ -54,6 +54,7 @@
 from __future__ import annotations
 
 import torch
+from sglang.kernels.ops.attention.fla.replayssm_paged_access import page_offset, page_offsets, storage_tensor
 import triton
 import triton.language as tl
 
@@ -113,6 +114,9 @@ def fused_recurrent_linear_replayssm_decode_kernel(
     HAS_NEXT_TOKEN: tl.constexpr,
     HAS_LOGICAL_STATE: tl.constexpr,
     IS_KDA: tl.constexpr,
+    d_map=None, k_map=None, g_map=None,
+    MAPPED: tl.constexpr = False,
+    D_PAGE: tl.constexpr = 0, K_PAGE: tl.constexpr = 0, G_PAGE: tl.constexpr = 0,
 ):
     i_v = tl.program_id(0)
     i_n = tl.program_id(1)
@@ -161,6 +165,14 @@ def fused_recurrent_linear_replayssm_decode_kernel(
         ).to(tl.int64)
         p_o_next = o + (next_i_tok * HV + i_hv) * V + o_v
 
+    d_base, k_base, g_base = d_cache, k_cache, g_cache
+    d_pitch = D_PAGE if D_PAGE else HV * MAX_CACHE_LEN * V
+    k_pitch = K_PAGE if K_PAGE else H * MAX_CACHE_LEN * K
+    g_pitch = G_PAGE if G_PAGE else HV * MAX_CACHE_LEN * (K if IS_KDA else 1)
+    d_cache += page_offset(d_map, factor_page_idx, d_pitch, MAPPED)
+    k_cache += page_offset(k_map, factor_page_idx, k_pitch, MAPPED)
+    g_cache += page_offset(g_map, factor_page_idx, g_pitch, MAPPED)
+
     # Per-row buffer cursor and flush flag (device-side branch, no host branch),
     # plus the set of valid (already committed) cache positions.
     b_write_pos = tl.load(write_pos + i_n).to(tl.int64)
@@ -191,7 +203,7 @@ def fused_recurrent_linear_replayssm_decode_kernel(
 
         # Replay decay over the committed cache, from the cached per-step gates.
         # b_replay_decay[j] = exp(sum_i g_i - cumsum_inclusive_j) = prod_{i>j} alpha_i
-        p_g_main = g_cache + (factor_page_idx * HV + i_hv) * MAX_CACHE_LEN + o_c
+        p_g_main = g_cache + i_hv * MAX_CACHE_LEN + o_c
         b_g_all = tl.load(p_g_main, mask=cache_valid, other=0.0).to(tl.float32)
         b_g_prefix = tl.cumsum(b_g_all, axis=0)
         b_g_total = tl.sum(b_g_all, axis=0)
@@ -201,7 +213,7 @@ def fused_recurrent_linear_replayssm_decode_kernel(
     # Cached corrected-delta vectors d (K-independent).  Layout
     # d_cache[slot, hv, L, V] -> index [V, BC] tile.
     p_d_main = d_cache + (
-        ((factor_page_idx * HV + i_hv) * MAX_CACHE_LEN + o_c[None, :]) * V
+        (i_hv * MAX_CACHE_LEN + o_c[None, :]) * V
         + o_v[:, None]
     )
     b_d_all = tl.load(
@@ -325,7 +337,7 @@ def fused_recurrent_linear_replayssm_decode_kernel(
         )
         p_k_c = (
             k_cache
-            + ((factor_page_idx * H + i_h) * MAX_CACHE_LEN + o_c[:, None]) * K
+            + (i_h * MAX_CACHE_LEN + o_c[:, None]) * K
             + o_kt[None, :]
         )
 
@@ -343,7 +355,7 @@ def fused_recurrent_linear_replayssm_decode_kernel(
             # keys and the total decay onto S0.
             p_g_c = (
                 g_cache
-                + ((factor_page_idx * HV + i_hv) * MAX_CACHE_LEN + o_c[:, None]) * K
+                + (i_hv * MAX_CACHE_LEN + o_c[:, None]) * K
                 + o_kt[None, :]
             )
             b_g_all_c = tl.load(
@@ -382,7 +394,7 @@ def fused_recurrent_linear_replayssm_decode_kernel(
             if write_g_kda:
                 p_cur_g = (
                     g_cache
-                    + ((factor_page_idx * HV + i_hv) * MAX_CACHE_LEN + b_write_pos) * K
+                    + (i_hv * MAX_CACHE_LEN + b_write_pos) * K
                     + o_kt
                 )
                 tl.store(p_cur_g, g_cur_c, mask=mask_kt & (b_write_pos < MAX_CACHE_LEN))
@@ -394,7 +406,7 @@ def fused_recurrent_linear_replayssm_decode_kernel(
         if write_k:
             p_cur_k = (
                 k_cache
-                + ((factor_page_idx * H + i_h) * MAX_CACHE_LEN + b_write_pos) * K
+                + (i_h * MAX_CACHE_LEN + b_write_pos) * K
                 + o_kt
             )
             tl.store(
@@ -441,7 +453,7 @@ def fused_recurrent_linear_replayssm_decode_kernel(
             ).to(tl.float32)
             p_k_c = (
                 k_cache
-                + ((factor_page_idx * H + i_h) * MAX_CACHE_LEN + o_c[:, None]) * K
+                + (i_h * MAX_CACHE_LEN + o_c[:, None]) * K
                 + o_kt[None, :]
             )
             if not IS_KDA:
@@ -455,7 +467,7 @@ def fused_recurrent_linear_replayssm_decode_kernel(
             else:
                 p_g_c = (
                     g_cache
-                    + ((factor_page_idx * HV + i_hv) * MAX_CACHE_LEN + o_c[:, None]) * K
+                    + (i_hv * MAX_CACHE_LEN + o_c[:, None]) * K
                     + o_kt[None, :]
                 )
                 b_g_all_c = tl.load(
@@ -532,8 +544,9 @@ def fused_recurrent_linear_replayssm_decode_kernel(
                 next_state_k += tl.sum(b_h_next_c * next_k_c[None, :], axis=1)
                 if write_next_k:
                     p_next_k = (
-                        k_cache
-                        + ((next_factor_page_idx * H + i_h) * MAX_CACHE_LEN) * K
+                        k_base
+                        + page_offset(k_map, next_factor_page_idx, k_pitch, MAPPED)
+                        + i_h * MAX_CACHE_LEN * K
                         + o_kt
                     )
                     tl.store(
@@ -549,11 +562,11 @@ def fused_recurrent_linear_replayssm_decode_kernel(
             next_o = next_state_q + next_d * tl.sum(next_cur_kq)
             tl.store(p_o_next, next_o.to(p_o_next.dtype.element_ty), mask=mask_v)
             p_next_d = (
-                d_cache + ((next_factor_page_idx * HV + i_hv) * MAX_CACHE_LEN) * V + o_v
+                d_base + page_offset(d_map, next_factor_page_idx, d_pitch, MAPPED) + i_hv * MAX_CACHE_LEN * V + o_v
             )
             tl.store(p_next_d, next_d.to(p_next_d.dtype.element_ty), mask=mask_v)
             if i_v == 0:
-                p_next_g = g_cache + (next_factor_page_idx * HV + i_hv) * MAX_CACHE_LEN
+                p_next_g = g_base + page_offset(g_map, next_factor_page_idx, g_pitch, MAPPED) + i_hv * MAX_CACHE_LEN
                 tl.store(p_next_g, next_g_val)
     else:
         # Non-flush: append the current token's corrected delta d to the cache
@@ -561,7 +574,7 @@ def fused_recurrent_linear_replayssm_decode_kernel(
         # scalar g is appended here.
         p_cur_d = (
             d_cache
-            + ((factor_page_idx * HV + i_hv) * MAX_CACHE_LEN + b_write_pos) * V
+            + (i_hv * MAX_CACHE_LEN + b_write_pos) * V
             + o_v
         )
         tl.store(
@@ -571,7 +584,7 @@ def fused_recurrent_linear_replayssm_decode_kernel(
         )
         if (not IS_KDA) and (i_v == 0):
             p_cur_g = (
-                g_cache + (factor_page_idx * HV + i_hv) * MAX_CACHE_LEN + b_write_pos
+                g_cache + i_hv * MAX_CACHE_LEN + b_write_pos
             )
             tl.store(p_cur_g, g_val, mask=b_write_pos < MAX_CACHE_LEN)
 
@@ -657,9 +670,12 @@ def _launch_fused_recurrent_linear_replayssm_decode(
         logical_h0=logical_state_arg,
         logical_state_indices=logical_indices_arg,
         logical_mask=logical_mask_arg,
-        d_cache=d_cache,
-        k_cache=k_cache,
-        g_cache=g_cache,
+        d_cache=storage_tensor(d_cache),
+        k_cache=storage_tensor(k_cache),
+        g_cache=storage_tensor(g_cache),
+        d_map=page_offsets(d_cache), k_map=page_offsets(k_cache), g_map=page_offsets(g_cache),
+        MAPPED=page_offsets(d_cache) is not None,
+        D_PAGE=d_cache.stride(0), K_PAGE=k_cache.stride(0), G_PAGE=g_cache.stride(0),
         ssm_state_indices=ssm_state_indices,
         factor_page_indices=factor_indices_arg,
         token_indices=token_indices_arg,

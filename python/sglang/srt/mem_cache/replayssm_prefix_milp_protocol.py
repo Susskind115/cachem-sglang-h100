@@ -143,6 +143,34 @@ class ReplaySSMMILPClusterSnapshot:
 
 
 @dataclass(frozen=True)
+class ReplaySSMMILPMemoryModel:
+    """Shared large blocks plus globally packed typed slab slots."""
+
+    state_large_bytes: int
+    factor_large_bytes: int
+    slab_groups: tuple[tuple[int, int, int, int], ...]
+    outside_states: int = 0
+    outside_factors: int = 0
+
+    def __post_init__(self):
+        if min(self.state_large_bytes, self.factor_large_bytes, self.outside_states, self.outside_factors) < 0:
+            raise ValueError("memory model counts must be non-negative")
+        if any(min(s, f) < 0 or min(capacity, size) <= 0 for s, f, capacity, size in self.slab_groups):
+            raise ValueError("invalid slab group")
+
+    def with_outside(self, states, factors):
+        return replace(self, outside_states=states, outside_factors=factors)
+
+    def used_bytes(self, states, factors):
+        states += self.outside_states
+        factors += self.outside_factors
+        return states * self.state_large_bytes + factors * self.factor_large_bytes + sum(
+            ((s * states + f * factors + capacity - 1) // capacity) * size
+            for s, f, capacity, size in self.slab_groups
+        )
+
+
+@dataclass(frozen=True)
 class ReplaySSMMILPPlanningSnapshot:
     snapshot_epoch: int
     control_epoch: int
@@ -169,6 +197,7 @@ class ReplaySSMMILPPlanningSnapshot:
     joint_recompute_ms_per_token: float = 0.0
     allow_factor_early_stop: bool = False
     allow_state_backfill: bool = True
+    memory_model: ReplaySSMMILPMemoryModel | None = None
 
     def __post_init__(self) -> None:
         if self.snapshot_epoch < 1 or self.control_epoch < 0:

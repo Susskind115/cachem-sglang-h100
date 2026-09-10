@@ -258,16 +258,21 @@ class ReplaySSMClusterOnlinePlannerRuntime:
         if manual_candidate is not None:
             state_bytes = len(manual_candidate.state_prefixes) * config.state_bytes
             factor_bytes = len(manual_candidate.factor_edges) * config.factor_bytes
+            memory_model = getattr(config, "milp_memory_model", None)
+            total_bytes = (
+                state_bytes + factor_bytes if memory_model is None
+                else memory_model.used_bytes(len(manual_candidate.state_prefixes), len(manual_candidate.factor_edges))
+            )
             if (
                 state_bytes > config.hbm_state_budget_bytes
                 or factor_bytes > config.hbm_factor_budget_bytes
-                or state_bytes + factor_bytes > config.hbm_budget_bytes
+                or total_bytes > config.hbm_budget_bytes
             ):
                 raise ValueError(
                     "manual layout exceeds configured HBM budgets: "
                     f"State {state_bytes}/{config.hbm_state_budget_bytes}, "
                     f"Factor {factor_bytes}/{config.hbm_factor_budget_bytes}, "
-                    f"total {state_bytes + factor_bytes}/{config.hbm_budget_bytes}"
+                    f"total {total_bytes}/{config.hbm_budget_bytes}"
                 )
         self._milp_snapshot_epoch = 0
         self._milp_cost_version = {
@@ -279,6 +284,8 @@ class ReplaySSMClusterOnlinePlannerRuntime:
             self._milp_cost_version += 10
         elif config.milp_recovery_mode == "selected":
             self._milp_cost_version += 20
+        if getattr(config, "milp_memory_model", None) is not None:
+            self._milp_cost_version += 100
         self._milp_last_submitted_fingerprint = None
         self._milp_last_submitted_topology = None
         self._milp_last_submit_control_epoch = -(1 << 60)
@@ -869,6 +876,10 @@ class ReplaySSMClusterOnlinePlannerRuntime:
         node = self._logical_node(
             binding.node.namespace, tuple(token_ids[:token_length])
         )
+        cluster = self._clusters_by_namespace.get(node.namespace)
+        authoritative = None if cluster is None else cluster.authoritative_layout
+        if authoritative is not None:
+            return node in authoritative.state_replicas
         layout = self.runtime.desired_store.get(node.namespace, binding.compatibility)
         if layout is None or node in layout.state_replicas:
             return True
@@ -886,6 +897,10 @@ class ReplaySSMClusterOnlinePlannerRuntime:
     def prepare_seed_layout(self, *, chain, node, current, endpoint):
         if chain.namespace != node.namespace:
             raise ValueError("cluster seed belongs to another namespace")
+        cluster = self._clusters_by_namespace.get(chain.namespace)
+        authoritative = None if cluster is None else cluster.authoritative_layout
+        if authoritative is not None and node not in authoritative.state_replicas:
+            return current
         states = {} if current is None else dict(current.state_replicas)
         if self._manual_candidate is not None and node not in states:
             target = self._manual_candidate
@@ -1218,6 +1233,10 @@ class ReplaySSMClusterOnlinePlannerRuntime:
             - outside_states * self.config.state_bytes
             - outside_factors * self.config.factor_bytes,
         )
+        memory_model = getattr(self.config, "milp_memory_model", None)
+        if memory_model is not None:
+            available_hbm_budget = self.config.hbm_budget_bytes
+            memory_model = memory_model.with_outside(outside_states, outside_factors)
         snapshot = ReplaySSMMILPPlanningSnapshot(
             snapshot_epoch=self._milp_snapshot_epoch,
             control_epoch=self._control_epoch,
@@ -1259,6 +1278,7 @@ class ReplaySSMClusterOnlinePlannerRuntime:
             joint_recompute_ms_per_token=(
                 self.config.milp_joint_recompute_ms_per_token
             ),
+            memory_model=memory_model,
         )
         worker.submit(snapshot)
         self._milp_last_submitted_fingerprint = fingerprint
@@ -1475,10 +1495,17 @@ class ReplaySSMClusterOnlinePlannerRuntime:
         factors = (
             outside_factors + sum(len(c.factor_edges) for c in candidates.values())
         ) * self.config.factor_bytes
+        memory_model = getattr(self.config, "milp_memory_model", None)
+        total_bytes = states + factors
+        if memory_model is not None:
+            total_bytes = memory_model.used_bytes(
+                outside_states + sum(len(c.state_prefixes) for c in candidates.values()),
+                outside_factors + sum(len(c.factor_edges) for c in candidates.values()),
+            )
         return (
             states <= self.config.hbm_state_budget_bytes
             and factors <= self.config.hbm_factor_budget_bytes
-            and states + factors <= self.config.hbm_budget_bytes
+            and total_bytes <= self.config.hbm_budget_bytes
             and self.runtime.shared_layout_fits(
                 self._candidate_layout(self._clusters_by_namespace[namespace], candidate)
                 for namespace, candidate in candidates.items()

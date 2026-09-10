@@ -2,6 +2,7 @@
 
 import triton
 import triton.language as tl
+from sglang.kernels.ops.attention.fla.replayssm_paged_access import page_offset, page_offsets, storage_tensor
 
 
 @triton.jit
@@ -10,6 +11,8 @@ def _capture_conv_pages(
     conv,
     conv_inputs,
     base_conv,
+    input_map,
+    base_map,
     pages,
     state_indices,
     query_starts,
@@ -28,6 +31,7 @@ def _capture_conv_pages(
     WINDOW: tl.constexpr,
     PAGE: tl.constexpr,
     BLOCK: tl.constexpr,
+    MAPPED: tl.constexpr,
 ):
     slot = tl.program_id(1)
     page = tl.load(pages + slot).to(tl.int64)
@@ -40,7 +44,7 @@ def _capture_conv_pages(
         mask = (channel < WIDTH) & (token < valid)
         value = tl.load(raw + token * raw_s0 + channel * raw_s1, mask=mask, other=0)
         tl.store(
-            conv_inputs + page * input_s0 + channel * input_s1 + column * input_s2,
+            conv_inputs + page_offset(input_map, page, input_s0, MAPPED) + channel * input_s1 + column * input_s2,
             value,
             mask=mask,
         )
@@ -59,7 +63,7 @@ def _capture_conv_pages(
         )
         base = tl.where(slot == 0, initial, history)
         tl.store(
-            base_conv + page * base_s0 + channel * base_s1 + column * base_s2,
+            base_conv + page_offset(base_map, page, base_s0, MAPPED) + channel * base_s1 + column * base_s2,
             base,
             mask=base_mask,
         )
@@ -76,8 +80,10 @@ def capture_graph_conv(layer_cache, raw, conv, metadata):
     ](
         raw,
         conv,
-        inputs,
-        base,
+        storage_tensor(inputs),
+        storage_tensor(base),
+        page_offsets(inputs),
+        page_offsets(base),
         pages,
         metadata.state_indices,
         metadata.query_start_loc,
@@ -96,4 +102,5 @@ def capture_graph_conv(layer_cache, raw, conv, metadata):
         base.shape[-1],
         inputs.shape[-1],
         256,
+        page_offsets(inputs) is not None,
     )

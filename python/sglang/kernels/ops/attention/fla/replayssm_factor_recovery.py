@@ -6,6 +6,7 @@ import torch
 import triton
 import triton.language as tl
 from sglang.kernels.ops.attention.fla.op import exp, safe_exp
+from sglang.kernels.ops.attention.fla.replayssm_paged_access import page_offset, page_offsets, storage_tensor
 
 
 @triton.jit
@@ -204,6 +205,10 @@ def replayssm_factor_recovery_kernel(
     IS_KDA: tl.constexpr,
     DOT_BF16: tl.constexpr,
     DOT_FP16: tl.constexpr,
+    d_map=None, k_map=None, g_map=None,
+    MAPPED: tl.constexpr = False,
+    MAP_PAGES: tl.constexpr = 0,
+    PAGE_ALIGNMENT: tl.constexpr = 1,
 ):
     i_v = tl.program_id(0)
     i_n = tl.program_id(1)
@@ -220,9 +225,14 @@ def replayssm_factor_recovery_kernel(
         return
 
     checkpoint += i_layer * stride_state_layer
-    d_cache += i_layer * stride_d_layer
-    k_cache += i_layer * stride_k_layer
-    g_cache += i_layer * stride_g_layer
+    if MAPPED:
+        d_map += i_layer * MAP_PAGES
+        k_map += i_layer * MAP_PAGES
+        g_map += i_layer * MAP_PAGES
+    else:
+        d_cache += i_layer * stride_d_layer
+        k_cache += i_layer * stride_k_layer
+        g_cache += i_layer * stride_g_layer
 
     o_v = i_v * BV + tl.arange(0, BV)
     o_c = tl.arange(0, BC)
@@ -232,7 +242,7 @@ def replayssm_factor_recovery_kernel(
 
     p_d = (
         d_cache
-        + factor_idx * stride_d_page
+        + page_offset(d_map, factor_idx, stride_d_page, MAPPED, PAGE_ALIGNMENT)
         + (i_hv * MAX_CACHE_LEN + factor_pos[None, :]) * V
         + o_v[:, None]
     )
@@ -241,7 +251,7 @@ def replayssm_factor_recovery_kernel(
     )
 
     if not IS_KDA:
-        p_g = g_cache + factor_idx * stride_g_page + i_hv * MAX_CACHE_LEN + factor_pos
+        p_g = g_cache + page_offset(g_map, factor_idx, stride_g_page, MAPPED, PAGE_ALIGNMENT) + i_hv * MAX_CACHE_LEN + factor_pos
         g_all = tl.load(p_g, mask=cache_valid, other=0.0).to(tl.float32)
         g_prefix = tl.cumsum(g_all, axis=0)
         g_total = tl.sum(g_all, axis=0)
@@ -272,7 +282,7 @@ def replayssm_factor_recovery_kernel(
         )
         p_k = (
             k_cache
-            + factor_idx * stride_k_page
+            + page_offset(k_map, factor_idx, stride_k_page, MAPPED, PAGE_ALIGNMENT)
             + (i_h * MAX_CACHE_LEN + factor_pos[:, None]) * K
             + o_k[None, :]
         )
@@ -292,7 +302,7 @@ def replayssm_factor_recovery_kernel(
         else:
             p_g = (
                 g_cache
-                + factor_idx * stride_g_page
+                + page_offset(g_map, factor_idx, stride_g_page, MAPPED, PAGE_ALIGNMENT)
                 + (i_hv * MAX_CACHE_LEN + factor_pos[:, None]) * K
                 + o_k[None, :]
             )
@@ -359,6 +369,10 @@ def replayssm_factor_run_recovery_kernel(
     IS_KDA: tl.constexpr,
     DOT_BF16: tl.constexpr,
     DOT_FP16: tl.constexpr,
+    d_map=None, k_map=None, g_map=None,
+    MAPPED: tl.constexpr = False,
+    MAP_PAGES: tl.constexpr = 0,
+    PAGE_ALIGNMENT: tl.constexpr = 1,
 ):
     i_v = tl.program_id(0)
     i_hvl = tl.program_id(1)
@@ -371,9 +385,14 @@ def replayssm_factor_run_recovery_kernel(
         return
 
     checkpoint += i_layer * stride_state_layer
-    d_cache += i_layer * stride_d_layer
-    k_cache += i_layer * stride_k_layer
-    g_cache += i_layer * stride_g_layer
+    if MAPPED:
+        d_map += i_layer * MAP_PAGES
+        k_map += i_layer * MAP_PAGES
+        g_map += i_layer * MAP_PAGES
+    else:
+        d_cache += i_layer * stride_d_layer
+        k_cache += i_layer * stride_k_layer
+        g_cache += i_layer * stride_g_layer
 
     o_v = i_v * BV + tl.arange(0, BV)
     o_c = tl.arange(0, BC)
@@ -404,7 +423,7 @@ def replayssm_factor_run_recovery_kernel(
 
             p_d = (
                 d_cache
-                + factor_idx * stride_d_page
+                + page_offset(d_map, factor_idx, stride_d_page, MAPPED, PAGE_ALIGNMENT)
                 + (i_hv * MAX_CACHE_LEN + factor_pos[None, :]) * V
                 + o_v[:, None]
             )
@@ -415,7 +434,7 @@ def replayssm_factor_run_recovery_kernel(
             if not IS_KDA:
                 p_g = (
                     g_cache
-                    + factor_idx * stride_g_page
+                    + page_offset(g_map, factor_idx, stride_g_page, MAPPED, PAGE_ALIGNMENT)
                     + i_hv * MAX_CACHE_LEN
                     + factor_pos
                 )
@@ -436,7 +455,7 @@ def replayssm_factor_run_recovery_kernel(
 
             p_k = (
                 k_cache
-                + factor_idx * stride_k_page
+                + page_offset(k_map, factor_idx, stride_k_page, MAPPED, PAGE_ALIGNMENT)
                 + (i_h * MAX_CACHE_LEN + factor_pos[:, None]) * K
                 + o_k[None, :]
             )
@@ -456,7 +475,7 @@ def replayssm_factor_run_recovery_kernel(
             else:
                 p_g = (
                     g_cache
-                    + factor_idx * stride_g_page
+                    + page_offset(g_map, factor_idx, stride_g_page, MAPPED, PAGE_ALIGNMENT)
                     + (i_hv * MAX_CACHE_LEN + factor_pos[:, None]) * K
                     + o_k[None, :]
                 )
@@ -551,9 +570,9 @@ def recover_replayssm_factor_suffix_all_layers(
     grid = (triton.cdiv(v_dim, bv), batch, num_layers * hv)
     replayssm_factor_recovery_kernel[grid](
         checkpoint_state,
-        d_cache,
-        k_cache,
-        g_cache,
+        storage_tensor(d_cache),
+        storage_tensor(k_cache),
+        storage_tensor(g_cache),
         state_indices,
         factor_page_indices,
         factor_offsets,
@@ -578,6 +597,10 @@ def recover_replayssm_factor_suffix_all_layers(
         IS_KDA=is_kda,
         DOT_BF16=dot_dtype == torch.bfloat16,
         DOT_FP16=dot_dtype == torch.float16,
+        d_map=page_offsets(d_cache), k_map=page_offsets(k_cache), g_map=page_offsets(g_cache),
+        MAPPED=page_offsets(d_cache) is not None,
+        MAP_PAGES=d_cache.shape[1],
+        PAGE_ALIGNMENT=min(getattr(t, "page_alignment", 1) for t in (d_cache, k_cache, g_cache)),
         num_warps=1,
         num_stages=3,
     )
@@ -640,9 +663,9 @@ def recover_replayssm_factor_run_all_layers(
     grid = (triton.cdiv(v_dim, bv), num_layers * hv)
     replayssm_factor_run_recovery_kernel[grid](
         checkpoint_state,
-        d_cache,
-        k_cache,
-        g_cache,
+        storage_tensor(d_cache),
+        storage_tensor(k_cache),
+        storage_tensor(g_cache),
         state_indices,
         factor_page_indices,
         factor_offsets,
@@ -668,6 +691,10 @@ def recover_replayssm_factor_run_all_layers(
         IS_KDA=is_kda,
         DOT_BF16=dot_dtype == torch.bfloat16,
         DOT_FP16=dot_dtype == torch.float16,
+        d_map=page_offsets(d_cache), k_map=page_offsets(k_cache), g_map=page_offsets(g_cache),
+        MAPPED=page_offsets(d_cache) is not None,
+        MAP_PAGES=d_cache.shape[1],
+        PAGE_ALIGNMENT=min(getattr(t, "page_alignment", 1) for t in (d_cache, k_cache, g_cache)),
         num_warps=1,
         num_stages=3,
     )

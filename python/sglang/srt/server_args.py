@@ -2727,6 +2727,11 @@ class ServerArgs:
         ),
         NS("exec.mamba"),
     ] = False
+    linear_replayssm_prefix_pool_layout: A[
+        Literal["frame", "buddy_slab"],
+        "Shared prefix storage layout; buddy_slab uses per-layer component address tables.",
+        NS("exec.mamba"),
+    ] = "frame"
     linear_replayssm_prefix_hbm_state_ratio: A[
         float,
         "Target State share when partitioning the physical HBM prefix budget.",
@@ -6560,6 +6565,11 @@ class ServerArgs:
             )
 
     def _handle_linear_attn_backend(self):
+        if self.linear_replayssm_prefix_pool_layout == "buddy_slab" and (
+            not self.enable_linear_replayssm_prefix_runtime
+            or not self.enable_linear_replayssm_shared_prefix_pool
+        ):
+            raise ValueError("buddy_slab requires the shared prefix runtime")
         import torch
 
         # SM100+: default to FlashInfer GDN decode (and MTP verify, via pool API)
@@ -6888,6 +6898,17 @@ class ServerArgs:
                 raise ValueError(
                     "shared ReplaySSM prefix capacity requires a non-seed-only "
                     "HBM-only physical budget with dynamic Factor pages"
+                )
+            if self.linear_replayssm_prefix_pool_layout == "buddy_slab" and (
+                not self.enable_linear_replayssm_shared_prefix_pool
+                or not self.linear_replayssm_prefix_fp32_checkpoints
+                or self.linear_replayssm_canonical_factor_groups
+                or self.enable_linear_replayssm_factor_native_scan
+                or self.linear_replayssm_cache_len != 16
+                or self.linear_replayssm_prefix_block_size not in (None, 16)
+            ):
+                raise ValueError(
+                    "buddy_slab requires shared HBM, FP32 checkpoints and direct 16-token Factors"
                 )
             if not 0 <= self.linear_replayssm_prefix_hbm_state_ratio <= 1:
                 raise ValueError("ReplaySSM HBM State ratio must be within [0, 1]")

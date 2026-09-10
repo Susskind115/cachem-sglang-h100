@@ -1265,6 +1265,7 @@ class HybridReqToTokenPool(ReqToTokenPool):
         linear_replayssm_prefix_hbm_pool_budget_bytes: Optional[int] = None,
         linear_replayssm_prefix_hbm_state_ratio: float = 0.5,
         enable_linear_replayssm_shared_prefix_pool: bool = False,
+        linear_replayssm_prefix_pool_layout: str = "frame",
         enable_linear_replayssm_prefix_dram: bool = False,
         linear_replayssm_prefix_dram_pool_budget_bytes: Optional[int] = None,
         linear_replayssm_prefix_dram_state_ratio: float = 0.5,
@@ -1324,6 +1325,7 @@ class HybridReqToTokenPool(ReqToTokenPool):
             enable_linear_replayssm_shared_prefix_pool=(
                 enable_linear_replayssm_shared_prefix_pool
             ),
+            linear_replayssm_prefix_pool_layout=linear_replayssm_prefix_pool_layout,
             enable_linear_replayssm_prefix_dram=enable_linear_replayssm_prefix_dram,
             linear_replayssm_prefix_dram_pool_budget_bytes=(
                 linear_replayssm_prefix_dram_pool_budget_bytes
@@ -1371,6 +1373,7 @@ class HybridReqToTokenPool(ReqToTokenPool):
         linear_replayssm_prefix_hbm_pool_budget_bytes: Optional[int] = None,
         linear_replayssm_prefix_hbm_state_ratio: float = 0.5,
         enable_linear_replayssm_shared_prefix_pool: bool = False,
+        linear_replayssm_prefix_pool_layout: str = "frame",
         enable_linear_replayssm_prefix_dram: bool = False,
         linear_replayssm_prefix_dram_pool_budget_bytes: Optional[int] = None,
         linear_replayssm_prefix_dram_state_ratio: float = 0.5,
@@ -1525,7 +1528,14 @@ class HybridReqToTokenPool(ReqToTokenPool):
             )
             if any(tensor is None for tensor in required_factors):
                 raise ValueError("shared prefix capacity requires complete Factor tensors")
-            self.replayssm_shared_prefix_store = ReplaySSMSharedPrefixStore(
+            store_type = ReplaySSMSharedPrefixStore
+            if linear_replayssm_prefix_pool_layout == "buddy_slab":
+                from sglang.srt.mem_cache.replayssm_buddy_prefix_store import (
+                    ReplaySSMBuddyPrefixStore,
+                )
+
+                store_type = ReplaySSMBuddyPrefixStore
+            self.replayssm_shared_prefix_store = store_type(
                 persistent_bytes=self.replayssm_prefix_physical_budget.requested_bytes,
                 active_factor_reserve_pages=(
                     self.replayssm_prefix_physical_budget.active_factor_reserve_pages
@@ -1539,6 +1549,21 @@ class HybridReqToTokenPool(ReqToTokenPool):
                 base_conv=old_cache.replayssm_base_conv,
             )
             store = self.replayssm_shared_prefix_store
+            if linear_replayssm_prefix_pool_layout == "buddy_slab":
+                budget = self.replayssm_prefix_physical_budget
+                prefix_state_capacity = store.state_capacity
+                factor_pool_pages = store.active_factor_reserve_pages + store.persistent_factor_capacity
+                self.mamba_pool.linear_replayssm_factor_pool_size = factor_pool_pages
+                self.replayssm_prefix_physical_budget = dataclasses.replace(
+                    budget,
+                    state_capacity=store.state_capacity,
+                    persistent_factor_pages=store.persistent_factor_capacity,
+                    total_factor_pool_pages=factor_pool_pages,
+                    state_reserved_bytes=store.state_capacity * store.payload_bytes(store.state_names),
+                    persistent_factor_reserved_bytes=store.persistent_factor_capacity * store.payload_bytes(store.factor_names),
+                    prefix_reserved_bytes=store.buddy.capacity_bytes,
+                    unallocated_prefix_bytes=budget.requested_bytes - store.buddy.capacity_bytes,
+                )
             if (
                 store.state_capacity
                 != self.replayssm_prefix_physical_budget.state_capacity
@@ -1560,7 +1585,7 @@ class HybridReqToTokenPool(ReqToTokenPool):
             # The old factor tensors are released after replacement; report the
             # single backing allocation rather than logical overlay footprint.
             self.mamba_pool.mem_usage += (
-                store.backing.numel() - old_factor_bytes
+                store.backing.numel() + getattr(store, "metadata_bytes", 0) - old_factor_bytes
             ) / GB
 
         factor_pool_mode = self.mamba_pool.linear_replayssm_factor_pool_mode

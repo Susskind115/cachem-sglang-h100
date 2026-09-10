@@ -142,18 +142,28 @@ def tensor_cache(fn: Callable[..., torch.Tensor]) -> Callable[..., torch.Tensor]
     return wrapper
 
 
-def input_guard(fn: Callable[..., torch.Tensor]) -> Callable[..., torch.Tensor]:
+def input_guard(fn: Callable[..., torch.Tensor] | None = None, *, preserve=()) -> Callable[..., torch.Tensor]:
     """
     A decorator to make sure all input tensors are contiguous and set the device based on input tensors.
     """
 
+    if fn is None:
+        return lambda wrapped: input_guard(wrapped, preserve=preserve)
+    if preserve:
+        preserved_args = frozenset(
+            i for i, name in enumerate(inspect.signature(fn).parameters) if name in preserve
+        )
+    else:
+        preserved_args = frozenset()
+
     @functools.wraps(fn)
     def wrapper(*args, **kwargs):
         contiguous_args = (
-            i if not isinstance(i, torch.Tensor) else i.contiguous() for i in args
+            value if index in preserved_args or not isinstance(value, torch.Tensor) else value.contiguous()
+            for index, value in enumerate(args)
         )
         contiguous_kwargs = {
-            k: (v if not isinstance(v, torch.Tensor) else v.contiguous())
+            k: (v if k in preserve or not isinstance(v, torch.Tensor) else v.contiguous())
             for k, v in kwargs.items()
         }
 

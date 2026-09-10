@@ -848,6 +848,9 @@ class KVCacheConfigurator:
             enable_linear_replayssm_shared_prefix_pool=(
                 get_exec().mamba.enable_linear_replayssm_shared_prefix_pool
             ),
+            linear_replayssm_prefix_pool_layout=(
+                get_exec().mamba.linear_replayssm_prefix_pool_layout
+            ),
             enable_linear_replayssm_prefix_dram=(
                 get_exec().mamba.enable_linear_replayssm_prefix_dram
             ),

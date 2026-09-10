@@ -506,6 +506,12 @@ class ReplaySSMMixedRestoreExecutor:
             )
         base = self.active_conv[0][:, active_slot]
         remaining = base.shape[-1]
+        copy_tail = getattr(self.conv_inputs, "copy_tail_to", None)
+        if copy_tail is not None and spans and spans[-1].length >= remaining:
+            last = spans[-1]
+            copy_tail(self.active_conv[0], page=last.page_id, active_slot=active_slot,
+                      end=last.offset + last.length)
+            return
         pieces = []
         for span in reversed(spans):
             take = min(span.length, remaining)

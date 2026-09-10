@@ -11,6 +11,7 @@ from dataclasses import asdict, dataclass, replace
 from sglang.srt.mem_cache.replayssm_prefix_milp_protocol import (
     ReplaySSMLatencyProfilePoint,
     ReplaySSMLatencyV3Model,
+    ReplaySSMMILPMemoryModel,
     validate_latency_v3_profile,
 )
 from sglang.srt.mem_cache.replayssm_prefix_online_control import (
@@ -115,6 +116,7 @@ class ReplaySSMOnlinePlannerRuntimeConfig:
     milp_factor_retirement_ms: float = 0.0
     milp_joint_recompute_ms_per_token: float = 0.0
     milp_deferred_min_tokens: int = 1024
+    milp_memory_model: ReplaySSMMILPMemoryModel | None = None
 
     def __post_init__(self) -> None:
         if self.epoch_opportunities < 1:

@@ -134,7 +134,7 @@ def _factor_capture_destination_safe(tensor: torch.Tensor) -> bool:
 class ChunkGatedDeltaRuleFunction(torch.autograd.Function):
 
     @staticmethod
-    @input_guard
+    @input_guard(preserve=("initial_state", "factor_d", "factor_k", "factor_g"))
     @autocast_custom_fwd
     def forward(
         ctx,

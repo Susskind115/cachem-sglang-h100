@@ -6,6 +6,9 @@ import os
 from typing import Optional, Tuple
 
 import torch
+from sglang.kernels.ops.attention.fla.replayssm_paged_access import (
+    page_offset, page_offsets, storage_tensor,
+)
 import triton
 import triton.language as tl
 
@@ -64,6 +67,9 @@ def chunk_gated_delta_rule_fwd_kernel_h_blockdim64(
     factor_d,
     factor_k,
     factor_g,
+    factor_d_map,
+    factor_k_map,
+    factor_g_map,
     factor_page_indices,
     factor_offsets,
     factor_lengths,
@@ -101,6 +107,7 @@ def chunk_gated_delta_rule_fwd_kernel_h_blockdim64(
     IS_VARLEN: tl.constexpr,
     NT_BUCKET: tl.constexpr,
     USE_EXP2: tl.constexpr,
+    MAPPED_FACTORS: tl.constexpr,
 ):
     i_v, i_nh = tl.program_id(0), tl.program_id(1)
     i_n, i_h = i_nh // H, i_nh % H
@@ -188,7 +195,7 @@ def chunk_gated_delta_rule_fwd_kernel_h_blockdim64(
             )
             p_factor_g = (
                 factor_g
-                + safe_page * stride_factor_g_page
+                + page_offset(factor_g_map, safe_page, stride_factor_g_page, MAPPED_FACTORS)
                 + i_h * stride_factor_g_head
                 + factor_token * stride_factor_g_token
             )
@@ -207,7 +214,7 @@ def chunk_gated_delta_rule_fwd_kernel_h_blockdim64(
             o_factor_v = i_v * BV + tl.arange(0, BV)
             p_factor_d = (
                 factor_d
-                + safe_page * stride_factor_d_page
+                + page_offset(factor_d_map, safe_page, stride_factor_d_page, MAPPED_FACTORS)
                 + i_h * stride_factor_d_head
                 + factor_token[None, :] * stride_factor_d_token
                 + o_factor_v[:, None]
@@ -223,7 +230,7 @@ def chunk_gated_delta_rule_fwd_kernel_h_blockdim64(
             o_factor_k = tl.arange(0, 64)
             p_factor_k1 = (
                 factor_k
-                + safe_page * stride_factor_k_page
+                + page_offset(factor_k_map, safe_page, stride_factor_k_page, MAPPED_FACTORS)
                 + i_hg * stride_factor_k_head
                 + factor_token[:, None] * stride_factor_k_token
                 + o_factor_k[None, :]
@@ -240,7 +247,7 @@ def chunk_gated_delta_rule_fwd_kernel_h_blockdim64(
                 o_factor_k2 = 64 + o_factor_k
                 p_factor_k2 = (
                     factor_k
-                    + safe_page * stride_factor_k_page
+                    + page_offset(factor_k_map, safe_page, stride_factor_k_page, MAPPED_FACTORS)
                     + i_hg * stride_factor_k_head
                     + factor_token[:, None] * stride_factor_k_token
                     + o_factor_k2[None, :]
@@ -257,7 +264,7 @@ def chunk_gated_delta_rule_fwd_kernel_h_blockdim64(
                 o_factor_k3 = 128 + o_factor_k
                 p_factor_k3 = (
                     factor_k
-                    + safe_page * stride_factor_k_page
+                    + page_offset(factor_k_map, safe_page, stride_factor_k_page, MAPPED_FACTORS)
                     + i_hg * stride_factor_k_head
                     + factor_token[:, None] * stride_factor_k_token
                     + o_factor_k3[None, :]
@@ -274,7 +281,7 @@ def chunk_gated_delta_rule_fwd_kernel_h_blockdim64(
                 o_factor_k4 = 192 + o_factor_k
                 p_factor_k4 = (
                     factor_k
-                    + safe_page * stride_factor_k_page
+                    + page_offset(factor_k_map, safe_page, stride_factor_k_page, MAPPED_FACTORS)
                     + i_hg * stride_factor_k_head
                     + factor_token[:, None] * stride_factor_k_token
                     + o_factor_k4[None, :]
@@ -360,7 +367,7 @@ def chunk_gated_delta_rule_fwd_kernel_h_blockdim64(
             capture_v = i_v * BV + tl.arange(0, BV)
             pd = (
                 factor_d
-                + capture_page[:, None] * stride_factor_d_page
+                + page_offset(factor_d_map, capture_page, stride_factor_d_page, MAPPED_FACTORS)[:, None]
                 + i_h * stride_factor_d_head
             )
             pd += capture_offset[:, None] * stride_factor_d_token + capture_v[None, :]
@@ -373,7 +380,7 @@ def chunk_gated_delta_rule_fwd_kernel_h_blockdim64(
                 )
                 pg = (
                     factor_g
-                    + capture_page * stride_factor_g_page
+                    + page_offset(factor_g_map, capture_page, stride_factor_g_page, MAPPED_FACTORS)
                     + i_h * stride_factor_g_head
                     + capture_offset * stride_factor_g_token
                 )
@@ -388,7 +395,7 @@ def chunk_gated_delta_rule_fwd_kernel_h_blockdim64(
                         )
                         pk = (
                             factor_k
-                            + capture_page[:, None] * stride_factor_k_page
+                            + page_offset(factor_k_map, capture_page, stride_factor_k_page, MAPPED_FACTORS)[:, None]
                             + (i_h // (H // Hg)) * stride_factor_k_head
                         )
                         pk += (
@@ -661,9 +668,13 @@ def chunk_gated_delta_rule_fwd_h(
         # Envelope-strided state pools (page-major / unified memory) have a
         # per-slot pitch != H*V*K; contiguous pools pass exactly H*V*K.
         stride_init_state=(initial_state.stride(0) if initial_state is not None else 0),
-        factor_d=factor_d,
-        factor_k=factor_k,
-        factor_g=factor_g,
+        factor_d=storage_tensor(factor_d),
+        factor_k=storage_tensor(factor_k),
+        factor_g=storage_tensor(factor_g),
+        factor_d_map=page_offsets(factor_d),
+        factor_k_map=page_offsets(factor_k),
+        factor_g_map=page_offsets(factor_g),
+        MAPPED_FACTORS=page_offsets(factor_d) is not None,
         factor_page_indices=factor_page_indices,
         factor_offsets=factor_offsets,
         factor_lengths=factor_lengths,
