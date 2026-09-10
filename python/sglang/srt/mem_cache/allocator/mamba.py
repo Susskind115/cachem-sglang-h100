@@ -115,10 +115,11 @@ class ReplaySSMFactorPageAllocator:
     list so their allocation order is independent from the state-slot allocator.
     """
 
-    def __init__(self, size: int):
+    def __init__(self, size: int, *, shared_store=None):
         if size < 1:
             raise ValueError(f"factor page pool size must be >= 1, got {size}")
         self.size = size
+        self.shared_store = shared_store
         self._generation = [0] * (size + 1)
         self.clear()
 
@@ -132,7 +133,45 @@ class ReplaySSMFactorPageAllocator:
             raise ValueError(f"need_size must be >= 0, got {need_size}")
         if need_size > len(self._free_pages):
             return None
-        pages = [self._free_pages.pop() for _ in range(need_size)]
+        if self.shared_store is None:
+            pages = [self._free_pages.pop() for _ in range(need_size)]
+        else:
+            pages = []
+            reserved_shared_pages = []
+            first_persistent = self.shared_store.first_persistent_factor_page
+            is_active_owner = (
+                isinstance(owner, tuple)
+                and len(owner) == 2
+                and owner[0] == "request"
+            )
+            if is_active_owner:
+                candidates = [
+                    page
+                    for page in self._free_pages
+                    if page < first_persistent
+                ]
+            else:
+                candidates = [
+                    page
+                    for page in self._free_pages
+                    if page >= first_persistent
+                ]
+            for candidate in candidates:
+                if not self.shared_store.reserve_factor(candidate):
+                    continue
+                if self.shared_store.is_persistent_factor_page(candidate):
+                    reserved_shared_pages.append(candidate)
+                pages.append(candidate)
+                if len(pages) == need_size:
+                    break
+            if len(pages) != need_size:
+                for page in reserved_shared_pages:
+                    self.shared_store.release_factor(page)
+                return None
+            selected = set(pages)
+            self._free_pages = [
+                page for page in self._free_pages if page not in selected
+            ]
         self._free_set.difference_update(pages)
         for page in pages:
             self._generation[page] += 1
@@ -142,7 +181,9 @@ class ReplaySSMFactorPageAllocator:
 
     def alloc_for_owners(self, owners: Iterable[Hashable]) -> Optional[list[int]]:
         owners = list(owners)
-        pages = self.alloc(len(owners))
+        # The first owner determines the allocation class. Current callers pass
+        # homogeneous request-ring owners or persistent capture owners.
+        pages = self.alloc(len(owners), owner=owners[0] if owners else None)
         if pages is not None:
             for page, owner in zip(pages, owners):
                 self._owner[page] = owner
@@ -268,6 +309,8 @@ class ReplaySSMFactorPageAllocator:
             self._reclaim(page)
 
     def _reclaim(self, page: int) -> None:
+        if self.shared_store is not None:
+            self.shared_store.release_factor(page)
         self._state[page] = "free"
         self._owner[page] = None
         self._cache_refs[page] = 0
@@ -276,9 +319,18 @@ class ReplaySSMFactorPageAllocator:
         self._free_set.add(page)
 
     def clear(self):
+        if self.shared_store is not None:
+            self.shared_store.clear_factor()
         for page in range(1, self.size + 1):
             self._generation[page] += 1
-        self._free_pages = list(range(1, self.size + 1))
+        if self.shared_store is None:
+            self._free_pages = list(range(1, self.size + 1))
+        else:
+            first_persistent = self.shared_store.first_persistent_factor_page
+            self._free_pages = (
+                list(range(first_persistent, self.size + 1))
+                + list(range(1, first_persistent))
+            )
         self._free_set = set(self._free_pages)
         self._state = ["reserved"] + ["free"] * self.size
         self._owner: list[Optional[Hashable]] = [None] * (self.size + 1)

@@ -2718,6 +2718,15 @@ class ServerArgs:
         "Maximum contiguous desired Factor pages captured by one natural prefill (1-3).",
         NS("exec.mamba"),
     ] = 1
+    enable_linear_replayssm_shared_prefix_pool: A[
+        bool,
+        (
+            "Allocate persistent State and Factor replicas from one byte-accounted HBM arena. "
+            "The State/Factor category capacities are upper bounds; coexistence is enforced "
+            "by interval ownership and the planner total budget."
+        ),
+        NS("exec.mamba"),
+    ] = False
     linear_replayssm_prefix_hbm_state_ratio: A[
         float,
         "Target State share when partitioning the physical HBM prefix budget.",
@@ -6870,6 +6879,16 @@ class ServerArgs:
                 and self.linear_replayssm_prefix_hbm_pool_budget_mb < 0
             ):
                 raise ValueError("ReplaySSM physical HBM budget must be non-negative")
+            if self.enable_linear_replayssm_shared_prefix_pool and (
+                self.linear_replayssm_prefix_hbm_pool_budget_mb is None
+                or self.linear_replayssm_prefix_seed_only
+                or self.enable_linear_replayssm_prefix_dram
+                or self.linear_replayssm_factor_pool_mode != "dynamic"
+            ):
+                raise ValueError(
+                    "shared ReplaySSM prefix capacity requires a non-seed-only "
+                    "HBM-only physical budget with dynamic Factor pages"
+                )
             if not 0 <= self.linear_replayssm_prefix_hbm_state_ratio <= 1:
                 raise ValueError("ReplaySSM HBM State ratio must be within [0, 1]")
             if (

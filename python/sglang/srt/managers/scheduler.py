@@ -4631,6 +4631,14 @@ class Scheduler(
             ret["replayssm_prefix_budget"] = (
                 None if budget is None else dataclasses.asdict(budget)
             )
+            shared_store = getattr(
+                self.req_to_token_pool, "replayssm_shared_prefix_store", None
+            )
+            if shared_store is not None:
+                ret["replayssm_shared_prefix_pool"] = shared_store.usage_counts()
+                ret["replayssm_shared_factor_allocator"] = (
+                    self.req_to_token_pool.replayssm_factor_page_allocator.usage_counts()
+                )
             virtual_store = getattr(
                 self.req_to_token_pool, "replayssm_virtual_state_store", None
             )

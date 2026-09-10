@@ -55,6 +55,7 @@ class ReplaySSMStateReplicaPool:
         capacity: int,
         active_temporal: torch.Tensor,
         active_conv: list[torch.Tensor],
+        shared_store=None,
     ) -> None:
         if capacity < 0:
             raise ValueError("State replica capacity must be non-negative")
@@ -65,19 +66,32 @@ class ReplaySSMStateReplicaPool:
         self.capacity = capacity
         self.active_temporal = active_temporal
         self.active_conv = active_conv
-        self.temporal = torch.empty(
-            (active_temporal.shape[0], capacity) + tuple(active_temporal.shape[2:]),
-            dtype=active_temporal.dtype,
-            device=active_temporal.device,
-        )
-        self.conv = [
-            torch.empty(
-                (tensor.shape[0], capacity) + tuple(tensor.shape[2:]),
-                dtype=tensor.dtype,
-                device=tensor.device,
+        self.shared_store = shared_store
+        if shared_store is None:
+            self.temporal = torch.empty(
+                (active_temporal.shape[0], capacity) + tuple(active_temporal.shape[2:]),
+                dtype=active_temporal.dtype,
+                device=active_temporal.device,
             )
-            for tensor in active_conv
-        ]
+            self.conv = [
+                torch.empty(
+                    (tensor.shape[0], capacity) + tuple(tensor.shape[2:]),
+                    dtype=tensor.dtype,
+                    device=tensor.device,
+                )
+                for tensor in active_conv
+            ]
+        else:
+            if shared_store.state_capacity != capacity:
+                raise ValueError("shared State capacity does not match the typed pool")
+            self.temporal = shared_store.state_temporal
+            self.conv = shared_store.state_conv
+            if self.temporal.dtype != active_temporal.dtype:
+                raise ValueError("shared State temporal dtype mismatch")
+            if [tensor.dtype for tensor in self.conv] != [
+                tensor.dtype for tensor in active_conv
+            ]:
+                raise ValueError("shared State conv dtype mismatch")
         self._generation = [0] * (capacity + 1)
         self.clear()
 
@@ -120,7 +134,17 @@ class ReplaySSMStateReplicaPool:
         """Reserve an unpublished slot for a transactional transfer."""
         if not self._free_slots:
             return None
-        slot = self._free_slots.pop()
+        slot = None
+        if self.shared_store is None:
+            slot = self._free_slots.pop()
+        else:
+            for candidate in self._free_slots:
+                if self.shared_store.reserve_state(candidate):
+                    slot = candidate
+                    break
+            if slot is None:
+                return None
+            self._free_slots.remove(slot)
         self._generation[slot] += 1
         self._cache_refs[slot] = 0
         self._reader_refs[slot] = 0
@@ -139,6 +163,8 @@ class ReplaySSMStateReplicaPool:
         self._validate(ref, allow_orphan=True)
         if self._cache_refs[ref.slot_id] or self._reader_refs[ref.slot_id]:
             raise ValueError("owned State slot cannot be discarded as reserved")
+        if self.shared_store is not None:
+            self.shared_store.release_state(ref.slot_id)
         self._free_slots.append(ref.slot_id)
 
     def restore(self, ref: ReplaySSMStateReplicaRef, *, active_slot: int) -> None:
@@ -214,6 +240,28 @@ class ReplaySSMStateReplicaPool:
     def available_size(self) -> int:
         return len(self._free_slots)
 
+    def discard_orphan_reserved(self) -> int:
+        """Discard synchronous reserved slots with no transactional owner.
+
+        The caller must ensure no concurrent State transfer is in flight. This
+        repairs a host path that cleared request seed-tracking metadata before
+        its originally reserved publication completed.
+        """
+        discarded = 0
+        free_set = set(self._free_slots)
+        for slot in range(1, self.capacity + 1):
+            if (
+                slot not in free_set
+                and self._cache_refs[slot] == 0
+                and self._reader_refs[slot] == 0
+            ):
+                if self.shared_store is not None:
+                    self.shared_store.release_state(slot)
+                self._free_slots.append(slot)
+                free_set.add(slot)
+                discarded += 1
+        return discarded
+
     def storage_bytes(self) -> int:
         return self.temporal.numel() * self.temporal.element_size() + sum(
             tensor.numel() * tensor.element_size() for tensor in self.conv
@@ -225,6 +273,8 @@ class ReplaySSMStateReplicaPool:
         return ref.slot_id - 1
 
     def clear(self) -> None:
+        if self.shared_store is not None:
+            self.shared_store.clear_state()
         for slot in range(1, self.capacity + 1):
             self._generation[slot] += 1
         self._free_slots = list(range(1, self.capacity + 1))
@@ -244,6 +294,8 @@ class ReplaySSMStateReplicaPool:
 
     def _maybe_reclaim(self, slot: int) -> None:
         if self._cache_refs[slot] == 0 and self._reader_refs[slot] == 0:
+            if self.shared_store is not None:
+                self.shared_store.release_state(slot)
             self._free_slots.append(slot)
 
 
@@ -633,6 +685,7 @@ class ReplaySSMPrefixRuntime:
         factor_k: torch.Tensor | None = None,
         factor_g: torch.Tensor | None = None,
         conv_inputs: torch.Tensor | None = None,
+        shared_store=None,
         dram_state_capacity: int = 0,
         dram_factor_capacity: int = 0,
         enable_dram_factor_pipeline: bool = True,
@@ -649,6 +702,7 @@ class ReplaySSMPrefixRuntime:
             capacity=state_capacity,
             active_temporal=active_temporal,
             active_conv=active_conv,
+            shared_store=shared_store,
         )
         self._factor_store = ReplaySSMFactorBlockStore(factor_allocator)
         self._hbm_adapter = ReplaySSMHBMRealizationAdapter(

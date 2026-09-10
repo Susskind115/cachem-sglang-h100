@@ -855,6 +855,12 @@ class ReplaySSMClusterOnlinePlannerRuntime:
         layout = self.runtime.desired_store.get(node.namespace, binding.compatibility)
         if layout is None or node in layout.state_replicas:
             return True
+        if self._manual_candidate is not None:
+            target_states = getattr(self._manual_candidate, "state_prefixes", ())
+            return (
+                node in target_states
+                and len(layout.state_replicas) < self.runtime.state_capacity
+            )
         return (
             self._manual_candidate is None
             and len(layout.state_replicas) < self.runtime.state_capacity
@@ -865,7 +871,27 @@ class ReplaySSMClusterOnlinePlannerRuntime:
             raise ValueError("cluster seed belongs to another namespace")
         states = {} if current is None else dict(current.state_replicas)
         if self._manual_candidate is not None and node not in states:
-            return current
+            target = self._manual_candidate
+            if (
+                node not in target.state_prefixes
+                or len(states) >= self.runtime.state_capacity
+            ):
+                return current
+            states[node] = frozenset({ReplaySSMReplicaTier.HBM})
+            endpoints = set() if current is None else set(current.endpoint_states)
+            endpoints.add(node)
+            return ReplaySSMDesiredLayout(
+                epoch=self.runtime.allocate_plan_epoch(),
+                namespace=chain.namespace,
+                compatibility=self.compatibility,
+                block=self.runtime.block,
+                state_replicas=states,
+                factor_replicas={} if current is None else current.factor_replicas,
+                endpoint_states=frozenset(endpoints),
+                endpoint_factors=(
+                    frozenset() if current is None else current.endpoint_factors
+                ),
+            )
         if node not in states and len(states) >= self.runtime.state_capacity:
             return current
         states[node] = frozenset({ReplaySSMReplicaTier.HBM})

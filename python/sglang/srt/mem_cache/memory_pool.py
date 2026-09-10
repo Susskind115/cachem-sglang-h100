@@ -1264,6 +1264,7 @@ class HybridReqToTokenPool(ReqToTokenPool):
         linear_replayssm_prefix_state_stride: Optional[int] = None,
         linear_replayssm_prefix_hbm_pool_budget_bytes: Optional[int] = None,
         linear_replayssm_prefix_hbm_state_ratio: float = 0.5,
+        enable_linear_replayssm_shared_prefix_pool: bool = False,
         enable_linear_replayssm_prefix_dram: bool = False,
         linear_replayssm_prefix_dram_pool_budget_bytes: Optional[int] = None,
         linear_replayssm_prefix_dram_state_ratio: float = 0.5,
@@ -1320,6 +1321,9 @@ class HybridReqToTokenPool(ReqToTokenPool):
             linear_replayssm_prefix_hbm_state_ratio=(
                 linear_replayssm_prefix_hbm_state_ratio
             ),
+            enable_linear_replayssm_shared_prefix_pool=(
+                enable_linear_replayssm_shared_prefix_pool
+            ),
             enable_linear_replayssm_prefix_dram=enable_linear_replayssm_prefix_dram,
             linear_replayssm_prefix_dram_pool_budget_bytes=(
                 linear_replayssm_prefix_dram_pool_budget_bytes
@@ -1366,6 +1370,7 @@ class HybridReqToTokenPool(ReqToTokenPool):
         linear_replayssm_prefix_state_stride: Optional[int] = None,
         linear_replayssm_prefix_hbm_pool_budget_bytes: Optional[int] = None,
         linear_replayssm_prefix_hbm_state_ratio: float = 0.5,
+        enable_linear_replayssm_shared_prefix_pool: bool = False,
         enable_linear_replayssm_prefix_dram: bool = False,
         linear_replayssm_prefix_dram_pool_budget_bytes: Optional[int] = None,
         linear_replayssm_prefix_dram_state_ratio: float = 0.5,
@@ -1378,6 +1383,7 @@ class HybridReqToTokenPool(ReqToTokenPool):
     ):
         prefix_state_capacity = linear_replayssm_shared_checkpoint_pool_size
         self.replayssm_prefix_physical_budget = None
+        self.replayssm_shared_prefix_store = None
         self.replayssm_prefix_dram_physical_budget = None
         if linear_replayssm_prefix_hbm_pool_budget_bytes is not None:
             if not enable_linear_replayssm_prefix_runtime:
@@ -1396,6 +1402,7 @@ class HybridReqToTokenPool(ReqToTokenPool):
             from sglang.srt.mem_cache.replayssm_prefix_physical_budget import (
                 gdn_replayssm_prefix_object_bytes,
                 partition_replayssm_prefix_budget,
+                partition_replayssm_shared_prefix_budget,
                 partition_replayssm_seed_only_budget,
             )
 
@@ -1415,7 +1422,11 @@ class HybridReqToTokenPool(ReqToTokenPool):
                     linear_replayssm_prefix_block_size // linear_replayssm_cache_len
                 )
                 self.replayssm_prefix_physical_budget = (
-                    partition_replayssm_prefix_budget(
+                    (
+                        partition_replayssm_shared_prefix_budget
+                        if enable_linear_replayssm_shared_prefix_pool
+                        else partition_replayssm_prefix_budget
+                    )(
                         requested_bytes=linear_replayssm_prefix_hbm_pool_budget_bytes,
                         state_ratio=linear_replayssm_prefix_hbm_state_ratio,
                         object_bytes=object_bytes,
@@ -1495,6 +1506,63 @@ class HybridReqToTokenPool(ReqToTokenPool):
         )
         self.mamba_map = {layer_id: i for i, layer_id in enumerate(mamba_layer_ids)}
 
+        if (
+            enable_linear_replayssm_shared_prefix_pool
+            and self.replayssm_prefix_physical_budget is not None
+            and self.replayssm_prefix_physical_budget.shared_capacity
+        ):
+            from sglang.srt.mem_cache.replayssm_shared_prefix_pool import (
+                ReplaySSMSharedPrefixStore,
+            )
+
+            old_cache = self.mamba_pool.mamba_cache
+            required_factors = (
+                old_cache.replayssm_d,
+                old_cache.replayssm_k,
+                old_cache.replayssm_g,
+                old_cache.replayssm_conv_inputs,
+                old_cache.replayssm_base_conv,
+            )
+            if any(tensor is None for tensor in required_factors):
+                raise ValueError("shared prefix capacity requires complete Factor tensors")
+            self.replayssm_shared_prefix_store = ReplaySSMSharedPrefixStore(
+                persistent_bytes=self.replayssm_prefix_physical_budget.requested_bytes,
+                active_factor_reserve_pages=(
+                    self.replayssm_prefix_physical_budget.active_factor_reserve_pages
+                ),
+                active_temporal=old_cache.temporal,
+                active_conv=old_cache.conv,
+                factor_d=old_cache.replayssm_d,
+                factor_k=old_cache.replayssm_k,
+                factor_g=old_cache.replayssm_g,
+                conv_inputs=old_cache.replayssm_conv_inputs,
+                base_conv=old_cache.replayssm_base_conv,
+            )
+            store = self.replayssm_shared_prefix_store
+            if (
+                store.state_capacity
+                != self.replayssm_prefix_physical_budget.state_capacity
+                or store.persistent_factor_capacity
+                != self.replayssm_prefix_physical_budget.persistent_factor_pages
+            ):
+                raise ValueError("shared prefix typed capacities disagree with budget")
+            old_factor_bytes = sum(
+                get_tensor_size_bytes(tensor) for tensor in required_factors
+            )
+            self.mamba_pool.mamba_cache = dataclasses.replace(
+                old_cache,
+                replayssm_d=store.factor_d,
+                replayssm_k=store.factor_k,
+                replayssm_g=store.factor_g,
+                replayssm_conv_inputs=store.conv_inputs,
+                replayssm_base_conv=store.base_conv,
+            )
+            # The old factor tensors are released after replacement; report the
+            # single backing allocation rather than logical overlay footprint.
+            self.mamba_pool.mem_usage += (
+                store.backing.numel() - old_factor_bytes
+            ) / GB
+
         factor_pool_mode = self.mamba_pool.linear_replayssm_factor_pool_mode
         self.replayssm_factor_page_allocator = None
         self.req_index_to_replayssm_factor_page_mapping = None
@@ -1502,7 +1570,8 @@ class HybridReqToTokenPool(ReqToTokenPool):
         self._replayssm_factor_owner_by_req = None
         if factor_pool_mode == "dynamic":
             self.replayssm_factor_page_allocator = ReplaySSMFactorPageAllocator(
-                size=self.mamba_pool.linear_replayssm_factor_pool_size
+                size=self.mamba_pool.linear_replayssm_factor_pool_size,
+                shared_store=self.replayssm_shared_prefix_store,
             )
             req_pool_size = self.req_to_token.shape[0]
             self.req_index_to_replayssm_factor_page_mapping = torch.zeros(
@@ -1619,6 +1688,7 @@ class HybridReqToTokenPool(ReqToTokenPool):
                 factor_k=self.mamba_pool.mamba_cache.replayssm_k,
                 factor_g=self.mamba_pool.mamba_cache.replayssm_g,
                 conv_inputs=self.mamba_pool.mamba_cache.replayssm_conv_inputs,
+                shared_store=self.replayssm_shared_prefix_store,
                 dram_state_capacity=(
                     dram_state_capacity if enable_linear_replayssm_prefix_dram else 0
                 ),

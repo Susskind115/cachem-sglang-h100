@@ -112,6 +112,25 @@ def chunk_gated_delta_rule_fwd(
         return g, o, A, w, h, v_new
 
 
+def _factor_capture_destination_safe(tensor: torch.Tensor) -> bool:
+    """Allow standard or page-strided Factor destinations.
+
+    Capture kernels address every destination dimension by stride. The inner
+    page layout must be contiguous and page strides must not overlap; padding
+    between shared-pool pages is safe even though the full tensor is not
+    contiguous.
+    """
+    if tensor.ndim not in (3, 4) or tensor.stride(-1) != 1:
+        return False
+    expected = 1
+    for dim in range(tensor.ndim - 2, 0, -1):
+        expected *= tensor.shape[dim + 1]
+        if tensor.stride(dim) != expected:
+            return False
+    expected *= tensor.shape[1]
+    return tensor.stride(0) >= expected
+
+
 class ChunkGatedDeltaRuleFunction(torch.autograd.Function):
 
     @staticmethod
@@ -324,8 +343,10 @@ def chunk_gated_delta_rule(
         # input_guard may copy inputs, but capture destinations must retain their
         # identity so that writes publish into the caller's physical cache.
         for destination in (factor_d, factor_k, factor_g):
-            if destination is not None and not destination.is_contiguous():
-                raise ValueError("Factor capture output buffers must be contiguous")
+            if destination is not None and not _factor_capture_destination_safe(
+                destination
+            ):
+                raise ValueError("Factor capture output buffers must have safe strides")
     o, h = ChunkGatedDeltaRuleFunction.apply(
         q,
         k,

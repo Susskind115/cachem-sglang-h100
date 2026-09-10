@@ -35,6 +35,7 @@ class ReplaySSMPrefixPhysicalBudget:
     prefix_reserved_bytes: int
     total_factor_pool_pages: int
     unallocated_prefix_bytes: int
+    shared_capacity: bool = False
 
     @property
     def total_device_reserved_bytes(self) -> int:
@@ -143,6 +144,56 @@ def partition_replayssm_prefix_budget(
             factor_pages + active_factor_reserve_pages + staging_factor_reserve_pages
         ),
         unallocated_prefix_bytes=requested_bytes - prefix_reserved,
+    )
+
+
+def partition_replayssm_shared_prefix_budget(
+    *,
+    requested_bytes: int,
+    state_ratio: float = 1.0,
+    object_bytes: ReplaySSMPrefixObjectBytes,
+    active_factor_reserve_pages: int,
+    staging_factor_reserve_pages: int,
+) -> ReplaySSMPrefixPhysicalBudget:
+    """Capacity-partition a shared arena without fixing a State/Factor ratio.
+
+    Both category capacities are upper bounds. Runtime interval ownership and
+    the planner's total-byte constraint decide how many objects coexist.
+    """
+    if requested_bytes < 0:
+        raise ValueError("ReplaySSM shared prefix budget must be non-negative")
+    if active_factor_reserve_pages < 0 or staging_factor_reserve_pages < 0:
+        raise ValueError("ReplaySSM Factor reserve pages must be non-negative")
+    state_frame = ((object_bytes.state + 65535) // 65536) * 65536
+    factor_frame = (
+        (object_bytes.factor_physical_page + 65535) // 65536
+    ) * 65536
+    state_capacity = requested_bytes // state_frame
+    factor_pages = requested_bytes // factor_frame
+    state_reserved = state_capacity * state_frame
+    factor_reserved = factor_pages * factor_frame
+    return ReplaySSMPrefixPhysicalBudget(
+        requested_bytes=requested_bytes,
+        state_ratio=1.0,
+        state_capacity=state_capacity,
+        persistent_factor_pages=factor_pages,
+        active_factor_reserve_pages=active_factor_reserve_pages,
+        staging_factor_reserve_pages=staging_factor_reserve_pages,
+        state_reserved_bytes=state_reserved,
+        persistent_factor_reserved_bytes=factor_reserved,
+        active_factor_reserved_bytes=(
+            active_factor_reserve_pages * object_bytes.factor_physical_page
+        ),
+        staging_factor_reserved_bytes=(
+            staging_factor_reserve_pages * object_bytes.factor_physical_page
+        ),
+        factor_sentinel_reserved_bytes=object_bytes.factor_physical_page,
+        prefix_reserved_bytes=requested_bytes,
+        total_factor_pool_pages=(
+            factor_pages + active_factor_reserve_pages + staging_factor_reserve_pages
+        ),
+        unallocated_prefix_bytes=0,
+        shared_capacity=True,
     )
 
 

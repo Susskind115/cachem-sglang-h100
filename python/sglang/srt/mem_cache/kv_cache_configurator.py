@@ -845,6 +845,9 @@ class KVCacheConfigurator:
             linear_replayssm_prefix_hbm_state_ratio=(
                 get_exec().mamba.linear_replayssm_prefix_hbm_state_ratio
             ),
+            enable_linear_replayssm_shared_prefix_pool=(
+                get_exec().mamba.enable_linear_replayssm_shared_prefix_pool
+            ),
             enable_linear_replayssm_prefix_dram=(
                 get_exec().mamba.enable_linear_replayssm_prefix_dram
             ),
