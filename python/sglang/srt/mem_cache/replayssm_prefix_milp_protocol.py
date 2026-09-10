@@ -678,12 +678,38 @@ def weighted_latency_quantile(samples, quantile=0.95):
 
 
 def state_needs_backfill(
-    prefix, current_states, current_factors, state_stride_tokens=64
+    prefix, current_states, current_factors, state_stride_tokens=64, *, request_targets=()
 ):
     """Detect States that cannot be captured by the ordinary forward-only path."""
     if prefix in current_states:
         return False
     endpoints = (*current_states, *(child for _, child in current_factors))
+    # A retained descendant only skips this checkpoint on its own branch.
+    # An observed cold sibling can cross it during an ordinary forward.
+    for target in request_targets:
+        if (
+            target.demand <= 0
+            or target.prefix[: len(prefix)] != prefix
+            or len(target.prefix) + target.suffix_tokens <= len(prefix)
+        ):
+            continue
+        sources = [
+            endpoint
+            for endpoint in endpoints
+            if target.prefix[: len(endpoint)] == endpoint
+            or endpoint[: len(target.prefix)] == target.prefix
+        ]
+        source = max(sources, key=len, default=())
+        if len(source) < len(prefix) and (
+            not len(source) % state_stride_tokens
+            or any(
+                len(state) < len(prefix)
+                and not len(state) % state_stride_tokens
+                and prefix[: len(state)] == state
+                for state in current_states
+            )
+        ):
+            return False
     if any(
         len(endpoint) >= len(prefix) and endpoint[: len(prefix)] == prefix
         for endpoint in endpoints

@@ -1346,7 +1346,10 @@ class ReplaySSMClusterOnlinePlannerRuntime:
         if self.config.milp_recovery_mode == "selected":
             backfills = sum(
                 state_needs_backfill(
-                    prefix, snap.current_state_prefixes, snap.current_factor_edges
+                    prefix,
+                    snap.current_state_prefixes,
+                    snap.current_factor_edges,
+                    request_targets=snap.request_targets,
                 )
                 for snap in current_snapshots
                 for prefix in candidate_by_namespace[snap.namespace].state_prefixes

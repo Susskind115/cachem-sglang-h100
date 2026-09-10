@@ -14,6 +14,7 @@ from sglang.srt.mem_cache.replayssm_prefix_milp_protocol import (
     ReplaySSMMILPClusterCandidate,
     ReplaySSMMILPPlanningResult,
     ReplaySSMMILPPlanningSnapshot,
+    ReplaySSMMILPRequestTarget,
     estimate_latency_v3,
     estimate_profile_latency,
     evaluate_latency_candidate,
@@ -94,6 +95,7 @@ class _Problem:
     current_factor_edges: frozenset[
         tuple[tuple[int, ...], tuple[int, ...]]
     ]
+    request_targets: tuple[ReplaySSMMILPRequestTarget, ...] = ()
 
 
 def solve_snapshot(
@@ -110,6 +112,7 @@ def _supports_state(prefix, problem, snapshot):
         problem.current_state_prefixes,
         problem.current_factor_edges,
         snapshot.state_stride_blocks * 16,
+        request_targets=problem.request_targets,
     )
 
 
@@ -123,6 +126,7 @@ def _state_admission(prefix, problem, snapshot):
         problem.current_state_prefixes,
         problem.current_factor_edges,
         snapshot.state_stride_blocks * 16,
+        request_targets=problem.request_targets,
     )
 
 
@@ -840,6 +844,7 @@ def _build_problem(cluster) -> _Problem:
         request_demands=tuple(request_demands),
         current_state_prefixes=frozenset(cluster.current_state_prefixes),
         current_factor_edges=frozenset(cluster.current_factor_edges),
+        request_targets=cluster.request_targets,
     )
 
 
