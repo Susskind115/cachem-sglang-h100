@@ -275,7 +275,7 @@ def test_hybrid_request_pool_allocates_prefix_runtime_only_when_enabled():
     assert enabled.replayssm_prefix_runtime.block.factor_block_size == 16
     assert enabled.replayssm_prefix_runtime.block.state_stride == 64
     assert enabled.replayssm_prefix_runtime.state_capacity == 2
-    assert enabled.replayssm_prefix_runtime.catalog_capacity == 6
+    assert enabled.replayssm_prefix_runtime.catalog_capacity == 70
 
     tiered = HybridReqToTokenPool(
         **common,
@@ -288,7 +288,7 @@ def test_hybrid_request_pool_allocates_prefix_runtime_only_when_enabled():
     )
     assert tiered.replayssm_prefix_runtime.dram_state_capacity == 3
     assert tiered.replayssm_prefix_runtime.dram_factor_capacity == 5
-    assert tiered.replayssm_prefix_runtime.catalog_capacity == 14
+    assert tiered.replayssm_prefix_runtime.catalog_capacity == 78
 
     object_bytes = gdn_replayssm_prefix_object_bytes(
         cache_params=cache_params, factor_page_tokens=16

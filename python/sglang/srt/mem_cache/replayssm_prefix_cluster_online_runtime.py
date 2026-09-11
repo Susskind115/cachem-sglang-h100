@@ -92,6 +92,8 @@ class ReplaySSMClusterOnlineTelemetry:
     replan_hard_rejections: int = 0
     last_acceptance_reason: str = "none"
     milp_snapshots_submitted: int = 0
+    milp_last_placement_variables: int = 0
+    milp_last_exact_memory_model: bool = False
     milp_results: int = 0
     milp_optimal_results: int = 0
     milp_limited_results: int = 0
@@ -1213,6 +1215,14 @@ class ReplaySSMClusterOnlinePlannerRuntime:
             sum(len(path.token_blocks) for path in cluster.paths)
             for cluster in cluster_snapshots
         )
+        memory_model = getattr(self.config, "milp_memory_model", None)
+        if (
+            memory_model is not None
+            and placement_variables > self.config.milp_small_problem_limit
+        ):
+            # Large topology solves only object-capacity packing. The exact
+            # buddy/slab check remains mandatory before candidate mutation.
+            memory_model = None
         time_limit = (
             self.config.milp_small_time_limit_seconds
             if placement_variables <= self.config.milp_small_problem_limit
@@ -1251,7 +1261,6 @@ class ReplaySSMClusterOnlinePlannerRuntime:
             - outside_states * self.config.state_bytes
             - len(outside_factor_pages) * self.config.factor_bytes,
         )
-        memory_model = getattr(self.config, "milp_memory_model", None)
         if memory_model is not None:
             available_hbm_budget = self.config.hbm_budget_bytes
             memory_model = memory_model.with_outside(
@@ -1305,6 +1314,8 @@ class ReplaySSMClusterOnlinePlannerRuntime:
         self._milp_last_submitted_topology = topology_fingerprint
         self._milp_last_submit_control_epoch = self._control_epoch
         self.telemetry.milp_snapshots_submitted += 1
+        self.telemetry.milp_last_placement_variables = placement_variables
+        self.telemetry.milp_last_exact_memory_model = memory_model is not None
         self.telemetry.milp_last_snapshot_epoch = snapshot.snapshot_epoch
 
     def _handle_milp_result(self, result) -> None:

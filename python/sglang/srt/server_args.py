@@ -2904,6 +2904,11 @@ class ServerArgs:
     linear_replayssm_planner_milp_shutdown_timeout_ms: A[
         float, "Grace period before terminating the MILP worker.", NS("exec.mamba")
     ] = 1000.0
+    linear_replayssm_planner_history_max_trajectories: A[
+        int,
+        "Maximum retained selected-policy trajectories per cluster.",
+        NS("exec.mamba"),
+    ] = 128
     linear_replayssm_planner_milp_factor_min_observations: A[
         int,
         "Observed cluster requests required before any MILP Factor actuation.",
@@ -7002,6 +7007,8 @@ class ServerArgs:
                     < 1
                 ):
                     raise ValueError("partial Factor observations must be positive")
+                if self.linear_replayssm_planner_history_max_trajectories < 1:
+                    raise ValueError("selected trajectory history must be positive")
                 if self.linear_replayssm_planner_milp_objective not in (
                     "cost_v1",
                     "latency_v2",

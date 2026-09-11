@@ -1355,6 +1355,9 @@ class Scheduler(
                 milp_shutdown_timeout_seconds=(
                     args.linear_replayssm_planner_milp_shutdown_timeout_ms / 1000
                 ),
+                history_max_trajectories=(
+                    args.linear_replayssm_planner_history_max_trajectories
+                ),
                 milp_factor_min_observations=(
                     args.linear_replayssm_planner_milp_factor_min_observations
                 ),

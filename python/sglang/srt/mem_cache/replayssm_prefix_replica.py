@@ -778,6 +778,9 @@ class ReplaySSMPrefixRuntime:
         catalog_capacity = (
             state_capacity
             + factor_allocator.size
+            # Each physical Factor page can expose one descriptor for every
+            # token-wise prefix view; descriptors are metadata-only.
+            + factor_allocator.size * prefix_block_size
             + dram_state_capacity
             + dram_factor_capacity
         )
