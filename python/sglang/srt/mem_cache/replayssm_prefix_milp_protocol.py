@@ -103,8 +103,7 @@ class ReplaySSMLatencyV3Model:
         if self.p95_error_ms < 0:
             raise ValueError("latency_v3 P95 error must be non-negative")
         if self.paired_p95_error_ms is not None and (
-            not math.isfinite(self.paired_p95_error_ms)
-            or self.paired_p95_error_ms < 0
+            not math.isfinite(self.paired_p95_error_ms) or self.paired_p95_error_ms < 0
         ):
             raise ValueError("latency_v3 paired P95 error must be non-negative")
         if any(
@@ -153,9 +152,20 @@ class ReplaySSMMILPMemoryModel:
     outside_factors: int = 0
 
     def __post_init__(self):
-        if min(self.state_large_bytes, self.factor_large_bytes, self.outside_states, self.outside_factors) < 0:
+        if (
+            min(
+                self.state_large_bytes,
+                self.factor_large_bytes,
+                self.outside_states,
+                self.outside_factors,
+            )
+            < 0
+        ):
             raise ValueError("memory model counts must be non-negative")
-        if any(min(s, f) < 0 or min(capacity, size) <= 0 for s, f, capacity, size in self.slab_groups):
+        if any(
+            min(s, f) < 0 or min(capacity, size) <= 0
+            for s, f, capacity, size in self.slab_groups
+        ):
             raise ValueError("invalid slab group")
 
     def with_outside(self, states, factors):
@@ -164,9 +174,13 @@ class ReplaySSMMILPMemoryModel:
     def used_bytes(self, states, factors):
         states += self.outside_states
         factors += self.outside_factors
-        return states * self.state_large_bytes + factors * self.factor_large_bytes + sum(
-            ((s * states + f * factors + capacity - 1) // capacity) * size
-            for s, f, capacity, size in self.slab_groups
+        return (
+            states * self.state_large_bytes
+            + factors * self.factor_large_bytes
+            + sum(
+                ((s * states + f * factors + capacity - 1) // capacity) * size
+                for s, f, capacity, size in self.slab_groups
+            )
         )
 
 
@@ -208,28 +222,39 @@ class ReplaySSMMILPPlanningSnapshot:
             raise ValueError("MILP State stride must be positive")
         if min(self.state_bytes, self.factor_bytes) < 1:
             raise ValueError("MILP object bytes must be positive")
-        if min(
-            self.hbm_budget_bytes,
-            self.state_budget_bytes,
-            self.factor_budget_bytes,
-        ) < 0:
+        if (
+            min(
+                self.hbm_budget_bytes,
+                self.state_budget_bytes,
+                self.factor_budget_bytes,
+            )
+            < 0
+        ):
             raise ValueError("MILP budgets must be non-negative")
-        if min(
-            self.state_load_ms,
-            self.factor_replay_ms,
-            self.recompute_ms,
-            self.state_admission_ms,
-            self.factor_admission_ms,
-            self.state_retirement_ms,
-            self.factor_retirement_ms,
-            self.joint_recompute_ms_per_token,
-        ) < 0:
+        if (
+            min(
+                self.state_load_ms,
+                self.factor_replay_ms,
+                self.recompute_ms,
+                self.state_admission_ms,
+                self.factor_admission_ms,
+                self.state_retirement_ms,
+                self.factor_retirement_ms,
+                self.joint_recompute_ms_per_token,
+            )
+            < 0
+        ):
             raise ValueError("MILP costs must be non-negative")
         if self.time_limit_seconds <= 0:
             raise ValueError("MILP time limit must be positive")
         if self.objective_mode not in ("cost_v1", "latency_v2", "latency_v3"):
-            raise ValueError("MILP objective must be cost_v1, latency_v2, or latency_v3")
-        if self.objective_mode in ("latency_v2", "latency_v3") and not self.latency_profile:
+            raise ValueError(
+                "MILP objective must be cost_v1, latency_v2, or latency_v3"
+            )
+        if (
+            self.objective_mode in ("latency_v2", "latency_v3")
+            and not self.latency_profile
+        ):
             raise ValueError(
                 f"{self.objective_mode} requires a non-empty latency profile"
             )
@@ -268,6 +293,51 @@ class ReplaySSMMILPPlanningResult:
     message: str
 
 
+def _nested_prefix(left, right) -> bool:
+    return left[: len(right)] == right or right[: len(left)] == left
+
+
+def physical_factor_page_groups(factor_edges):
+    """Group exact Factor views backed by the same canonical physical page.
+
+    Two sub-block endpoints can share a page only when their prefixes are
+    nested. Sibling branches after the parent may start with the same token but
+    require different canonical payloads and therefore remain distinct pages.
+    """
+    factor_edges = tuple(factor_edges)
+    by_parent = {}
+    for edge in factor_edges:
+        parent, child = edge
+        if child[: len(parent)] != parent:
+            raise ValueError("Factor child does not extend its parent")
+        by_parent.setdefault(parent, []).append(edge)
+
+    groups = []
+    for parent in sorted(by_parent, key=lambda value: (len(value), value)):
+        pending = sorted(
+            by_parent[parent],
+            key=lambda edge: (len(edge[1]), edge[1]),
+        )
+        while pending:
+            edge = pending.pop()
+            members = [edge]
+            changed = True
+            while changed:
+                changed = False
+                remaining = []
+                for other in pending:
+                    if any(_nested_prefix(other[1], member[1]) for member in members):
+                        members.append(other)
+                        changed = True
+                    else:
+                        remaining.append(other)
+                pending = remaining
+            groups.append(
+                tuple(sorted(members, key=lambda edge: (len(edge[1]), edge[1])))
+            )
+    return tuple(groups)
+
+
 @dataclass(frozen=True)
 class ReplaySSMMILPWorkerConfig:
     thread_count: int = 8
@@ -292,13 +362,9 @@ def validate_latency_v3_profile(
         raise ValueError("latency_v3 profile requires new-token points at 1 and 8")
     if not any(not point.state_loaded for point in points):
         raise ValueError("latency_v3 profile requires root recovery points")
-    if not any(
-        point.state_loaded and point.recovery_tokens == 0 for point in points
-    ):
+    if not any(point.state_loaded and point.recovery_tokens == 0 for point in points):
         raise ValueError("latency_v3 profile requires endpoint State points")
-    if not any(
-        0 < point.factor_tokens < point.recovery_tokens for point in points
-    ):
+    if not any(0 < point.factor_tokens < point.recovery_tokens for point in points):
         raise ValueError("latency_v3 profile requires intermediate Factor coverage")
 
 
@@ -361,17 +427,13 @@ def evaluate_milp_candidate(
                 costs[next_length] = min(
                     costs[next_length],
                     current
-                    + (next_length - length)
-                    / factor_block_tokens
-                    * recompute_ms,
+                    + (next_length - length) / factor_block_tokens * recompute_ms,
                 )
                 for child in factors_by_parent.get(length, ()):
                     costs[child] = min(
                         costs[child],
                         current
-                        + (child - length)
-                        / factor_block_tokens
-                        * factor_replay_ms,
+                        + (child - length) / factor_block_tokens * factor_replay_ms,
                     )
             best = min(best, costs[len(target)])
         total += demand * best
@@ -394,11 +456,7 @@ def estimate_profile_latency(
         raise ValueError("latency query token counts must be non-negative")
     factor_tokens = min(factor_tokens, recovery_tokens)
     selected = tuple(point for point in points if point.state_loaded == state_loaded)
-    if (
-        state_loaded
-        and recovery_tokens > 0
-        and not allow_state_recovery_interpolation
-    ):
+    if state_loaded and recovery_tokens > 0 and not allow_state_recovery_interpolation:
         measured_recoveries = {point.recovery_tokens for point in selected}
         if recovery_tokens not in measured_recoveries:
             no_state = tuple(point for point in points if not point.state_loaded)
@@ -450,8 +508,11 @@ def latency_v3_execution_features(
             float(factor_tokens > 0),
             float(math.ceil(factor_tokens / 16)),
             (
-                min(max(0, recovery_tokens - factor_tokens) / recompute_ramp_tokens, 1.0)
-                if recompute_ramp_tokens else float(recovery_tokens > factor_tokens)
+                min(
+                    max(0, recovery_tokens - factor_tokens) / recompute_ramp_tokens, 1.0
+                )
+                if recompute_ramp_tokens
+                else float(recovery_tokens > factor_tokens)
             ),
         )
     )
@@ -632,9 +693,13 @@ def evaluate_latency_candidate(
     if candidate.namespace != cluster.namespace:
         raise ValueError("MILP candidate belongs to another cluster")
     return sum(
-        demand * select_latency_recovery(
-            target, suffix_tokens, candidate,
-            profile=profile, state_load_ms=state_load_ms,
+        demand
+        * select_latency_recovery(
+            target,
+            suffix_tokens,
+            candidate,
+            profile=profile,
+            state_load_ms=state_load_ms,
             joint_recompute_ms_per_token=joint_recompute_ms_per_token,
             allow_state_recovery_interpolation=allow_state_recovery_interpolation,
             latency_v3_model=latency_v3_model,
@@ -650,7 +715,9 @@ def latency_candidate_samples(cluster, candidate, **kwargs):
         raise ValueError("MILP candidate belongs to another cluster")
     return tuple(
         (
-            select_latency_recovery(target, suffix, candidate, **kwargs).expected_latency_ms,
+            select_latency_recovery(
+                target, suffix, candidate, **kwargs
+            ).expected_latency_ms,
             demand,
         )
         for target, suffix, demand in _request_targets(cluster)
@@ -678,7 +745,12 @@ def weighted_latency_quantile(samples, quantile=0.95):
 
 
 def state_needs_backfill(
-    prefix, current_states, current_factors, state_stride_tokens=64, *, request_targets=()
+    prefix,
+    current_states,
+    current_factors,
+    state_stride_tokens=64,
+    *,
+    request_targets=(),
 ):
     """Detect States that cannot be captured by the ordinary forward-only path."""
     if prefix in current_states:
@@ -725,8 +797,7 @@ def state_needs_backfill(
     # from a READY aligned State. Covered historical checkpoints stay rejected
     # by the descendant check above.
     return not any(
-        not len(state) % state_stride_tokens
-        and prefix[: len(state)] == state
+        not len(state) % state_stride_tokens and prefix[: len(state)] == state
         for state in current_states
     )
 

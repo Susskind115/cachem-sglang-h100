@@ -172,6 +172,7 @@ class ReplaySSMDesiredLayout:
     factor_replicas: Mapping[ReplaySSMLogicalEdgeId, frozenset[ReplaySSMReplicaTier]]
     endpoint_states: frozenset[ReplaySSMLogicalNodeId] = frozenset()
     endpoint_factors: frozenset[ReplaySSMLogicalEdgeId] = frozenset()
+    factor_page_groups: tuple[tuple[ReplaySSMLogicalEdgeId, ...], ...] = ()
 
     def __post_init__(self) -> None:
         if self.epoch < 0:
@@ -211,10 +212,23 @@ class ReplaySSMDesiredLayout:
             raise ValueError(
                 "endpoint Factors must also appear in desired Factor replicas"
             )
+        page_groups = tuple(tuple(group) for group in self.factor_page_groups)
+        grouped_edges = set()
+        for group in page_groups:
+            if not group:
+                raise ValueError("Factor page group cannot be empty")
+            if any(edge not in factors for edge in group):
+                raise ValueError("Factor page group contains an undesired Factor")
+            if len({edge.parent for edge in group}) != 1:
+                raise ValueError("Factor page group cannot cross block parents")
+            if grouped_edges.intersection(group):
+                raise ValueError("a desired Factor belongs to multiple page groups")
+            grouped_edges.update(group)
         object.__setattr__(self, "state_replicas", MappingProxyType(states))
         object.__setattr__(self, "factor_replicas", MappingProxyType(factors))
         object.__setattr__(self, "endpoint_states", endpoints)
         object.__setattr__(self, "endpoint_factors", endpoint_factors)
+        object.__setattr__(self, "factor_page_groups", page_groups)
 
 
 class ReplaySSMDesiredLayoutStore:
@@ -585,8 +599,7 @@ class ReplaySSMStaticLayoutAdapter:
         factor_prefix_end = (
             edges[-1].child.token_length // 2
             if factor_prefix_blocks is None
-            else edges[0].parent.token_length
-            + factor_prefix_blocks * block.block_size
+            else edges[0].parent.token_length + factor_prefix_blocks * block.block_size
         )
         for edge in edges:
             partial = edge.token_length < block.block_size
@@ -681,9 +694,7 @@ class ReplaySSMRealizationManager:
         self.catalog = catalog
         self.adapter = adapter
         self.desired_store = (
-            ReplaySSMDesiredLayoutStore()
-            if desired_store is None
-            else desired_store
+            ReplaySSMDesiredLayoutStore() if desired_store is None else desired_store
         )
         self._completed: dict[
             tuple[str, ReplaySSMCompatibilityKey],
@@ -763,9 +774,9 @@ class ReplaySSMRealizationManager:
         desired = self._desired_keys(layout)
         snapshot = self.catalog.snapshot()
         current = self._current_records(snapshot, layout)
-        object_keys = {
-            (kind, logical_id) for kind, logical_id, _tier in desired
-        } | {(kind, logical_id) for kind, logical_id, _tier in current}
+        object_keys = {(kind, logical_id) for kind, logical_id, _tier in desired} | {
+            (kind, logical_id) for kind, logical_id, _tier in current
+        }
         for kind, logical_id in sorted(object_keys, key=self._object_order):
             snapshot = self.catalog.snapshot()
             current = self._current_records(snapshot, layout)
@@ -779,7 +790,9 @@ class ReplaySSMRealizationManager:
                 for (record_kind, record_id, tier), record in current.items()
                 if record_kind == kind and record_id == logical_id
             }
-            missing = sorted(desired_tiers - records.keys(), key=lambda tier: tier.value)
+            missing = sorted(
+                desired_tiers - records.keys(), key=lambda tier: tier.value
+            )
             obsolete = tuple(
                 record.handle
                 for tier, record in records.items()

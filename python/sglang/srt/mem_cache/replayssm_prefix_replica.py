@@ -6,7 +6,7 @@ import hashlib
 import time
 from array import array
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Self
 
 import torch
@@ -123,9 +123,13 @@ class ReplaySSMStateReplicaPool:
                     copy_component_layers,
                 )
 
-                copy_component_layers(temporal, self.temporal, source_slot, storage_index)
+                copy_component_layers(
+                    temporal, self.temporal, source_slot, storage_index
+                )
                 for destination, source in zip(self.conv, conv):
-                    copy_component_layers(source, destination, source_slot, storage_index)
+                    copy_component_layers(
+                        source, destination, source_slot, storage_index
+                    )
                 return self.publish_reserved(reserved)
             self.temporal[:, storage_index].copy_(
                 temporal[:, source_slot], non_blocking=True
@@ -184,7 +188,9 @@ class ReplaySSMStateReplicaPool:
                 copy_component_layers,
             )
 
-            copy_component_layers(self.temporal, self.active_temporal, storage_index, active_slot)
+            copy_component_layers(
+                self.temporal, self.active_temporal, storage_index, active_slot
+            )
             for destination, source in zip(self.active_conv, self.conv):
                 copy_component_layers(source, destination, storage_index, active_slot)
             return
@@ -387,6 +393,8 @@ class ReplaySSMPrefixRuntimeTelemetry:
     endpoint_state_captures: int
     factor_block_offers: int
     factor_tokens_offered: int
+    factor_page_view_offers: int
+    factor_page_view_misses: int
     reconciles: int
     incomplete_reconciles: int
     restore_compiles: int
@@ -784,9 +792,7 @@ class ReplaySSMPrefixRuntime:
         self._executor = None
         self.online_planner = None
         self._radix_binding_owner: ReplaySSMRadixBindingOwner | None = None
-        self._state_binding_is_endpoint: dict[
-            ReplaySSMPrefixStateBinding, bool
-        ] = {}
+        self._state_binding_is_endpoint: dict[ReplaySSMPrefixStateBinding, bool] = {}
         self._next_plan_epoch = 1
         self._access_clock = 0
         self._last_access: dict[object, int] = {}
@@ -800,6 +806,8 @@ class ReplaySSMPrefixRuntime:
             "endpoint_state_captures": 0,
             "factor_block_offers": 0,
             "factor_tokens_offered": 0,
+            "factor_page_view_offers": 0,
+            "factor_page_view_misses": 0,
             "reconciles": 0,
             "incomplete_reconciles": 0,
             "restore_compiles": 0,
@@ -945,15 +953,19 @@ class ReplaySSMPrefixRuntime:
         store = self._state_pool.shared_store
         if store is None:
             return True
-        layouts = {(layout.namespace, layout.compatibility): layout for layout in layouts}
+        layouts = {
+            (layout.namespace, layout.compatibility): layout for layout in layouts
+        }
         needed_states = {
             (layout.namespace, layout.compatibility, node)
-            for layout in layouts.values() for node, tiers in layout.state_replicas.items()
+            for layout in layouts.values()
+            for node, tiers in layout.state_replicas.items()
             if ReplaySSMReplicaTier.HBM in tiers
         }
         needed_factors = {
             (layout.namespace, layout.compatibility, edge)
-            for layout in layouts.values() for edge, tiers in layout.factor_replicas.items()
+            for layout in layouts.values()
+            for edge, tiers in layout.factor_replicas.items()
             if ReplaySSMReplicaTier.HBM in tiers
         }
         retired_owners = {}
@@ -988,14 +1000,30 @@ class ReplaySSMPrefixRuntime:
             if cache_refs == len(owners) and reader_refs == 0:
                 released.append(label)
         page_tokens = (
-            self.block.factor_block_size if self._executor is None
+            self.block.factor_block_size
+            if self._executor is None
             else self._executor.factor_d.shape[-2]
         )
-        pages = sum(
-            (edge.token_length + page_tokens - 1) // page_tokens
-            for _, _, edge in needed_factors
+        counted_keys = set()
+        pages = 0
+        for layout in layouts.values():
+            for group in layout.factor_page_groups:
+                keys = {
+                    (layout.namespace, layout.compatibility, edge)
+                    for edge in group
+                    if (layout.namespace, layout.compatibility, edge) in needed_factors
+                }
+                if not keys:
+                    continue
+                counted_keys.update(keys)
+                longest = max(edge.token_length for _ns, _compat, edge in keys)
+                pages += (longest + page_tokens - 1) // page_tokens
+        for key in needed_factors - counted_keys:
+            edge = key[2]
+            pages += (edge.token_length + page_tokens - 1) // page_tokens
+        return store.can_fit(
+            states=len(needed_states), factors=pages, released=released
         )
-        return store.can_fit(states=len(needed_states), factors=pages, released=released)
 
     @property
     def hbm_capacity_bytes(self) -> int:
@@ -1023,30 +1051,29 @@ class ReplaySSMPrefixRuntime:
         self.online_planner = planner
 
     def attach_radix_binding_owner(self, owner: ReplaySSMRadixBindingOwner) -> None:
-        if self._radix_binding_owner is not None and self._radix_binding_owner is not owner:
+        if (
+            self._radix_binding_owner is not None
+            and self._radix_binding_owner is not owner
+        ):
             raise RuntimeError("ReplaySSM Radix binding owner is already attached")
         self._radix_binding_owner = owner
 
-    def retire_radix_state_bindings(
-        self, bindings
-    ) -> ReplaySSMRadixRetirementResult:
+    def retire_radix_state_bindings(self, bindings) -> ReplaySSMRadixRetirementResult:
         bindings = tuple(dict.fromkeys(bindings))
         if not bindings:
             return ReplaySSMRadixRetirementResult()
         owner = self._radix_binding_owner
         if owner is None:
-            return ReplaySSMRadixRetirementResult(
-                blocked=bindings, supported=False
-            )
+            return ReplaySSMRadixRetirementResult(blocked=bindings, supported=False)
         result = owner.detach_planner_state_bindings(bindings)
         if not result.complete:
             return result
         accounted = set(result.retired) | set(result.missing)
         if accounted != set(bindings):
-            raise RuntimeError("Radix retirement result did not account for every binding")
-        retired_nodes = {
-            (binding.node, binding.compatibility) for binding in bindings
-        }
+            raise RuntimeError(
+                "Radix retirement result did not account for every binding"
+            )
+        retired_nodes = {(binding.node, binding.compatibility) for binding in bindings}
         handles = tuple(
             record.handle
             for record in self._catalog.snapshot().records
@@ -1334,7 +1361,9 @@ class ReplaySSMPrefixRuntime:
             or prefix_length >= sequence_length
         ):
             return None
-        regular_tokens = sequence_length - sequence_length % self.block.factor_block_size
+        regular_tokens = (
+            sequence_length - sequence_length % self.block.factor_block_size
+        )
         if regular_tokens < self.block.factor_block_size:
             return None
         tokens = tuple(int(token) for token in token_ids[:sequence_length])
@@ -1389,15 +1418,19 @@ class ReplaySSMPrefixRuntime:
             self._binding_path_epoch = snapshot.epoch
         key = binding, costs
         if key not in self._binding_paths:
-            path = self._binding_restore_path(
-                snapshot, binding=binding, costs=costs
-            )
+            path = self._binding_restore_path(snapshot, binding=binding, costs=costs)
             if path is not None:
                 _, state_record, factor_records = path
-                if canonical_factor_groups(state_record.logical_id, factor_records) is None:
-                    path = None
-                elif self.canonical_factor_groups and any(
-                    record.payload.canonical_origin is None for record in factor_records
+                if (
+                    (
+                        canonical_factor_groups(state_record.logical_id, factor_records)
+                        is None
+                    )
+                    or self.canonical_factor_groups
+                    and any(
+                        record.payload.canonical_origin is None
+                        for record in factor_records
+                    )
                 ):
                     path = None
             self._binding_paths[key] = path
@@ -1560,15 +1593,14 @@ class ReplaySSMPrefixRuntime:
             prefix_hash = hashlib.sha256(
                 array(
                     "q",
-                    (
-                        int(token)
-                        for token in token_ids[: edge.child.token_length]
-                    ),
+                    (int(token) for token in token_ids[: edge.child.token_length]),
                 ).tobytes()
             ).hexdigest()
             if prefix_hash == edge.child.prefix_hash:
                 candidates.append(edge)
-        return min(candidates, key=lambda edge: edge.child.token_length, default=None)
+        # Capture the deepest endpoint in this block so shorter prefix views can
+        # reuse the same immutable page instead of forcing a second allocation.
+        return max(candidates, key=lambda edge: edge.child.token_length, default=None)
 
     def prepare_factor_capture(self, req, edge, *, prefix_length, max_pages=1):
         """Attach the capture window and numerical provenance before batch creation."""
@@ -1600,9 +1632,12 @@ class ReplaySSMPrefixRuntime:
             from sglang.srt.mem_cache.replayssm_prefix_capture import plan_capture_run
 
             binding = req.replayssm_prefix_state_binding
-            layout = self.desired_store.get(edge.parent.namespace, binding.compatibility)
+            layout = self.desired_store.get(
+                edge.parent.namespace, binding.compatibility
+            )
             ready = {
-                record.logical_id for record in self.snapshot().records
+                record.logical_id
+                for record in self.snapshot().records
                 if record.handle.kind == ReplaySSMReplicaKind.FACTOR
                 and record.compatibility == binding.compatibility
             }
@@ -1659,6 +1694,43 @@ class ReplaySSMPrefixRuntime:
         except Exception:
             self._factor_store.release_cache(payload)
             raise
+        if not self.canonical_factor_groups:
+            layout = self.desired_store.get(edge.parent.namespace, compatibility)
+            group = next(
+                (
+                    group
+                    for group in (
+                        layout.factor_page_groups if layout is not None else ()
+                    )
+                    if edge in group
+                ),
+                (),
+            )
+            if len(group) < 2:
+                self._telemetry["factor_page_view_misses"] += 1
+            for view_edge in group:
+                if view_edge == edge or view_edge.parent != edge.parent:
+                    continue
+                if view_edge.token_length > payload.token_length:
+                    continue
+                if self._hbm_adapter.peek(
+                    kind=ReplaySSMReplicaKind.FACTOR,
+                    logical_id=view_edge,
+                    compatibility=compatibility,
+                ):
+                    continue
+                if len(payload.spans) != 1:
+                    raise ValueError(
+                        "a Factor page view must be backed by exactly one page"
+                    )
+                view_span = replace(payload.spans[0], length=view_edge.token_length)
+                self._telemetry["factor_page_view_offers"] += 1
+                self.offer_factor_block(
+                    edge=view_edge,
+                    compatibility=compatibility,
+                    spans=(view_span,),
+                    endpoint=view_edge in layout.endpoint_factors,
+                )
         self._telemetry["factor_block_offers"] += 1
         self._telemetry["factor_tokens_offered"] += payload.token_length
         return payload
@@ -1693,9 +1765,12 @@ class ReplaySSMPrefixRuntime:
         if self.canonical_factor_groups:
             snapshot = ReplaySSMReplicaSnapshot(
                 epoch=snapshot.epoch,
-                records=tuple(record for record in snapshot.records
-                              if record.handle.kind == ReplaySSMReplicaKind.STATE
-                              and record.logical_id.token_length % 64 == 0),
+                records=tuple(
+                    record
+                    for record in snapshot.records
+                    if record.handle.kind == ReplaySSMReplicaKind.STATE
+                    and record.logical_id.token_length % 64 == 0
+                ),
             )
         if snapshot.epoch != self._restore_index_epoch:
             self._restore_indexes.clear()
@@ -1939,18 +2014,20 @@ class ReplaySSMPrefixRuntime:
         }
         hashes[0] = "root"
         valid = {
-            node for node in nodes
-            if hashes.get(node.token_length) == node.prefix_hash
+            node for node in nodes if hashes.get(node.token_length) == node.prefix_hash
         }
         states, factors = [], []
         for record in records:
             node = record.logical_id
             if record.handle.kind == ReplaySSMReplicaKind.STATE:
                 if node in valid:
-                    states.append(tokens[:node.token_length])
+                    states.append(tokens[: node.token_length])
             elif node.parent in valid and node.child in valid:
                 factors.append(
-                    (tokens[:node.parent.token_length], tokens[:node.child.token_length])
+                    (
+                        tokens[: node.parent.token_length],
+                        tokens[: node.child.token_length],
+                    )
                 )
         return ReplaySSMMILPClusterCandidate(
             binding.node.namespace, tuple(states), tuple(factors)
@@ -2036,7 +2113,9 @@ class ReplaySSMPrefixRuntime:
         self._telemetry["state_loads"] += result.state_loads
         self._telemetry["factor_blocks_folded"] += result.factor_blocks
         self._telemetry["factor_tokens_folded"] += result.factor_tokens
-        self._telemetry["canonical_factor_groups_folded"] += getattr(result, "canonical_factor_groups", 0)
+        self._telemetry["canonical_factor_groups_folded"] += getattr(
+            result, "canonical_factor_groups", 0
+        )
         self._telemetry["recompute_blocks"] += result.recompute_blocks
         self._telemetry["recompute_tokens"] += result.recompute_tokens
         if result.direct_factor_tokens:

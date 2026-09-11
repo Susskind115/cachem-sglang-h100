@@ -24,6 +24,7 @@ from sglang.srt.mem_cache.replayssm_prefix_milp_protocol import (
     evaluate_latency_candidate,
     evaluate_milp_candidate,
     normalize_milp_forecast,
+    physical_factor_page_groups,
     select_latency_recovery,
     state_needs_backfill,
     weighted_latency_quantile,
@@ -257,11 +258,17 @@ class ReplaySSMClusterOnlinePlannerRuntime:
         self._manual_root = self._manual_layout_root(manual_candidate)
         if manual_candidate is not None:
             state_bytes = len(manual_candidate.state_prefixes) * config.state_bytes
-            factor_bytes = len(manual_candidate.factor_edges) * config.factor_bytes
+            manual_factor_pages = len(
+                physical_factor_page_groups(manual_candidate.factor_edges)
+            )
+            factor_bytes = manual_factor_pages * config.factor_bytes
             memory_model = getattr(config, "milp_memory_model", None)
             total_bytes = (
-                state_bytes + factor_bytes if memory_model is None
-                else memory_model.used_bytes(len(manual_candidate.state_prefixes), len(manual_candidate.factor_edges))
+                state_bytes + factor_bytes
+                if memory_model is None
+                else memory_model.used_bytes(
+                    len(manual_candidate.state_prefixes), manual_factor_pages
+                )
             )
             if (
                 state_bytes > config.hbm_state_budget_bytes
@@ -577,12 +584,13 @@ class ReplaySSMClusterOnlinePlannerRuntime:
             cluster = self._clusters_by_namespace[chain.namespace]
             trajectory = cluster.trajectories[chain.trajectory_id]
             full_tokens = tuple(int(token) for token in token_ids)
-            if full_tokens[: len(trajectory.token_ids)] == trajectory.token_ids and len(
-                full_tokens
-            ) >= len(trajectory.full_token_ids):
-                if trajectory.full_token_ids != full_tokens:
-                    trajectory.full_token_ids = full_tokens
-                    self._mark_cluster_topology_changed(cluster)
+            if (
+                full_tokens[: len(trajectory.token_ids)] == trajectory.token_ids
+                and len(full_tokens) >= len(trajectory.full_token_ids)
+                and trajectory.full_token_ids != full_tokens
+            ):
+                trajectory.full_token_ids = full_tokens
+                self._mark_cluster_topology_changed(cluster)
             lexical = max(
                 lexical_matched_tokens,
                 physical_recoverable_tokens,
@@ -866,6 +874,9 @@ class ReplaySSMClusterOnlinePlannerRuntime:
             block=self.runtime.block,
             state_replicas=states,
             factor_replicas=factors,
+            factor_page_groups=_merge_factor_page_groups(
+                factors, current.factor_page_groups, target.factor_page_groups
+            ),
             endpoint_states=current.endpoint_states,
             endpoint_factors=current.endpoint_factors,
         )
@@ -923,6 +934,9 @@ class ReplaySSMClusterOnlinePlannerRuntime:
                 endpoint_factors=(
                     frozenset() if current is None else current.endpoint_factors
                 ),
+                factor_page_groups=(
+                    () if current is None else current.factor_page_groups
+                ),
             )
         if node not in states and len(states) >= self.runtime.state_capacity:
             return current
@@ -941,6 +955,7 @@ class ReplaySSMClusterOnlinePlannerRuntime:
             endpoint_factors=(
                 frozenset() if current is None else current.endpoint_factors
             ),
+            factor_page_groups=(() if current is None else current.factor_page_groups),
         )
 
     def prepare_state_swap(self, *, layout, node):
@@ -1001,6 +1016,7 @@ class ReplaySSMClusterOnlinePlannerRuntime:
             factor_replicas=layout.factor_replicas,
             endpoint_states=frozenset(layout.endpoint_states - {victim.node}),
             endpoint_factors=layout.endpoint_factors,
+            factor_page_groups=layout.factor_page_groups,
         )
         return revised, victim
 
@@ -1206,7 +1222,7 @@ class ReplaySSMClusterOnlinePlannerRuntime:
         assert self.runtime.block.state_stride is not None
         selected_namespaces = {cluster.namespace for cluster in cluster_snapshots}
         outside_states = 0
-        outside_factors = 0
+        outside_factor_pages = set()
         for record in self.runtime.snapshot().records:
             if (
                 record.compatibility != self.compatibility
@@ -1216,7 +1232,9 @@ class ReplaySSMClusterOnlinePlannerRuntime:
             if record.handle.kind == ReplaySSMReplicaKind.STATE:
                 outside_states += 1
             else:
-                outside_factors += 1
+                outside_factor_pages.update(
+                    (span.page_id, span.generation) for span in record.payload.spans
+                )
         available_state_budget = max(
             0,
             self.config.hbm_state_budget_bytes
@@ -1225,18 +1243,20 @@ class ReplaySSMClusterOnlinePlannerRuntime:
         available_factor_budget = max(
             0,
             self.config.hbm_factor_budget_bytes
-            - outside_factors * self.config.factor_bytes,
+            - len(outside_factor_pages) * self.config.factor_bytes,
         )
         available_hbm_budget = max(
             0,
             self.config.hbm_budget_bytes
             - outside_states * self.config.state_bytes
-            - outside_factors * self.config.factor_bytes,
+            - len(outside_factor_pages) * self.config.factor_bytes,
         )
         memory_model = getattr(self.config, "milp_memory_model", None)
         if memory_model is not None:
             available_hbm_budget = self.config.hbm_budget_bytes
-            memory_model = memory_model.with_outside(outside_states, outside_factors)
+            memory_model = memory_model.with_outside(
+                outside_states, len(outside_factor_pages)
+            )
         snapshot = ReplaySSMMILPPlanningSnapshot(
             snapshot_epoch=self._milp_snapshot_epoch,
             control_epoch=self._control_epoch,
@@ -1477,7 +1497,8 @@ class ReplaySSMClusterOnlinePlannerRuntime:
             self._apply_milp_factor_advisory(current_snapshots, candidate_by_namespace)
 
     def _candidate_fits_current_budget(self, candidates):
-        outside_states = outside_factors = 0
+        outside_states = 0
+        outside_factor_pages = set()
         for record in self.runtime.snapshot().records:
             if record.compatibility != self.compatibility:
                 continue
@@ -1491,26 +1512,35 @@ class ReplaySSMClusterOnlinePlannerRuntime:
             if record.handle.kind == ReplaySSMReplicaKind.STATE:
                 outside_states += 1
             else:
-                outside_factors += 1
+                outside_factor_pages.update(
+                    (span.page_id, span.generation) for span in record.payload.spans
+                )
         states = (
             outside_states + sum(len(c.state_prefixes) for c in candidates.values())
         ) * self.config.state_bytes
+        candidate_factor_pages = sum(
+            len(physical_factor_page_groups(c.factor_edges))
+            for c in candidates.values()
+        )
         factors = (
-            outside_factors + sum(len(c.factor_edges) for c in candidates.values())
+            len(outside_factor_pages) + candidate_factor_pages
         ) * self.config.factor_bytes
         memory_model = getattr(self.config, "milp_memory_model", None)
         total_bytes = states + factors
         if memory_model is not None:
             total_bytes = memory_model.used_bytes(
-                outside_states + sum(len(c.state_prefixes) for c in candidates.values()),
-                outside_factors + sum(len(c.factor_edges) for c in candidates.values()),
+                outside_states
+                + sum(len(c.state_prefixes) for c in candidates.values()),
+                len(outside_factor_pages) + candidate_factor_pages,
             )
         return (
             states <= self.config.hbm_state_budget_bytes
             and factors <= self.config.hbm_factor_budget_bytes
             and total_bytes <= self.config.hbm_budget_bytes
             and self.runtime.shared_layout_fits(
-                self._candidate_layout(self._clusters_by_namespace[namespace], candidate)
+                self._candidate_layout(
+                    self._clusters_by_namespace[namespace], candidate
+                )
                 for namespace, candidate in candidates.items()
             )
         )
@@ -1521,8 +1551,7 @@ class ReplaySSMClusterOnlinePlannerRuntime:
         self.telemetry.milp_last_tail_repair_dropped_state_lengths = ()
         if (
             self.config.milp_recovery_mode != "selected"
-            or self.config.milp_objective_mode
-            not in ("latency_v2", "latency_v3")
+            or self.config.milp_objective_mode not in ("latency_v2", "latency_v3")
             or any(s.current_factor_edges for s in snapshots)
             or any(c.factor_edges for c in candidates.values())
             or sum(len(c.state_prefixes) for c in candidates.values()) > 16
@@ -1608,10 +1637,9 @@ class ReplaySSMClusterOnlinePlannerRuntime:
             choices = []
             for snapshot in snapshots:
                 namespace = snapshot.namespace
-                droppable = (
-                    set(repaired[namespace].state_prefixes)
-                    - anchors_by_namespace.get(namespace, set())
-                )
+                droppable = set(
+                    repaired[namespace].state_prefixes
+                ) - anchors_by_namespace.get(namespace, set())
                 for prefix in droppable:
                     trial = dict(repaired)
                     trial[namespace] = ReplaySSMMILPClusterCandidate(
@@ -1842,6 +1870,9 @@ class ReplaySSMClusterOnlinePlannerRuntime:
                 factor_replicas=factors,
                 endpoint_states=current.endpoint_states,
                 endpoint_factors=frozenset(endpoint_factors),
+                factor_page_groups=_merge_factor_page_groups(
+                    factors, current.factor_page_groups
+                ),
             )
             cluster.target_layout = layout
             cluster.pending_layout = layout
@@ -1907,6 +1938,9 @@ class ReplaySSMClusterOnlinePlannerRuntime:
                 endpoint_factors=frozenset(
                     edge for edge in target.endpoint_factors if edge in retained_factors
                 ),
+                factor_page_groups=_merge_factor_page_groups(
+                    retained_factors, target.factor_page_groups
+                ),
             )
             self.runtime.reconcile(prune)
             transition = ReplaySSMDesiredLayout(
@@ -1918,6 +1952,7 @@ class ReplaySSMClusterOnlinePlannerRuntime:
                 factor_replicas=target.factor_replicas,
                 endpoint_states=prune.endpoint_states,
                 endpoint_factors=target.endpoint_factors,
+                factor_page_groups=target.factor_page_groups,
             )
             self.runtime.reconcile(transition)
             cluster.target_layout = _with_epoch(target, transition.epoch)
@@ -1968,19 +2003,25 @@ class ReplaySSMClusterOnlinePlannerRuntime:
                 pending.discard(namespace)
                 continue
             records = tuple(
-                record for record in self.runtime.snapshot().records
+                record
+                for record in self.runtime.snapshot().records
                 if record.compatibility == self.compatibility
                 and record.handle.kind == ReplaySSMReplicaKind.STATE
                 and record.handle.tier == ReplaySSMReplicaTier.HBM
                 and record.logical_id.namespace == namespace
             )
-            if not set(target.state_replicas) <= {record.logical_id for record in records}:
+            if not set(target.state_replicas) <= {
+                record.logical_id for record in records
+            }:
                 continue
             obsolete = tuple(
-                record for record in records
+                record
+                for record in records
                 if record.logical_id not in target.state_replicas
             )
-            if any(self.runtime._catalog.reader_count(record.handle) for record in obsolete):
+            if any(
+                self.runtime._catalog.reader_count(record.handle) for record in obsolete
+            ):
                 self.telemetry.shared_transition_waits += 1
                 continue
             bindings = tuple(
@@ -2008,6 +2049,7 @@ class ReplaySSMClusterOnlinePlannerRuntime:
             for prefix in candidate.state_prefixes
         }
         factors = {}
+        logical_edges = {}
         endpoint_factors = set()
         for parent, child in candidate.factor_edges:
             edge = ReplaySSMLogicalEdgeId(
@@ -2015,8 +2057,13 @@ class ReplaySSMClusterOnlinePlannerRuntime:
                 self._logical_node(cluster.namespace, child),
             )
             factors[edge] = frozenset({ReplaySSMReplicaTier.HBM})
+            logical_edges[parent, child] = edge
             if edge.token_length < self.runtime.block.factor_block_size:
                 endpoint_factors.add(edge)
+        page_groups = tuple(
+            tuple(logical_edges[edge] for edge in group)
+            for group in physical_factor_page_groups(candidate.factor_edges)
+        )
         return ReplaySSMDesiredLayout(
             epoch=0,
             namespace=cluster.namespace,
@@ -2025,6 +2072,7 @@ class ReplaySSMClusterOnlinePlannerRuntime:
             state_replicas=states,
             factor_replicas=factors,
             endpoint_factors=frozenset(endpoint_factors),
+            factor_page_groups=page_groups,
         )
 
     def _evaluate_milp_candidate(self, snapshot, candidate) -> float:
@@ -2415,7 +2463,21 @@ def _with_epoch(layout, epoch):
         factor_replicas=layout.factor_replicas,
         endpoint_states=layout.endpoint_states,
         endpoint_factors=layout.endpoint_factors,
+        factor_page_groups=layout.factor_page_groups,
     )
+
+
+def _merge_factor_page_groups(factors, *sources):
+    result = []
+    seen = set()
+    for source in sources:
+        for group in source:
+            members = tuple(group)
+            if members in seen or not all(edge in factors for edge in members):
+                continue
+            seen.add(members)
+            result.append(members)
+    return tuple(result)
 
 
 def _common_prefix_length(first, second):
