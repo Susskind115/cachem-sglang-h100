@@ -311,6 +311,8 @@ def _select_binding_recovery(
         option = ReplaySSMLatencyRecoveryOption(source, tuple(token_ids[:stop]), 0.0)
     if option is None:
         return None
+    if not _option_restores_recurrent_prefix(option):
+        return None
     replay_tokens = len(token_ids) - len(option.restored_prefix)
     allocator = getattr(model_runner, "token_to_kv_pool_allocator", None)
     if allocator is not None and replay_tokens:
@@ -324,6 +326,10 @@ def _select_binding_recovery(
         token_ids=token_ids,
         costs=_restore_costs(model_runner, policy_name),
     )
+
+
+def _option_restores_recurrent_prefix(option):
+    return bool(option.source_prefix or option.restored_prefix)
 
 
 def _restore_costs(model_runner, policy_name: str) -> ReplaySSMRestoreCosts:
@@ -497,6 +503,16 @@ def build_replayssm_prefix_restore_requests(batch, model_runner):
                             selected is not None
                             and getattr(req, "replayssm_seed_restore_source_length", None)
                             is not None
+                        ),
+                        selected_recovery_diagnostic_recipient=(
+                            req
+                            if selected is not None
+                            and getattr(
+                                model_runner.server_args,
+                                "enable_replayssm_selected_recovery_telemetry",
+                                False,
+                            )
+                            else None
                         ),
                     )
                 )

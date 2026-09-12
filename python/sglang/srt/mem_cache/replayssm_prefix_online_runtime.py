@@ -102,6 +102,7 @@ class ReplaySSMOnlinePlannerRuntimeConfig:
     milp_small_time_limit_seconds: float = 0.5
     milp_medium_time_limit_seconds: float = 3.5
     milp_max_snapshot_age_epochs: int = 4
+    milp_reprice_stale_results: bool = False
     milp_shutdown_timeout_seconds: float = 1.0
     milp_factor_min_observations: int = 8
     milp_partial_factor_min_horizon_hits: float = 128.0

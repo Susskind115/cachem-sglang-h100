@@ -2075,7 +2075,77 @@ class ReplaySSMPrefixRuntime:
         self._telemetry["selected_recovery_last_source_tokens"] = source
         self._telemetry["selected_recovery_last_restored_tokens"] = stop
 
-    def record_selected_forward(self, *, graph, bucket, workspace_tokens):
+    def record_selected_recovery_diagnostic(self, request):
+        program = request.execution.program
+        source = program.steps[0].end.token_length
+        stop = program.target.token_length
+        records = {record.handle: record for record in request.execution.records}
+        factor_edges = []
+        page_ids = []
+        for step in program.steps:
+            if step.mode != ReplaySSMRestoreMode.FOLD_FACTORS:
+                continue
+            for edge, handle in zip(step.edges, step.replicas, strict=True):
+                record = records.get(handle)
+                edge_pages = (
+                    []
+                    if record is None
+                    or not isinstance(record.payload, ReplaySSMFactorBlockRef)
+                    else [span.page_id for span in record.payload.spans]
+                )
+                page_ids.extend(edge_pages)
+                factor_edges.append(
+                    {
+                        "parent_tokens": edge.parent.token_length,
+                        "child_tokens": edge.child.token_length,
+                        "view_tokens": edge.token_length,
+                        "page_ids": edge_pages,
+                    }
+                )
+        state_step = next(
+            (
+                step
+                for step in program.steps
+                if step.mode
+                in (ReplaySSMRestoreMode.ROOT_STATE, ReplaySSMRestoreMode.LOAD_STATE)
+            ),
+            None,
+        )
+        state_mode = (
+            "root"
+            if state_step is None
+            or state_step.mode == ReplaySSMRestoreMode.ROOT_STATE
+            else "hbm_load"
+        )
+        info = {
+            "restore_program_kind": "selected",
+            "state_mode": state_mode,
+            "state_id": None if state_step is None else state_step.end.prefix_hash,
+            "source_tokens": source,
+            "restored_tokens": stop,
+            "factor_tokens": stop - source,
+            "recompute_tokens": request.attention_prefix_length - stop,
+            "prefix_tokens": int(request.token_ids.numel()),
+            "factor_logical_replicas": len(factor_edges),
+            "factor_page_ids": sorted(set(page_ids)),
+            "factor_page_count": len(set(page_ids)),
+            "factor_view_tokens": sum(item["view_tokens"] for item in factor_edges),
+            "factor_edges": factor_edges,
+            "graph_replay": False,
+            "graph_bucket": 0,
+            "workspace_tokens": 0,
+        }
+        recipient = request.selected_recovery_diagnostic_recipient
+        if recipient is None:
+            return
+        recipient.replayssm_selected_recovery_info = info
+        if recipient.customized_info is None:
+            recipient.customized_info = {}
+        recipient.customized_info["replayssm_selected_recovery"] = [info]
+
+    def record_selected_forward(
+        self, *, graph, bucket, workspace_tokens, request=None
+    ):
         key = (
             "selected_recovery_graph_replays"
             if graph
@@ -2086,6 +2156,22 @@ class ReplaySSMPrefixRuntime:
         self._telemetry["selected_recovery_workspace_peak_tokens"] = max(
             self._telemetry["selected_recovery_workspace_peak_tokens"], workspace_tokens
         )
+        if request is None:
+            return
+        recipient = getattr(request, "selected_recovery_diagnostic_recipient", None)
+        info = (
+            getattr(recipient, "replayssm_selected_recovery_info", None)
+            if recipient is not None
+            else None
+        )
+        if info is not None:
+            info.update(
+                {
+                    "graph_replay": bool(graph),
+                    "graph_bucket": bucket,
+                    "workspace_tokens": workspace_tokens,
+                }
+            )
 
     def execute_restore(
         self,

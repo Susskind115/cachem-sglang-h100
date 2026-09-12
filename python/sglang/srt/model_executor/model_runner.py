@@ -1573,6 +1573,11 @@ class ModelRunner:
                     bucket=bucket,
                     workspace_tokens=request.attention_prefix_length
                     - request.mixed_extend_start_length,
+                    request=(
+                        request
+                        if self.server_args.enable_replayssm_selected_recovery_telemetry
+                        else None
+                    ),
                 )
 
         no_copy_to_cpu = not get_schedule().disable_overlap_schedule
@@ -2013,6 +2018,8 @@ class ModelRunner:
         for request in requests:
             if getattr(request, "selected_recovery", False):
                 runtime.record_selected_recovery(request)
+                if self.server_args.enable_replayssm_selected_recovery_telemetry:
+                    runtime.record_selected_recovery_diagnostic(request)
 
         from sglang.srt.mem_cache.replayssm_prefix_model_adapter import (
             ReplaySSMModelRecomputeAdapter,

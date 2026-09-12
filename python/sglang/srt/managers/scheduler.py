@@ -1352,6 +1352,9 @@ class Scheduler(
                 milp_max_snapshot_age_epochs=(
                     args.linear_replayssm_planner_milp_max_snapshot_age_epochs
                 ),
+                milp_reprice_stale_results=(
+                    args.linear_replayssm_planner_milp_reprice_stale_results
+                ),
                 milp_shutdown_timeout_seconds=(
                     args.linear_replayssm_planner_milp_shutdown_timeout_ms / 1000
                 ),

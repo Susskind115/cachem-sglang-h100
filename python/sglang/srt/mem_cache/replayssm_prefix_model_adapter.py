@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Optional
 
 import torch
 
@@ -41,6 +42,7 @@ class ReplaySSMModelRestoreRequest:
     async_factor_initial: bool = False
     selected_recovery: bool = False
     forward_state_capture: bool = False
+    selected_recovery_diagnostic_recipient: Optional[object] = None
 
     def __post_init__(self) -> None:
         if self.forward_state_capture and not self.selected_recovery:

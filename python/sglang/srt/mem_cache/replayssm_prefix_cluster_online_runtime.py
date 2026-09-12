@@ -160,6 +160,12 @@ class ReplaySSMClusterOnlineTelemetry:
     milp_last_setup_cost_ms: float = 0.0
     milp_capacity_rejections: int = 0
     milp_backfill_rejections: int = 0
+    milp_topology_stale_reasons: dict[str, int] = field(default_factory=dict)
+    milp_last_topology_stale_reasons: tuple[str, ...] = ()
+    milp_stale_repricing_attempts: int = 0
+    milp_stale_repricing_accepts: int = 0
+    milp_last_stale_repricing_reason: str = ""
+    milp_stale_repricing_reasons: dict[str, int] = field(default_factory=dict)
     milp_last_resident_states: int = 0
     milp_last_resident_factors: int = 0
 
@@ -298,6 +304,7 @@ class ReplaySSMClusterOnlinePlannerRuntime:
         self._milp_last_submitted_fingerprint = None
         self._milp_last_submitted_topology = None
         self._milp_last_submit_control_epoch = -(1 << 60)
+        self._milp_submission_contexts: dict[int, dict] = {}
         self._milp_idle_since = None
         self._milp_idle_released = False
         self._milp_worker = None
@@ -322,6 +329,7 @@ class ReplaySSMClusterOnlinePlannerRuntime:
         self._milp_last_submitted_fingerprint = None
         self._milp_last_submitted_topology = None
         self._milp_last_submit_control_epoch = -(1 << 60)
+        self._milp_submission_contexts.clear()
         self._milp_idle_since = None
         self._milp_idle_released = False
         if self._milp_worker is not None:
@@ -1310,6 +1318,24 @@ class ReplaySSMClusterOnlinePlannerRuntime:
             memory_model=memory_model,
         )
         worker.submit(snapshot)
+        self._milp_submission_contexts[snapshot.snapshot_epoch] = {
+            "history_ids": {
+                item.namespace: tuple(
+                    sorted(self._clusters_by_namespace[item.namespace].trajectories)
+                )
+                for item in cluster_snapshots
+            },
+            "topologies": {
+                item.namespace: self._snapshot_topology_shape(item)
+                for item in cluster_snapshots
+            },
+            "residents": {
+                item.namespace: self._snapshot_resident_shape(item)
+                for item in cluster_snapshots
+            },
+        }
+        while len(self._milp_submission_contexts) > 64:
+            self._milp_submission_contexts.pop(min(self._milp_submission_contexts))
         self._milp_last_submitted_fingerprint = fingerprint
         self._milp_last_submitted_topology = topology_fingerprint
         self._milp_last_submit_control_epoch = self._control_epoch
@@ -1320,6 +1346,11 @@ class ReplaySSMClusterOnlinePlannerRuntime:
 
     def _handle_milp_result(self, result) -> None:
         self.telemetry.milp_results += 1
+        submission_context = self._milp_submission_contexts.pop(
+            result.snapshot_epoch, None
+        )
+        effective_candidates = result.candidates
+        stale_repriced = False
         if result.status == "optimal":
             self.telemetry.milp_optimal_results += 1
         elif result.status == "limit":
@@ -1341,6 +1372,7 @@ class ReplaySSMClusterOnlinePlannerRuntime:
         )
         if any(cluster is None for cluster in clusters):
             self.telemetry.milp_topology_rejections += 1
+            self._record_topology_stale_reasons(("missing_namespace",))
             return
         current_snapshots = tuple(
             snapshot
@@ -1356,7 +1388,22 @@ class ReplaySSMClusterOnlinePlannerRuntime:
             != result.topology_hash
         ):
             self.telemetry.milp_topology_rejections += 1
-            return
+            reasons = self._classify_topology_stale(
+                submission_context, clusters, current_snapshots
+            )
+            self._record_topology_stale_reasons(reasons)
+            if not self.config.milp_reprice_stale_results:
+                return
+            self.telemetry.milp_stale_repricing_attempts += 1
+            repriced_candidates, reason = self._reprice_milp_candidates(
+                current_snapshots, effective_candidates
+            )
+            self.telemetry.milp_last_stale_repricing_reason = reason
+            self._record_stale_repricing_reason(reason)
+            if repriced_candidates is None:
+                return
+            effective_candidates = repriced_candidates
+            stale_repriced = True
         if result.cost_version != self._milp_cost_version:
             self.telemetry.milp_cost_rejections += 1
             return
@@ -1366,7 +1413,7 @@ class ReplaySSMClusterOnlinePlannerRuntime:
             self.telemetry.milp_stale_rejections += 1
             return
         candidate_by_namespace = {
-            candidate.namespace: candidate for candidate in result.candidates
+            candidate.namespace: candidate for candidate in effective_candidates
         }
         self.telemetry.milp_last_resident_states = sum(
             len(s.current_state_prefixes) for s in current_snapshots
@@ -1502,10 +1549,158 @@ class ReplaySSMClusterOnlinePlannerRuntime:
             self.telemetry.milp_last_guard_reason = "predicted_p95_guard"
             return
         self.telemetry.milp_last_guard_reason = "accepted"
+        if stale_repriced:
+            self.telemetry.milp_stale_repricing_accepts += 1
+            self._record_stale_repricing_reason("accepted_after_guards")
         if self._milp_authoritative:
-            self._apply_milp_authoritative(current_snapshots, candidate_by_namespace)
+            self._apply_milp_authoritative(
+                current_snapshots, candidate_by_namespace
+            )
         else:
-            self._apply_milp_factor_advisory(current_snapshots, candidate_by_namespace)
+            self._apply_milp_factor_advisory(
+                current_snapshots, candidate_by_namespace
+            )
+
+    @staticmethod
+    def _snapshot_topology_shape(snapshot):
+        return (
+            tuple(
+                path.token_blocks
+                for path in sorted(
+                    snapshot.paths,
+                    key=lambda item: (len(item.token_blocks), item.token_blocks),
+                )
+            ),
+            tuple(
+                (item.parent_prefix, item.child_prefix)
+                for item in sorted(
+                    snapshot.partial_targets,
+                    key=lambda item: (
+                        len(item.parent_prefix),
+                        item.parent_prefix,
+                        len(item.child_prefix),
+                        item.child_prefix,
+                    ),
+                )
+            ),
+            tuple(
+                item.prefix
+                for item in sorted(
+                    snapshot.request_targets,
+                    key=lambda item: (len(item.prefix), item.prefix),
+                )
+            ),
+        )
+
+    @staticmethod
+    def _snapshot_resident_shape(snapshot):
+        return (
+            tuple(sorted(snapshot.current_state_prefixes)),
+            tuple(sorted(snapshot.current_factor_edges)),
+        )
+
+    def _classify_topology_stale(self, context, clusters, current_snapshots):
+        if context is None:
+            return ("submission_context_missing",)
+        reasons = []
+        current_by_namespace = {
+            item.namespace: item for item in current_snapshots
+        }
+        if len(current_by_namespace) != len(clusters):
+            return ("current_snapshot_missing",)
+
+        submitted_ids = context["history_ids"]
+        current_ids = {
+            cluster.namespace: tuple(sorted(cluster.trajectories))
+            for cluster in clusters
+            if cluster is not None
+        }
+        if set(submitted_ids) != set(current_ids) or any(
+            submitted_ids.get(namespace) != identifiers
+            for namespace, identifiers in current_ids.items()
+        ):
+            reasons.append("history_evicted")
+
+        submitted_topologies = context["topologies"]
+        for namespace, submitted_shape in submitted_topologies.items():
+            current_snapshot = current_by_namespace.get(namespace)
+            if current_snapshot is None:
+                reasons.append("current_snapshot_missing")
+                continue
+            current_shape = self._snapshot_topology_shape(current_snapshot)
+            if submitted_shape[0] != current_shape[0]:
+                reasons.append("path_changed")
+            if submitted_shape[1] != current_shape[1]:
+                reasons.append("partial_target_changed")
+            if submitted_shape[2] != current_shape[2]:
+                reasons.append("request_target_changed")
+
+        submitted_residents = context["residents"]
+        if any(
+            submitted_residents.get(namespace)
+            != self._snapshot_resident_shape(current_by_namespace.get(namespace))
+            for namespace in submitted_residents
+        ):
+            reasons.append("resident_changed")
+
+        return tuple(dict.fromkeys(reasons)) or ("hash_only_mismatch",)
+
+    def _record_topology_stale_reasons(self, reasons):
+        unique_reasons = tuple(dict.fromkeys(reasons))
+        for reason in unique_reasons:
+            self.telemetry.milp_topology_stale_reasons[reason] = (
+                self.telemetry.milp_topology_stale_reasons.get(reason, 0) + 1
+            )
+        self.telemetry.milp_last_topology_stale_reasons = unique_reasons
+
+    def _record_stale_repricing_reason(self, reason):
+        self.telemetry.milp_stale_repricing_reasons[reason] = (
+            self.telemetry.milp_stale_repricing_reasons.get(reason, 0) + 1
+        )
+
+    def _reprice_milp_candidates(self, current_snapshots, candidates):
+        current_namespaces = {
+            snapshot.namespace for snapshot in current_snapshots
+        }
+        candidate_namespaces = {candidate.namespace for candidate in candidates}
+        if current_namespaces != candidate_namespaces:
+            return None, "namespace_changed"
+
+        usable_prefixes = {}
+        for snapshot in current_snapshots:
+            prefixes = set()
+            prefix = ()
+            for path in snapshot.paths:
+                prefix = ()
+                for block in path.token_blocks:
+                    prefix += block
+                    prefixes.add(prefix)
+            prefixes.update(
+                item.parent_prefix for item in snapshot.partial_targets
+            )
+            prefixes.update(item.child_prefix for item in snapshot.partial_targets)
+            prefixes.update(item.prefix for item in snapshot.request_targets)
+            usable_prefixes[snapshot.namespace] = prefixes
+
+        for candidate in candidates:
+            prefixes = usable_prefixes[candidate.namespace]
+            snapshot = next(
+                item
+                for item in current_snapshots
+                if item.namespace == candidate.namespace
+            )
+            if set(snapshot.current_state_prefixes) - set(
+                candidate.state_prefixes
+            ):
+                return None, "repricing_removes_resident_state"
+            if any(state not in prefixes for state in candidate.state_prefixes):
+                return None, "candidate_state_missing"
+            if any(
+                parent not in prefixes or child not in prefixes
+                for parent, child in candidate.factor_edges
+            ):
+                return None, "candidate_factor_missing"
+        return tuple(candidates), "passed_current_topology"
 
     def _candidate_fits_current_budget(self, candidates):
         outside_states = 0

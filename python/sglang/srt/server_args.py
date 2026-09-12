@@ -2715,7 +2715,7 @@ class ServerArgs:
     ] = None
     linear_replayssm_prefix_capture_max_pages: A[
         int,
-        "Maximum contiguous desired Factor pages captured by one natural prefill (1-3).",
+        "Maximum contiguous desired Factor pages captured by one natural prefill (1-4).",
         NS("exec.mamba"),
     ] = 1
     enable_linear_replayssm_shared_prefix_pool: A[
@@ -2901,6 +2901,11 @@ class ServerArgs:
     linear_replayssm_planner_milp_max_snapshot_age_epochs: A[
         int, "Maximum accepted MILP result age in control epochs.", NS("exec.mamba")
     ] = 4
+    linear_replayssm_planner_milp_reprice_stale_results: A[
+        bool,
+        "Revalidate an incumbent MILP candidate against the current topology.",
+        NS("exec.mamba"),
+    ] = False
     linear_replayssm_planner_milp_shutdown_timeout_ms: A[
         float, "Grace period before terminating the MILP worker.", NS("exec.mamba")
     ] = 1000.0
@@ -2933,6 +2938,11 @@ class ServerArgs:
     linear_replayssm_prefix_fp32_checkpoints: A[
         bool,
         "Preserve FP32 GDN checkpoints for tracked prefill State capture.",
+        NS("exec.mamba"),
+    ] = False
+    enable_replayssm_selected_recovery_telemetry: A[
+        bool,
+        "Return per-request selected ReplaySSM recovery metadata for diagnostics.",
         NS("exec.mamba"),
     ] = False
     linear_replayssm_native_factor_capture: A[
@@ -6856,8 +6866,8 @@ class ServerArgs:
                 else self.mamba_cache_chunk_size
             )
             capture_pages = getattr(self, "linear_replayssm_prefix_capture_max_pages", 1)
-            if capture_pages not in (1, 2, 3):
-                raise ValueError("natural prefix capture supports one to three pages")
+            if capture_pages not in (1, 2, 3, 4):
+                raise ValueError("natural prefix capture supports one to four pages")
             if capture_pages > 1 and (
                 not self.linear_replayssm_chunk_factor_capture
                 or self.linear_replayssm_canonical_factor_groups
