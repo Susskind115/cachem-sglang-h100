@@ -168,6 +168,11 @@ class ReplaySSMClusterOnlineTelemetry:
     milp_stale_repricing_reasons: dict[str, int] = field(default_factory=dict)
     milp_last_resident_states: int = 0
     milp_last_resident_factors: int = 0
+    milp_transition_capacity_rejections: int = 0
+    milp_last_transition_mode: str = "none"
+    milp_last_transition_state_lengths: tuple[int, ...] = ()
+    milp_last_transition_factor_pages: int = 0
+    shared_transition_direct_replaces: int = 0
 
 
 @dataclass
@@ -1548,13 +1553,24 @@ class ReplaySSMClusterOnlinePlannerRuntime:
             self.telemetry.milp_predicted_tail_guard_rejections += 1
             self.telemetry.milp_last_guard_reason = "predicted_p95_guard"
             return
+        if self._milp_authoritative:
+            transition_mode = self._authoritative_transition_mode(
+                current_snapshots, candidate_by_namespace
+            )
+            if transition_mode is None:
+                self.telemetry.milp_transition_capacity_rejections += 1
+                self.telemetry.milp_last_guard_reason = "transition_capacity_guard"
+                return
+            self.telemetry.milp_last_transition_mode = transition_mode
         self.telemetry.milp_last_guard_reason = "accepted"
         if stale_repriced:
             self.telemetry.milp_stale_repricing_accepts += 1
             self._record_stale_repricing_reason("accepted_after_guards")
         if self._milp_authoritative:
             self._apply_milp_authoritative(
-                current_snapshots, candidate_by_namespace
+                current_snapshots,
+                candidate_by_namespace,
+                transition_mode=transition_mode,
             )
         else:
             self._apply_milp_factor_advisory(
@@ -2088,9 +2104,17 @@ class ReplaySSMClusterOnlinePlannerRuntime:
         self.telemetry.milp_advisory_factors_added += len(selected)
 
     def _apply_milp_authoritative(
-        self, current_snapshots, candidate_by_namespace
+        self, current_snapshots, candidate_by_namespace, transition_mode=None
     ) -> None:
         changes = []
+        if transition_mode is None:
+            transition_mode = self._authoritative_transition_mode(
+                current_snapshots, candidate_by_namespace
+            )
+        if transition_mode is None:
+            self.telemetry.milp_transition_capacity_rejections += 1
+            self.telemetry.milp_last_guard_reason = "transition_capacity_guard"
+            return
         for snapshot in current_snapshots:
             candidate = candidate_by_namespace[snapshot.namespace]
             if (
@@ -2099,68 +2123,20 @@ class ReplaySSMClusterOnlinePlannerRuntime:
             ):
                 continue
             cluster = self._clusters_by_namespace[snapshot.namespace]
-            target = self._candidate_layout(cluster, candidate)
-            current = self.runtime.desired_store.get(
-                snapshot.namespace, self.compatibility
-            )
-            if current is None:
-                current_states = {}
-                current_factors = {}
-                current_endpoints = frozenset()
-            else:
-                current_states = dict(current.state_replicas)
-                current_factors = dict(current.factor_replicas)
-                current_endpoints = current.endpoint_states
-            if self.config.milp_recovery_mode == "selected":
-                resident = self._candidate_layout(
-                    cluster,
-                    ReplaySSMMILPClusterCandidate(
-                        snapshot.namespace,
-                        snapshot.current_state_prefixes,
-                        snapshot.current_factor_edges,
-                    ),
-                )
-                current_states = dict(resident.state_replicas)
-                current_factors = dict(resident.factor_replicas)
-                current_endpoints = frozenset(current_endpoints & current_states.keys())
-            transition_states = dict(current_states)
-            transition_states.update(target.state_replicas)
-            retained_factors = {
-                edge: tiers
-                for edge, tiers in current_factors.items()
-                if edge in target.factor_replicas
-            }
-            generation = self.runtime.allocate_plan_epoch()
-            prune = ReplaySSMDesiredLayout(
-                epoch=generation,
-                namespace=target.namespace,
-                compatibility=target.compatibility,
-                block=target.block,
-                state_replicas=transition_states,
-                factor_replicas=retained_factors,
-                endpoint_states=frozenset(
-                    node for node in current_endpoints if node in transition_states
-                ),
-                endpoint_factors=frozenset(
-                    edge for edge in target.endpoint_factors if edge in retained_factors
-                ),
-                factor_page_groups=_merge_factor_page_groups(
-                    retained_factors, target.factor_page_groups
-                ),
-            )
+            direct = transition_mode == "direct"
+            (
+                target,
+                current_states,
+                current_factors,
+                prune,
+                transition,
+            ) = self._build_authoritative_transition(snapshot, candidate, direct=direct)
+            prune = _with_epoch(prune, self.runtime.allocate_plan_epoch())
             self.runtime.reconcile(prune)
-            transition = ReplaySSMDesiredLayout(
-                epoch=self.runtime.allocate_plan_epoch(),
-                namespace=target.namespace,
-                compatibility=target.compatibility,
-                block=target.block,
-                state_replicas=transition_states,
-                factor_replicas=target.factor_replicas,
-                endpoint_states=prune.endpoint_states,
-                endpoint_factors=target.endpoint_factors,
-                factor_page_groups=target.factor_page_groups,
-            )
+            transition = _with_epoch(transition, self.runtime.allocate_plan_epoch())
             self.runtime.reconcile(transition)
+            if direct:
+                self.telemetry.shared_transition_direct_replaces += 1
             cluster.target_layout = _with_epoch(target, transition.epoch)
             cluster.pending_layout = transition
             if self.config.milp_recovery_mode == "selected":
@@ -2194,6 +2170,124 @@ class ReplaySSMClusterOnlinePlannerRuntime:
             change[3] for change in changes
         )
         self._advance_shared_transitions()
+
+    def _build_authoritative_transition(self, snapshot, candidate, *, direct=False):
+        cluster = self._clusters_by_namespace[snapshot.namespace]
+        target = self._candidate_layout(cluster, candidate)
+        current = self.runtime.desired_store.get(snapshot.namespace, self.compatibility)
+        if current is None:
+            current_states = {}
+            current_factors = {}
+            current_endpoints = frozenset()
+        else:
+            current_states = dict(current.state_replicas)
+            current_factors = dict(current.factor_replicas)
+            current_endpoints = current.endpoint_states
+        if self.config.milp_recovery_mode == "selected":
+            resident = self._candidate_layout(
+                cluster,
+                ReplaySSMMILPClusterCandidate(
+                    snapshot.namespace,
+                    snapshot.current_state_prefixes,
+                    snapshot.current_factor_edges,
+                ),
+            )
+            current_states = dict(resident.state_replicas)
+            current_factors = dict(resident.factor_replicas)
+            current_endpoints = frozenset(current_endpoints & current_states.keys())
+        prune_states = dict(current_states)
+        if direct:
+            prune_states = {
+                node: tiers
+                for node, tiers in prune_states.items()
+                if node in target.state_replicas
+            }
+        else:
+            prune_states.update(target.state_replicas)
+        transition_states = (
+            dict(target.state_replicas) if direct else dict(prune_states)
+        )
+        retained_factors = {
+            edge: tiers
+            for edge, tiers in current_factors.items()
+            if edge in target.factor_replicas
+        }
+        prune = ReplaySSMDesiredLayout(
+            epoch=0,
+            namespace=target.namespace,
+            compatibility=target.compatibility,
+            block=target.block,
+            state_replicas=prune_states,
+            factor_replicas=retained_factors,
+            endpoint_states=frozenset(
+                node for node in current_endpoints if node in prune_states
+            ),
+            endpoint_factors=frozenset(
+                edge for edge in target.endpoint_factors if edge in retained_factors
+            ),
+            factor_page_groups=_merge_factor_page_groups(
+                retained_factors, target.factor_page_groups
+            ),
+        )
+        transition = ReplaySSMDesiredLayout(
+            epoch=0,
+            namespace=target.namespace,
+            compatibility=target.compatibility,
+            block=target.block,
+            state_replicas=transition_states,
+            factor_replicas=target.factor_replicas,
+            endpoint_states=prune.endpoint_states,
+            endpoint_factors=target.endpoint_factors,
+            factor_page_groups=target.factor_page_groups,
+        )
+        return target, current_states, current_factors, prune, transition
+
+    def _authoritative_transition_fits(self, current_snapshots, candidates):
+        return (
+            self._authoritative_transition_mode(current_snapshots, candidates)
+            is not None
+        )
+
+    def _authoritative_transition_mode(self, current_snapshots, candidates):
+        shared_layout_fits = getattr(self.runtime, "shared_layout_fits", None)
+        if shared_layout_fits is None:
+            return "union"
+        for mode, direct in (("union", False), ("direct", True)):
+            prune_layouts = []
+            transition_layouts = []
+            state_lengths = []
+            factor_pages = 0
+            changed = False
+            for snapshot in current_snapshots:
+                candidate = candidates[snapshot.namespace]
+                if (
+                    candidate.state_prefixes == snapshot.current_state_prefixes
+                    and candidate.factor_edges == snapshot.current_factor_edges
+                ):
+                    continue
+                changed = True
+                _target, _states, _factors, prune, transition = (
+                    self._build_authoritative_transition(
+                        snapshot, candidate, direct=direct
+                    )
+                )
+                prune_layouts.append(prune)
+                transition_layouts.append(transition)
+                state_lengths.extend(
+                    node.token_length for node in transition.state_replicas
+                )
+                factor_pages += len(physical_factor_page_groups(candidate.factor_edges))
+            if not changed:
+                return "union"
+            if shared_layout_fits(prune_layouts) and shared_layout_fits(
+                transition_layouts
+            ):
+                self.telemetry.milp_last_transition_state_lengths = tuple(
+                    sorted(state_lengths)
+                )
+                self.telemetry.milp_last_transition_factor_pages = factor_pages
+                return mode
+        return None
 
     def _advance_shared_transitions(self) -> None:
         """Release obsolete States once the target's capture sources are READY.

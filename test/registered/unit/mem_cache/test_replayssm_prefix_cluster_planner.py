@@ -31,9 +31,12 @@ from sglang.srt.mem_cache.replayssm_prefix_online_runtime import (
 )
 from sglang.srt.mem_cache.replayssm_prefix_runtime import (
     ReplaySSMCompatibilityKey,
+    ReplaySSMDesiredLayout,
     ReplaySSMDesiredLayoutStore,
     ReplaySSMLogicalNodeId,
     ReplaySSMPrefixBlockConfig,
+    ReplaySSMReplicaKind,
+    ReplaySSMReplicaTier,
 )
 
 
@@ -133,6 +136,7 @@ class _Runtime:
     def __init__(self):
         self.desired_store = ReplaySSMDesiredLayoutStore()
         self.layouts = []
+        self.records = ()
         self.epoch = 0
 
     def allocate_plan_epoch(self):
@@ -145,7 +149,7 @@ class _Runtime:
         return SimpleNamespace(complete=False)
 
     def snapshot(self):
-        return SimpleNamespace(records=())
+        return SimpleNamespace(records=self.records)
 
 
 def _compatibility():
@@ -642,7 +646,13 @@ def test_latency_v3_authoritative_rejects_nonoptimal_solver_result():
     )
     try:
         planner._handle_milp_result(
-            SimpleNamespace(status="limit", success=True, cost_version=3)
+            SimpleNamespace(
+                snapshot_epoch=1,
+                status="limit",
+                success=True,
+                candidates=(),
+                cost_version=3,
+            )
         )
 
         assert planner.telemetry.milp_limited_results == 1
@@ -819,6 +829,124 @@ def test_milp_authoritative_prunes_factors_before_state_swap_and_finalizes():
         assert planner.internal_state()["strategy"] == (
             "planner_v3_cluster_milp_authoritative"
         )
+    finally:
+        planner.shutdown()
+
+
+def test_milp_authoritative_direct_replaces_infeasible_state_transition_peak():
+    runtime = _Runtime()
+    runtime.shared_layout_fits = lambda layouts: all(
+        len(layout.state_replicas) <= 2 for layout in layouts
+    )
+    runtime._state_pool = SimpleNamespace(shared_store=object())
+    planner = ReplaySSMClusterOnlinePlannerRuntime(
+        runtime=runtime,
+        compatibility=_compatibility(),
+        config=replace(
+            _online_config(),
+            hbm_budget_bytes=128,
+            hbm_state_budget_bytes=128,
+            hbm_factor_budget_bytes=0,
+            milp_recovery_mode="selected",
+            milp_objective_mode="latency_v2",
+            milp_latency_profile=_latency_v3_profile(),
+        ),
+        milp_authoritative=True,
+    )
+    tokens = tuple(sum((_block(index * 100) for index in range(12)), ()))
+    try:
+        for _ in range(2):
+            planner.observe_request(
+                token_ids=tokens,
+                lexical_matched_tokens=0,
+                physical_recoverable_tokens=0,
+                extra_key=None,
+            )
+        chain = planner.resolve_chain(tokens, len(tokens), None)
+        cluster = planner._clusters_by_namespace[chain.namespace]
+        state_64 = tokens[:64]
+        state_128 = tokens[:128]
+        state_192 = tokens[:192]
+        current = ReplaySSMMILPClusterCandidate(
+            namespace=cluster.namespace,
+            state_prefixes=(state_64, state_128),
+            factor_edges=(),
+        )
+        current_layout = planner._candidate_layout(cluster, current)
+        current_layout = ReplaySSMDesiredLayout(
+            epoch=runtime.allocate_plan_epoch(),
+            namespace=current_layout.namespace,
+            compatibility=current_layout.compatibility,
+            block=current_layout.block,
+            state_replicas=current_layout.state_replicas,
+            factor_replicas=current_layout.factor_replicas,
+            endpoint_states=current_layout.endpoint_states,
+            endpoint_factors=current_layout.endpoint_factors,
+            factor_page_groups=current_layout.factor_page_groups,
+        )
+        runtime.reconcile(current_layout)
+        runtime.records = tuple(
+            SimpleNamespace(
+                handle=SimpleNamespace(
+                    kind=ReplaySSMReplicaKind.STATE,
+                    tier=ReplaySSMReplicaTier.HBM,
+                ),
+                compatibility=planner.compatibility,
+                logical_id=node,
+            )
+            for node in current_layout.state_replicas
+        )
+        snapshot = planner._milp_cluster_snapshot(cluster)
+        assert snapshot is not None
+        assert snapshot.current_state_prefixes == current.state_prefixes
+        planner._milp_cluster_snapshot = lambda item: (
+            snapshot if item is cluster else None
+        )
+        planner._repair_milp_candidate_for_tail = lambda *_args, **_kwargs: None
+        planner._selected_admission_costs = lambda: (0.0, 0.0)
+        planner._predicted_tail_regresses = lambda *_args, **_kwargs: False
+        planner._milp_submission_contexts[1] = {
+            "history_ids": {
+                cluster.namespace: tuple(sorted(cluster.trajectories)),
+            },
+            "topologies": {
+                cluster.namespace: planner._snapshot_topology_shape(snapshot),
+            },
+            "residents": {
+                cluster.namespace: planner._snapshot_resident_shape(snapshot),
+            },
+        }
+        target = ReplaySSMMILPClusterCandidate(
+            namespace=cluster.namespace,
+            state_prefixes=(state_64, state_192),
+            factor_edges=(),
+        )
+        result = SimpleNamespace(
+            snapshot_epoch=1,
+            control_epoch=planner._control_epoch,
+            topology_hash=planner._milp_topology_hash((snapshot,), demand_only=True),
+            cost_version=planner._milp_cost_version,
+            status="optimal",
+            success=True,
+            candidates=(target,),
+        )
+
+        planner._handle_milp_result(result)
+
+        assert planner.telemetry.milp_last_candidate_state_lengths == (64, 192)
+        assert planner.telemetry.milp_last_guard_reason == "accepted"
+        assert planner.telemetry.milp_last_transition_mode == "direct"
+        assert planner.telemetry.milp_transition_capacity_rejections == 0
+        assert planner.telemetry.shared_transition_direct_replaces == 1
+        assert planner.telemetry.milp_authoritative_accepts == 1
+        assert len(runtime.layouts) == 4
+        assert {node.token_length for node in runtime.layouts[-2].state_replicas} == {
+            64,
+        }
+        assert {node.token_length for node in runtime.layouts[-1].state_replicas} == {
+            64,
+            192,
+        }
     finally:
         planner.shutdown()
 
