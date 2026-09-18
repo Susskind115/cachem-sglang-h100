@@ -85,10 +85,7 @@ class ReplaySSMConvReplayFactorRef:
             raise ValueError("ConvReplay page count does not match token span")
         if (
             self.lifecycle
-            in (
-                ReplaySSMConvReplayLifecycle.CAPTURED,
-                ReplaySSMConvReplayLifecycle.READY,
-            )
+            == ReplaySSMConvReplayLifecycle.CAPTURED
             and self.restore_count != 0
         ):
             raise ValueError("restore count must remain zero before restore starts")
@@ -132,7 +129,12 @@ class ReplaySSMConvReplayFactorDescriptor:
     def page_count(self) -> int:
         return (self.token_length + ARM_C_PAGE_TOKENS - 1) // ARM_C_PAGE_TOKENS
 
-    def ref(self, generation: int) -> ReplaySSMConvReplayFactorRef:
+    def ref(
+        self,
+        generation: int,
+        *,
+        lifecycle: ReplaySSMConvReplayLifecycle = ReplaySSMConvReplayLifecycle.READY,
+    ) -> ReplaySSMConvReplayFactorRef:
         pages = tuple(
             ReplaySSMConvReplayPageId(
                 namespace=self.source.namespace,
@@ -146,7 +148,7 @@ class ReplaySSMConvReplayFactorDescriptor:
             pages=pages,
             source=self.source,
             stop=self.stop,
-            lifecycle=ReplaySSMConvReplayLifecycle.READY,
+            lifecycle=lifecycle,
         )
 
 
@@ -242,6 +244,32 @@ class ReplaySSMConvReplayFactorPool:
         *,
         payload_validator=None,
     ) -> ReplaySSMConvReplayFactorRef:
+        return self._publish(
+            descriptor,
+            lifecycle=ReplaySSMConvReplayLifecycle.READY,
+            payload_validator=payload_validator,
+        )
+
+    def reserve(
+        self,
+        descriptor: ReplaySSMConvReplayFactorDescriptor,
+        *,
+        payload_validator=None,
+    ) -> ReplaySSMConvReplayFactorRef:
+        """Reserve fixed pages while the producer payload is still pending."""
+        return self._publish(
+            descriptor,
+            lifecycle=ReplaySSMConvReplayLifecycle.CAPTURED,
+            payload_validator=payload_validator,
+        )
+
+    def _publish(
+        self,
+        descriptor: ReplaySSMConvReplayFactorDescriptor,
+        *,
+        lifecycle: ReplaySSMConvReplayLifecycle,
+        payload_validator=None,
+    ) -> ReplaySSMConvReplayFactorRef:
         key = descriptor.source, descriptor.stop
         if key in self._refs:
             if self._refs[key].lifecycle != ReplaySSMConvReplayLifecycle.RETIRED:
@@ -258,7 +286,7 @@ class ReplaySSMConvReplayFactorPool:
         )
         generation = self._generation_counters.get(counter_key, 0) + 1
         self._generation_counters[counter_key] = generation
-        ref = descriptor.ref(generation)
+        ref = descriptor.ref(generation, lifecycle=lifecycle)
         for page in ref.pages:
             self._generations[page] = generation
             self._cache_refs[page] = 1
@@ -267,6 +295,19 @@ class ReplaySSMConvReplayFactorPool:
         self._available_pages -= len(ref.pages)
         self._refs[key] = ref
         return ref
+
+    def mark_ready(
+        self, ref: ReplaySSMConvReplayFactorRef
+    ) -> ReplaySSMConvReplayFactorRef:
+        self._validate(ref)
+        lifecycle = self._lifecycle(ref)
+        if lifecycle == ReplaySSMConvReplayLifecycle.READY:
+            return self._refs[(ref.source, ref.stop)]
+        if lifecycle != ReplaySSMConvReplayLifecycle.CAPTURED:
+            raise RuntimeError(
+                f"ConvReplay Factor cannot become ready from {lifecycle.value}"
+            )
+        return self._replace(ref, lifecycle=ReplaySSMConvReplayLifecycle.READY)
 
     def publish_view(
         self,
@@ -294,7 +335,7 @@ class ReplaySSMConvReplayFactorPool:
             pages=pages,
             source=parent.source,
             stop=stop,
-            lifecycle=ReplaySSMConvReplayLifecycle.READY,
+            lifecycle=self._lifecycle(parent),
         )
         for page in pages:
             self._cache_refs[page] += 1
@@ -339,11 +380,20 @@ class ReplaySSMConvReplayFactorPool:
             raise RuntimeError(
                 f"ConvReplay Factor cannot start restore from {lifecycle.value}"
             )
+        current = self._refs[(ref.source, ref.stop)]
         return self._replace(
-            ref,
+            current,
             lifecycle=ReplaySSMConvReplayLifecycle.RESTORING,
-            restore_count=1,
+            restore_count=current.restore_count + 1,
         )
+
+    def finish_restore(
+        self, ref: ReplaySSMConvReplayFactorRef
+    ) -> ReplaySSMConvReplayFactorRef:
+        self._validate(ref)
+        if self._lifecycle(ref) != ReplaySSMConvReplayLifecycle.RESTORING:
+            raise RuntimeError("ConvReplay Factor is not being restored")
+        return self._replace(ref, lifecycle=ReplaySSMConvReplayLifecycle.READY)
 
     def finish_materialization(
         self,
@@ -355,9 +405,41 @@ class ReplaySSMConvReplayFactorPool:
     ) -> ReplaySSMConvReplayFactorRef:
         self._validate(ref)
         lifecycle = self._lifecycle(ref)
-        if lifecycle != ReplaySSMConvReplayLifecycle.RESTORING:
+        if lifecycle == ReplaySSMConvReplayLifecycle.RESTORING:
+            ref = self.begin_materialization(
+                ref,
+                state_binding=state_binding,
+                state_ref=state_ref,
+                state_pool=state_pool,
+            )
+        elif lifecycle != ReplaySSMConvReplayLifecycle.MATERIALIZING:
             raise RuntimeError(
                 f"ConvReplay Factor cannot materialize from {lifecycle.value}"
+            )
+        elif (
+            ref.materialized_state != state_binding
+            or ref.materialized_state_ref != state_ref
+        ):
+            raise ValueError("pending ConvReplay materialization binding changed")
+        return self._replace(
+            ref,
+            lifecycle=ReplaySSMConvReplayLifecycle.STATE_READY,
+        )
+
+    def begin_materialization(
+        self,
+        ref: ReplaySSMConvReplayFactorRef,
+        *,
+        state_binding: ReplaySSMPrefixStateBinding,
+        state_ref: Hashable | None = None,
+        state_pool: ReplaySSMConvReplayStatePoolProtocol | None = None,
+    ) -> ReplaySSMConvReplayFactorRef:
+        self._validate(ref)
+        lifecycle = self._lifecycle(ref)
+        if lifecycle != ReplaySSMConvReplayLifecycle.RESTORING:
+            raise RuntimeError(
+                f"ConvReplay Factor cannot begin materialization from "
+                f"{lifecycle.value}"
             )
         if state_binding.node != ref.stop:
             raise ValueError("materialized State must match the Factor stop")
@@ -367,7 +449,7 @@ class ReplaySSMConvReplayFactorPool:
             raise ValueError("materialized State is not live")
         return self._replace(
             ref,
-            lifecycle=ReplaySSMConvReplayLifecycle.STATE_READY,
+            lifecycle=ReplaySSMConvReplayLifecycle.MATERIALIZING,
             materialized_state=state_binding,
             materialized_state_ref=state_ref,
         )

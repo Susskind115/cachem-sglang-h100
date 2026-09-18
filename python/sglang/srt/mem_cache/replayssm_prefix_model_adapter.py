@@ -113,6 +113,7 @@ class ReplaySSMModelRecomputeAdapter(ReplaySSMRecomputeAdapter):
         init_forward_metadata: Callable[[ForwardBatch], None],
         run_model: Callable[[ForwardBatch], object],
         model_is_mrope: bool,
+        execute_forward: Callable[[ForwardBatch], object] | None = None,
         req_to_token_pool=None,
         prefix_runtime=None,
     ) -> None:
@@ -120,6 +121,7 @@ class ReplaySSMModelRecomputeAdapter(ReplaySSMRecomputeAdapter):
         self.device = torch.device(device)
         self.init_forward_metadata = init_forward_metadata
         self.run_model = run_model
+        self.execute_forward = execute_forward
         self.model_is_mrope = model_is_mrope
         self.req_to_token_pool = req_to_token_pool
         self.prefix_runtime = prefix_runtime
@@ -181,8 +183,11 @@ class ReplaySSMModelRecomputeAdapter(ReplaySSMRecomputeAdapter):
         forward_batch.mamba_factor_capture_tokens = capture_tokens
         forward_batch.mamba_factor_capture_page_indices = capture_page_indices
         forward_batch.mamba_factor_capture_update_state = capture_update_state
-        self.init_forward_metadata(forward_batch)
-        self.run_model(forward_batch)
+        if self.execute_forward is not None:
+            self.execute_forward(forward_batch)
+        else:
+            self.init_forward_metadata(forward_batch)
+            self.run_model(forward_batch)
 
     def _capture_edges_within(self, start, end):
         if getattr(self.prefix_runtime, "canonical_factor_groups", False):

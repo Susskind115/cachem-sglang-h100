@@ -2077,6 +2077,9 @@ class ModelRunner:
                         replay_batch.positions,
                         replay_batch,
                     ),
+                    execute_forward=getattr(
+                        self, "_execute_replayssm_recompute_forward", None
+                    ),
                     model_is_mrope=self.model_config.model_is_mrope,
                     req_to_token_pool=self.req_to_token_pool,
                     prefix_runtime=runtime,
@@ -2157,6 +2160,42 @@ class ModelRunner:
         finally:
             forward_batch.replayssm_prefix_restore_requests = None
             forward_batch.forward_metadata_ready = False
+
+    def _execute_replayssm_recompute_forward(self, forward_batch: ForwardBatch):
+        graph_runner = self.prefill_cuda_graph_runner
+        if (
+            graph_runner is not None
+            and not isinstance(graph_runner, EagerRunner)
+            and getattr(forward_batch, "mamba_factor_capture_tokens", None) is None
+            and graph_runner.can_run_graph(forward_batch)
+        ):
+            kwargs = self._extend_forward_kwargs(forward_batch, None)
+            result = graph_runner.execute(forward_batch, **kwargs)
+            if not getattr(self, "_replayssm_recompute_graph_logged", False):
+                logger.info(
+                    "ReplaySSM prefix recompute uses prefill CUDA graph: "
+                    "tokens=%d, prefix=%s, bucket=%s",
+                    len(forward_batch.input_ids),
+                    forward_batch.extend_prefix_lens_cpu,
+                    getattr(graph_runner, "last_replay_num_tokens", None),
+                )
+                self._replayssm_recompute_graph_logged = True
+            return result
+
+        if not getattr(self, "_replayssm_recompute_eager_logged", False):
+            logger.info(
+                "ReplaySSM prefix recompute falls back to eager: tokens=%d, "
+                "prefix=%s",
+                len(forward_batch.input_ids),
+                forward_batch.extend_prefix_lens_cpu,
+            )
+            self._replayssm_recompute_eager_logged = True
+        self.attn_backend.init_forward_metadata(forward_batch)
+        return self.model.forward(
+            forward_batch.input_ids,
+            forward_batch.positions,
+            forward_batch,
+        )
 
     def _get_convreplay_runtime_manager(self) -> ReplaySSMConvReplayRuntimeManager:
         manager = getattr(self, "_convreplay_runtime_manager", None)

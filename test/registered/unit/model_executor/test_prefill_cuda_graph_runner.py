@@ -61,6 +61,93 @@ class _FakeKVIndexKernel:
 
 
 class TestPrefillCudaGraphRunnerChunkedPrefix(CustomTestCase):
+    def _make_recompute_runner(self):
+        runner = PrefillCudaGraphRunner.__new__(PrefillCudaGraphRunner)
+        runner._capture_req_slots = 1
+        runner._capture_chunked_prefix = False
+        runner._capture_recompute_no_kv = True
+        runner._is_full_backend = False
+        runner.enable_lora = False
+        runner.capture_hidden_mode = CaptureHiddenMode.NULL
+        runner.max_num_tokens = 32
+        runner.capture_num_tokens = [4, 8, 16, 32]
+        runner.backend = SimpleNamespace()
+        runner.prefill_backend_name = Backend.BREAKABLE
+        runner.has_mha_companion_layers = False
+        runner.dsa_sparse_prefill_forced = False
+        runner.mla_pinned_under_bcg = False
+        runner.allow_smallest_bucket_padding = False
+        return runner
+
+    def test_recompute_uses_distinct_no_kv_shape_variant(self):
+        runner = self._make_recompute_runner()
+        batch = SimpleNamespace(
+            replayssm_prefix_recompute=True,
+            extend_prefix_lens_cpu=[64],
+        )
+
+        self.assertEqual(
+            runner._shape_key(16, batch),
+            ShapeKey(size=16, variant_label="recompute_no_kv"),
+        )
+        batch.replayssm_prefix_recompute = False
+        self.assertEqual(runner._shape_key(16, batch), ShapeKey(size=16))
+
+    def test_recompute_graph_requires_dedicated_variant(self):
+        runner = self._make_recompute_runner()
+        batch = SimpleNamespace(
+            batch_size=1,
+            input_ids=torch.zeros(16, dtype=torch.int64),
+            input_embeds=None,
+            replace_embeds=None,
+            forward_mode=SimpleNamespace(is_target_verify=lambda: False),
+            capture_hidden_mode=CaptureHiddenMode.NULL,
+            global_num_tokens_cpu=None,
+            return_logprob=False,
+            extend_prefix_lens_cpu=[64],
+            replayssm_prefix_recompute=True,
+        )
+
+        self.assertTrue(runner.can_run_graph(batch))
+        runner.has_mha_companion_layers = True
+        self.assertFalse(runner.can_run_graph(batch))
+        runner.has_mha_companion_layers = False
+        runner._capture_recompute_no_kv = False
+        self.assertFalse(runner.can_run_graph(batch))
+
+    def test_capture_marks_recompute_variant_no_kv(self):
+        runner = self._make_recompute_runner()
+        captured = []
+        batch = SimpleNamespace(
+            lora_ids=None,
+            extend_seq_lens_cpu=[16],
+            extend_prefix_lens_cpu=[0],
+            global_num_tokens_gpu=None,
+        )
+        backend = SimpleNamespace(
+            capture_one=lambda shape_key, run_once, **kwargs: captured.append(
+                (shape_key, batch.replayssm_prefix_recompute, batch.is_prefill_only)
+            )
+        )
+        runner.backend = backend
+        runner.capture_prepare = lambda num_tokens: (
+            batch,
+            SimpleNamespace(init_forward_metadata=lambda forward_batch: None),
+        )
+        runner._init_forward_metadata_for_capture = lambda forward_batch, size: None
+        runner._run_forward = lambda forward_batch, size: None
+        runner.enable_cp_v2_bcg_capture = False
+        runner.enable_prefill_gdn_graph = False
+        runner.use_captured_attn_metadata = False
+        runner.model_runner = SimpleNamespace(attn_backend=SimpleNamespace())
+
+        runner.capture_one_shape(16, recompute_no_kv=True)
+
+        self.assertEqual(
+            captured,
+            [(ShapeKey(16, variant_label="recompute_no_kv"), True, True)],
+        )
+
     def test_eagle_target_tc_piecewise_skips_last_mode_capture(self):
         eager_runner = object()
         model_runner = SimpleNamespace(

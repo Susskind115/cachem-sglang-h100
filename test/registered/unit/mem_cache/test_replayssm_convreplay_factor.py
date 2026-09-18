@@ -2,6 +2,7 @@ from types import SimpleNamespace
 
 import pytest
 import torch
+import sglang.srt.mem_cache.replayssm_convreplay_runtime as convreplay_runtime
 from sglang.srt.mem_cache.replayssm_convreplay_factor import (
     ARM_C_PAGE_TOKENS,
     ARM_C_PAYLOAD_COMPONENTS,
@@ -14,6 +15,12 @@ from sglang.srt.mem_cache.replayssm_convreplay_factor import (
 from sglang.srt.mem_cache.replayssm_convreplay_install_graph import (
     ReplaySSMConvReplayInstallGraphState,
     install_staging_to_pool,
+)
+from sglang.srt.model_executor.gdn_convreplay_restore_graph import (
+    ReplaySSMConvReplayRestoreGraphLibrary,
+    ReplaySSMConvReplayRestoreGraphState,
+    select_convreplay_restore_bucket,
+    split_convreplay_restore_segments,
 )
 from sglang.srt.mem_cache.replayssm_convreplay_runtime import (
     ReplaySSMConvReplayRuntimeManager,
@@ -288,6 +295,101 @@ def test_convreplay_runtime_batches_state_staging_by_endpoint():
     assert manager.restored_requests == 3
 
 
+def test_convreplay_runtime_restores_ready_factor_then_optionally_materializes(
+    monkeypatch,
+):
+    temporal_cache = torch.zeros((2, 4, 4, 2, 2), dtype=torch.float32)
+    conv_cache = torch.zeros((2, 4, 8, 3), dtype=torch.bfloat16)
+
+    class Pool:
+        mamba_pool = SimpleNamespace(
+            mamba_cache=SimpleNamespace(temporal=temporal_cache, conv=[conv_cache])
+        )
+
+        def get_mamba_indices(self, req_indices):
+            return req_indices + 1
+
+        def translate_mamba_indices(self, indices):
+            return indices
+
+    runner = SimpleNamespace(
+        server_args=SimpleNamespace(
+            enable_convreplay_install_graph=False,
+            enable_convreplay_restore_graph=False,
+            tp_size=1,
+        ),
+        model_config=SimpleNamespace(model_path="test"),
+        dtype=torch.bfloat16,
+        tp_rank=0,
+        req_to_token_pool=Pool(),
+    )
+    manager = ReplaySSMConvReplayRuntimeManager(runner)
+    manager._states[320] = (
+        torch.ones((2, 4, 2, 2), dtype=torch.float32),
+        torch.ones((2, 8, 3), dtype=torch.bfloat16),
+    )
+    spec = ReplaySSMConvReplayTensorSpec(
+        layers=2,
+        conv_dim=8,
+        heads_v=4,
+        head_dim=2,
+        beta_dtype=torch.float32,
+    )
+    factor_pool = ReplaySSMConvReplayPhysicalFactorPool(
+        page_capacity=1,
+        spec=spec,
+        device="cpu",
+    )
+    ref = factor_pool.publish_captured(
+        ReplaySSMConvReplayFactorDescriptor(source=_node(320), stop=_node(336)),
+        conv_inputs=torch.ones((2, 8, 16), dtype=torch.bfloat16),
+        base_conv=torch.ones((2, 8, 3), dtype=torch.bfloat16),
+        factor_g=torch.ones((2, 4, 16), dtype=torch.float32),
+        factor_beta=torch.ones((2, 4, 16), dtype=torch.float32),
+    )
+    manager._grouped_conv_weights = torch.zeros((2, 8, 4), dtype=torch.bfloat16)
+    manager._grouped_conv_bias = torch.zeros((2, 8), dtype=torch.bfloat16)
+    manager._register_factor_endpoints(
+        pool=factor_pool,
+        parent=ref,
+        endpoints=(336,),
+        ready_event=None,
+    )
+
+    def fake_restore(**kwargs):
+        kwargs["destination_state"].copy_(kwargs["source_state"] + 1)
+
+    monkeypatch.setattr(
+        convreplay_runtime,
+        "run_grouped_convreplay_restore",
+        fake_restore,
+    )
+    batch = SimpleNamespace(
+        convreplay_restore_endpoints=[336, 336],
+        batch_size=2,
+        req_pool_indices=torch.tensor([0, 1]),
+        mamba_track_indices=None,
+        mamba_recovery_state_indices=None,
+        mamba_cow_src_indices=None,
+        mamba_cow_dst_indices=None,
+        convreplay_profile_restore=False,
+    )
+    manager.restore(batch)
+
+    assert torch.equal(temporal_cache[:, 1], manager._states[320][0] + 1)
+    assert torch.equal(temporal_cache[:, 2], manager._states[320][0] + 1)
+    assert 336 not in manager._states
+    transient = manager._factors[336].ref
+    assert transient.lifecycle == ReplaySSMConvReplayLifecycle.READY
+    assert transient.restore_count == 1
+
+    manager._restore_factor_state(336, materialize=True)
+    assert 336 in manager._states
+    materialized = manager._factors[336].ref
+    assert materialized.lifecycle == ReplaySSMConvReplayLifecycle.STATE_READY
+    assert materialized.restore_count == 2
+
+
 def test_convreplay_pool_accounts_pages_as_state_equivalents_and_shares_refs():
     pool = ReplaySSMConvReplayFactorPool(page_capacity=8)
     ref = pool.publish(
@@ -322,6 +424,133 @@ def test_convreplay_restore_once_materializes_state_for_later_consumers():
     # A second consumer must reuse the State rather than replay the chain.
     assert pool.begin_restore(materialized).restore_count == 1
     assert pool.memory_report().restore_once_chains == 1
+
+
+def test_convreplay_transient_restore_returns_factor_to_ready():
+    pool = ReplaySSMConvReplayFactorPool(page_capacity=1)
+    ref = pool.publish(
+        ReplaySSMConvReplayFactorDescriptor(source=_node(320), stop=_node(336))
+    )
+
+    first = pool.finish_restore(pool.begin_restore(ref))
+    assert first.lifecycle == ReplaySSMConvReplayLifecycle.READY
+    assert first.restore_count == 1
+
+    second = pool.finish_restore(pool.begin_restore(first))
+    assert second.lifecycle == ReplaySSMConvReplayLifecycle.READY
+    assert second.restore_count == 2
+
+
+def test_convreplay_reserved_factor_requires_ready_publication():
+    pool = ReplaySSMConvReplayFactorPool(page_capacity=1)
+    reserved = pool.reserve(
+        ReplaySSMConvReplayFactorDescriptor(source=_node(320), stop=_node(336))
+    )
+
+    assert reserved.lifecycle == ReplaySSMConvReplayLifecycle.CAPTURED
+    with pytest.raises(RuntimeError, match="cannot start restore"):
+        pool.begin_restore(reserved)
+
+    ready = pool.mark_ready(reserved)
+    restoring = pool.begin_restore(ready)
+    assert restoring.lifecycle == ReplaySSMConvReplayLifecycle.RESTORING
+
+
+def test_convreplay_materialization_has_pending_lifecycle():
+    pool = ReplaySSMConvReplayFactorPool(page_capacity=1)
+    ref = pool.publish(
+        ReplaySSMConvReplayFactorDescriptor(source=_node(320), stop=_node(336))
+    )
+    restoring = pool.begin_restore(ref)
+    binding = _state_binding(_node(336))
+
+    pending = pool.begin_materialization(
+        restoring,
+        state_binding=binding,
+        state_ref=336,
+    )
+    assert pending.lifecycle == ReplaySSMConvReplayLifecycle.MATERIALIZING
+
+    ready = pool.finish_materialization(
+        pending,
+        state_binding=binding,
+        state_ref=336,
+    )
+    assert ready.lifecycle == ReplaySSMConvReplayLifecycle.STATE_READY
+
+
+def test_convreplay_runtime_retires_a_replaceable_factor_family():
+    manager = ReplaySSMConvReplayRuntimeManager(SimpleNamespace())
+    pool = _physical_pool(capacity=2)
+    parent = pool.reserve(
+        ReplaySSMConvReplayFactorDescriptor(source=_node(320), stop=_node(352))
+    )
+    manager._register_factor_endpoints(
+        pool=pool,
+        parent=parent,
+        endpoints=(336, 352),
+        ready_event=None,
+    )
+
+    assert pool.available_pages == 0
+    assert manager._retire_factor_family(pool=pool, source=320, stop=352)
+    assert pool.available_pages == 2
+    assert manager._factors == {}
+
+    replacement = pool.reserve(
+        ReplaySSMConvReplayFactorDescriptor(source=_node(320), stop=_node(352))
+    )
+    assert replacement.pages[0].generation > parent.pages[0].generation
+
+
+def test_convreplay_restore_graph_segments_full_chunks_and_exact_tail():
+    spec = ReplaySSMConvReplayTensorSpec(
+        layers=2,
+        conv_dim=8,
+        heads_v=4,
+        head_dim=2,
+        beta_dtype=torch.float32,
+    )
+    assert select_convreplay_restore_bucket(17, (16, 32, 64, 128)) == 32
+    assert split_convreplay_restore_segments(16) == (16,)
+    assert split_convreplay_restore_segments(30) == (16, 14)
+    assert split_convreplay_restore_segments(48) == (48,)
+    assert split_convreplay_restore_segments(63) == (48, 15)
+    state = ReplaySSMConvReplayRestoreGraphState.allocate(
+        spec=spec,
+        bucket_tokens=17,
+        device="cpu",
+    )
+    source = torch.arange(2 * 4 * 2 * 2, dtype=torch.float32).reshape(2, 4, 2, 2)
+    conv_inputs = torch.ones((2, 8, 17), dtype=torch.bfloat16)
+    base_conv = torch.full((2, 8, 3), 2, dtype=torch.bfloat16)
+    factor_g = torch.full((2, 4, 17), 3, dtype=torch.float32)
+    factor_beta = torch.full((2, 4, 17), 4, dtype=torch.float32)
+
+    state.prepare(
+        source_state=source,
+        conv_inputs=conv_inputs,
+        base_conv=base_conv,
+        factor_g=factor_g,
+        factor_beta=factor_beta,
+    )
+
+    assert state.valid_tokens == 17
+    assert torch.equal(state.source_state, source)
+    assert torch.equal(state.conv_inputs[:, :, :17], conv_inputs)
+    assert torch.equal(state.endpoint_conv, conv_inputs[:, :, -3:])
+
+
+def test_convreplay_restore_graph_warm_captures_only_required_segments():
+    library = ReplaySSMConvReplayRestoreGraphLibrary.__new__(
+        ReplaySSMConvReplayRestoreGraphLibrary
+    )
+    captured = []
+    library._graph = captured.append
+
+    library.warm((30, 63, 128, 30))
+
+    assert captured == [16, 14, 48, 15, 128]
 
 
 def test_convreplay_materialization_separates_logical_binding_and_state_ref():

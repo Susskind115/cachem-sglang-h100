@@ -37,7 +37,7 @@ class ReplaySSMConvReplayLiveCaptureSession:
     ) -> None:
         self.pool = pool
         self.descriptor = descriptor
-        self.ref = pool.publish(descriptor)
+        self.ref = pool.reserve(descriptor)
         self.profile_cpu_started = None
         self.profile_gpu_started = None
         self._captured_layers: set[int] = set()

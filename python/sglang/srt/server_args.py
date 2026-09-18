@@ -1875,9 +1875,19 @@ class ServerArgs:
         "Capture planned Factor pages inside ordinary BS1 GDN prefill graphs.",
         NS("exec.features"),
     ] = False
+    enable_prefill_recompute_graph: A[
+        bool,
+        "Capture a distinct no-KV-write BCG family for ReplaySSM recompute.",
+        NS("exec.graph"),
+    ] = False
     enable_convreplay_install_graph: A[
         bool,
         "Preallocate TP4 Arm C staging and shared pages for graph-resident installation.",
+        NS("exec.mamba"),
+    ] = False
+    enable_convreplay_restore_graph: A[
+        bool,
+        "Use grouped Arm C CUDA Graph restore before suffix prefill.",
         NS("exec.mamba"),
     ] = False
     convreplay_factor_pool_pages: A[
@@ -4778,6 +4788,14 @@ class ServerArgs:
             or getattr(self, "enable_mixed_chunk", False)
         ):
             raise ValueError("Factor capture Graph requires BS1 ordinary Planner chunk capture and GDN Graph")
+        if getattr(self, "enable_prefill_recompute_graph", False) and (
+            not self.enable_linear_replayssm_prefix_runtime
+            or self.cuda_graph_config.prefill.backend != Backend.BREAKABLE
+        ):
+            raise ValueError(
+                "ReplaySSM recompute Graph requires prefix runtime and "
+                "breakable prefill CUDA graph"
+            )
         if getattr(self, "enable_prefill_mha_graph", False) and (
             not self.enable_prefill_gdn_graph
             or (self.max_running_requests != 1 and getattr(self, "prefill_max_requests", None) != 1)

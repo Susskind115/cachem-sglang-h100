@@ -139,6 +139,7 @@ _MAX_PREFILL_CUDA_GRAPH_PADDING_FACTOR = 2
 # Prefix attention adds one loop body per chunk to the captured topology, so
 # capture a small geometric set and round each replay up to the nearest one.
 _CHUNKED_PREFIX_VARIANTS = (1, 2, 4, 8, 16)
+_RECOMPUTE_NO_KV_VARIANT = "recompute_no_kv"
 
 
 def _chunked_prefix_variant(num_chunks: int) -> str:
@@ -534,6 +535,21 @@ class PrefillCudaGraphRunner(BaseCudaGraphRunner):
         self._capture_chunked_prefix = (
             self._is_full_backend and not get_schedule().disable_chunked_prefix_cache
         )
+        # ReplaySSM recompute changes a Python boolean consumed by every full
+        # attention layer. BCG closures freeze that value at capture time, so
+        # no-KV-write recompute needs a physically distinct graph family.
+        self._capture_recompute_no_kv = bool(
+            isinstance(self.backend, BreakableCudaGraphBackend)
+            and getattr(
+                model_runner.server_args, "enable_prefill_recompute_graph", False
+            )
+        )
+        if self._capture_recompute_no_kv:
+            logger.info(
+                "Breakable prefill CUDA graph will capture ReplaySSM "
+                "no-KV recompute variants for token buckets %s",
+                self.capture_num_tokens,
+            )
         self._prefix_chunk_len = 0
         self._prefix_chunk_capacity = 0
         self._prefix_max_len = 0
@@ -936,6 +952,10 @@ class PrefillCudaGraphRunner(BaseCudaGraphRunner):
         return next((n for n in self._prefix_capture_variants if n >= real_n), None)
 
     def _shape_key(self, num_tokens: int, forward_batch: ForwardBatch) -> ShapeKey:
+        if getattr(forward_batch, "replayssm_prefix_recompute", False):
+            return ShapeKey(
+                size=num_tokens, variant_label=_RECOMPUTE_NO_KV_VARIANT
+            )
         variant = None
         if self._capture_chunked_prefix and self._has_prefix_hit(forward_batch):
             captured_n = self._select_prefix_capture_chunks(forward_batch)
@@ -1237,6 +1257,10 @@ class PrefillCudaGraphRunner(BaseCudaGraphRunner):
     def can_run_graph(self, forward_batch: ForwardBatch) -> bool:
         if getattr(forward_batch, "replayssm_diagnostic_force_eager", False):
             return False
+        if getattr(forward_batch, "replayssm_prefix_recompute", False) and not getattr(
+            self, "_capture_recompute_no_kv", False
+        ):
+            return False
         if (
             getattr(self, "enable_prefill_mha_graph", False)
             and forward_batch.batch_size != 1
@@ -1500,16 +1524,29 @@ class PrefillCudaGraphRunner(BaseCudaGraphRunner):
                     f"Capturing num tokens ({num_tokens=} {avail_mem=:.2f} GB)"
                 )
             self.capture_one_shape(num_tokens)
+            if self._capture_recompute_no_kv:
+                self.capture_one_shape(num_tokens, recompute_no_kv=True)
             if self._capture_chunked_prefix:
                 for captured_n in self._prefix_capture_variants:
                     self.capture_one_shape(num_tokens, prefix_num_chunks=captured_n)
 
-    def capture_one_shape(self, size: int, *, prefix_num_chunks: int = 0) -> None:
+    def capture_one_shape(
+        self,
+        size: int,
+        *,
+        prefix_num_chunks: int = 0,
+        recompute_no_kv: bool = False,
+    ) -> None:
         """Per-shape capture: build dummy ForwardBatch + run_once,
         delegate to backend. size is the prefill token count.
         """
+        if prefix_num_chunks and recompute_no_kv:
+            raise ValueError("recompute and chunked-prefix variants are exclusive")
         num_tokens = size
         forward_batch, attn_backend = self.capture_prepare(num_tokens)
+        if recompute_no_kv:
+            forward_batch.replayssm_prefix_recompute = True
+            forward_batch.is_prefill_only = True
         if self.enable_cp_v2_bcg_capture:
             assert self.prefill_cp_bcg_input is not None
             self.prefill_cp_bcg_input.prepare(
@@ -1531,9 +1568,13 @@ class PrefillCudaGraphRunner(BaseCudaGraphRunner):
         shape_key = ShapeKey(
             size=num_tokens,
             variant_label=(
-                _chunked_prefix_variant(prefix_num_chunks)
-                if prefix_num_chunks
-                else None
+                _RECOMPUTE_NO_KV_VARIANT
+                if recompute_no_kv
+                else (
+                    _chunked_prefix_variant(prefix_num_chunks)
+                    if prefix_num_chunks
+                    else None
+                )
             ),
         )
         if prefix_num_chunks:
@@ -1734,6 +1775,7 @@ class PrefillCudaGraphRunner(BaseCudaGraphRunner):
                 self.capture_return_pooled_hidden_states
                 or forward_batch.return_pooled_hidden_states
             ),
+            replayssm_prefix_recompute=forward_batch.replayssm_prefix_recompute,
         )
         if self._is_full_backend:
             forward_batch.next_token_logits_buffer = (
@@ -1955,8 +1997,10 @@ class PrefillCudaGraphRunner(BaseCudaGraphRunner):
                 }
             raw_num_tokens = self.raw_num_tokens
             shape_key = self._shape_key(static_num_tokens, forward_batch)
-            # The only variants this runner records are chunked-prefix ones.
-            if shape_key.variant_label is not None:
+            if (
+                shape_key.variant_label is not None
+                and shape_key.variant_label.startswith("chunked_prefix:")
+            ):
                 self._prepare_chunked_prefix_replay(shape_key, forward_batch)
             # Replay prep, including the optional chunked-prefix gather above,
             # has finished every scheduler-shared read.

@@ -124,6 +124,83 @@ def test_model_recompute_adapter_builds_no_write_block_forward():
     assert batch.mrope_positions.tolist() == [[4, 5, 6, 7]] * 3
 
 
+def test_model_recompute_adapter_can_delegate_complete_forward_execution():
+    initialized = []
+    executed = []
+    request = ReplaySSMModelRestoreRequest(
+        execution=_execution(),
+        active_slot=3,
+        req_pool_index=5,
+        token_ids=torch.arange(12),
+        kv_indices=100 + torch.arange(12),
+    )
+    adapter = ReplaySSMModelRecomputeAdapter(
+        request=request,
+        device="cpu",
+        init_forward_metadata=initialized.append,
+        run_model=lambda batch: None,
+        execute_forward=executed.append,
+        model_is_mrope=False,
+    )
+
+    adapter.recompute(start=_node(4), end=_node(8), active_slot=3)
+
+    assert initialized == []
+    assert len(executed) == 1
+    assert executed[0].replayssm_prefix_recompute
+
+
+def test_model_runner_recompute_prefers_graph_and_falls_back_eager():
+    events = []
+    batch = SimpleNamespace(
+        input_ids=torch.arange(4),
+        positions=torch.arange(4),
+        input_embeds=None,
+        replace_embeds=None,
+        replace_positions=None,
+        mamba_factor_capture_tokens=None,
+    )
+
+    class GraphRunner:
+        def __init__(self, eligible):
+            self.eligible = eligible
+
+        def can_run_graph(self, forward_batch):
+            events.append("can_graph")
+            return self.eligible
+
+        def execute(self, forward_batch, **kwargs):
+            events.append(("graph", kwargs))
+            return "graph-result"
+
+    runner = ModelRunner.__new__(ModelRunner)
+    runner.prefill_cuda_graph_runner = GraphRunner(True)
+    runner._replayssm_recompute_graph_logged = True
+    runner._replayssm_recompute_eager_logged = True
+    runner.support_pp = False
+    runner.is_generation = True
+    runner.attn_backend = SimpleNamespace(
+        init_forward_metadata=lambda forward_batch: events.append("metadata")
+    )
+    runner.model = SimpleNamespace(
+        forward=lambda *args, **kwargs: events.append("eager") or "eager-result"
+    )
+
+    assert runner._execute_replayssm_recompute_forward(batch) == "graph-result"
+    assert events == ["can_graph", ("graph", {})]
+
+    events.clear()
+    runner.prefill_cuda_graph_runner = GraphRunner(False)
+    assert runner._execute_replayssm_recompute_forward(batch) == "eager-result"
+    assert events == ["can_graph", "metadata", "eager"]
+
+    events.clear()
+    runner.prefill_cuda_graph_runner = GraphRunner(True)
+    batch.mamba_factor_capture_tokens = 16
+    assert runner._execute_replayssm_recompute_forward(batch) == "eager-result"
+    assert events == ["metadata", "eager"]
+
+
 def test_model_restore_request_rejects_payload_shorter_than_program_target():
     with pytest.raises(ValueError, match="program target"):
         ReplaySSMModelRestoreRequest(

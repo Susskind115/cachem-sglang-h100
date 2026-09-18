@@ -14,6 +14,7 @@ from sglang.srt.mem_cache.replayssm_convreplay_capture import (
 from sglang.srt.mem_cache.replayssm_convreplay_factor import (
     ReplaySSMConvReplayFactorDescriptor,
     ReplaySSMConvReplayFactorRef,
+    ReplaySSMConvReplayLifecycle,
     ReplaySSMConvReplayPhysicalFactorPool,
     ReplaySSMConvReplayTensorSpec,
 )
@@ -26,6 +27,14 @@ from sglang.srt.mem_cache.replayssm_convreplay_staging import (
     broadcast_state_to_slots,
 )
 from sglang.srt.mem_cache.replayssm_prefix_runtime import ReplaySSMLogicalNodeId
+from sglang.srt.mem_cache.replayssm_prefix_runtime import (
+    ReplaySSMCompatibilityKey,
+    ReplaySSMPrefixStateBinding,
+)
+from sglang.srt.model_executor.gdn_convreplay_restore_graph import (
+    ReplaySSMConvReplayRestoreGraphLibrary,
+    run_grouped_convreplay_restore,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -35,9 +44,17 @@ class _PendingConvReplayGraphInstall:
     source: int
     stop: int
     endpoints: tuple[int, ...]
+    materialize_endpoints: tuple[int, ...]
     ref: ReplaySSMConvReplayFactorRef
     profile_cpu_started: float | None
     profile_gpu_started: torch.cuda.Event | None
+
+
+@dataclass
+class _ReadyConvReplayFactor:
+    pool: ReplaySSMConvReplayPhysicalFactorPool
+    ref: ReplaySSMConvReplayFactorRef
+    ready_event: torch.cuda.Event | None
 
 
 class ReplaySSMConvReplayRuntimeManager:
@@ -46,6 +63,8 @@ class ReplaySSMConvReplayRuntimeManager:
     def __init__(self, model_runner) -> None:
         self.model_runner = model_runner
         self._states: dict[int, tuple[torch.Tensor, torch.Tensor]] = {}
+        self._state_ready_events: dict[int, torch.cuda.Event] = {}
+        self._factors: dict[int, _ReadyConvReplayFactor] = {}
         self.capture_count = 0
         self.restore_count = 0
         self.restored_requests = 0
@@ -58,6 +77,8 @@ class ReplaySSMConvReplayRuntimeManager:
         self._grouped_conv_weights = None
         self._grouped_conv_bias = None
         self._install_scatter_graph = None
+        self._restore_graph_library = None
+        self._restore_graph_library_init_ms = 0.0
         server_args = getattr(model_runner, "server_args", None)
         if server_args is not None and getattr(
             server_args, "enable_convreplay_install_graph", False
@@ -151,6 +172,287 @@ class ReplaySSMConvReplayRuntimeManager:
         self._grouped_conv_bias = torch.stack(bias_rows)
         return self._grouped_conv_weights, self._grouped_conv_bias
 
+    def _compatibility(self) -> ReplaySSMCompatibilityKey:
+        model_config = getattr(self.model_runner, "model_config", None)
+        return ReplaySSMCompatibilityKey(
+            model_id=str(
+                getattr(model_config, "model_path", None)
+                or getattr(model_config, "model", None)
+                or "convreplay-runtime"
+            ),
+            model_revision="runtime",
+            tp_rank=int(getattr(self.model_runner, "tp_rank", 0)),
+            tp_size=int(getattr(self.model_runner.server_args, "tp_size", 1)),
+            dtype=str(getattr(self.model_runner, "dtype", "bf16")),
+            layer_group="all-gdn",
+        )
+
+    def _wait_state_ready(self, endpoint: int) -> None:
+        event = self._state_ready_events.get(endpoint)
+        if event is None:
+            return
+        state = self._states.get(endpoint)
+        if state is None:
+            raise KeyError(f"ConvReplay State {endpoint} disappeared before READY")
+        torch.cuda.current_stream(device=state[0].device).wait_event(event)
+        if event.query():
+            del self._state_ready_events[endpoint]
+            record = self._factors.get(endpoint)
+            if (
+                record is not None
+                and record.ref.lifecycle
+                == ReplaySSMConvReplayLifecycle.MATERIALIZING
+            ):
+                binding = record.ref.materialized_state
+                if binding is None:
+                    raise RuntimeError(
+                        "ConvReplay materialization lost its State binding"
+                    )
+                updated = record.pool.finish_materialization(
+                    record.ref,
+                    state_binding=binding,
+                    state_ref=record.ref.materialized_state_ref,
+                )
+                self._factors[endpoint] = _ReadyConvReplayFactor(
+                    pool=record.pool,
+                    ref=updated,
+                    ready_event=None,
+                )
+                logger.info("ConvReplay State READY endpoint=%d", endpoint)
+
+    def _ensure_factor_ready(
+        self,
+        endpoint: int,
+        record: _ReadyConvReplayFactor,
+    ) -> _ReadyConvReplayFactor:
+        event = record.ready_event
+        if event is not None:
+            torch.cuda.current_stream(device=record.pool.device).wait_event(event)
+        ref = record.ref
+        if ref.lifecycle == ReplaySSMConvReplayLifecycle.CAPTURED:
+            ref = record.pool.mark_ready(ref)
+            logger.info(
+                "ConvReplay Factor READY endpoint=%d generation=%d",
+                endpoint,
+                ref.pages[0].generation,
+            )
+        if ref.lifecycle not in (
+            ReplaySSMConvReplayLifecycle.READY,
+            ReplaySSMConvReplayLifecycle.STATE_READY,
+        ):
+            raise RuntimeError(
+                f"ConvReplay endpoint {endpoint} is not consumable from "
+                f"{ref.lifecycle.value}"
+            )
+        retained_event = None if event is None or event.query() else event
+        ready = _ReadyConvReplayFactor(
+            pool=record.pool,
+            ref=ref,
+            ready_event=retained_event,
+        )
+        self._factors[endpoint] = ready
+        return ready
+
+    def _retire_factor_family(
+        self,
+        *,
+        pool: ReplaySSMConvReplayPhysicalFactorPool,
+        source: int,
+        stop: int,
+    ) -> bool:
+        parent = self._factors.get(stop)
+        if (
+            parent is None
+            or parent.pool is not pool
+            or parent.ref.source.token_length != source
+            or parent.ref.stop.token_length != stop
+        ):
+            return False
+        family_pages = set(parent.ref.pages)
+        endpoints = [
+            endpoint
+            for endpoint, record in self._factors.items()
+            if record.pool is pool
+            and record.ref.source == parent.ref.source
+            and set(record.ref.pages).issubset(family_pages)
+        ]
+        for endpoint in sorted(
+            endpoints,
+            key=lambda item: len(self._factors[item].ref.pages),
+        ):
+            record = self._factors.pop(endpoint)
+            if record.ready_event is not None:
+                torch.cuda.current_stream(device=pool.device).wait_event(
+                    record.ready_event
+                )
+            if pool.is_live(record.ref):
+                pool.retire(record.ref)
+        logger.info(
+            "Retired replaceable ConvReplay Factor family source=%d stop=%d "
+            "endpoints=%s",
+            source,
+            stop,
+            tuple(sorted(endpoints)),
+        )
+        return True
+
+    def _register_factor_endpoints(
+        self,
+        *,
+        pool: ReplaySSMConvReplayPhysicalFactorPool,
+        parent: ReplaySSMConvReplayFactorRef,
+        endpoints: tuple[int, ...],
+        ready_event: torch.cuda.Event | None,
+    ) -> None:
+        for endpoint in endpoints:
+            if not parent.source.token_length < endpoint <= parent.stop.token_length:
+                raise ValueError("ConvReplay endpoint is outside the Factor span")
+            ref = (
+                parent
+                if endpoint == parent.stop.token_length
+                else pool.publish_view(
+                    parent,
+                    ReplaySSMLogicalNodeId(
+                        parent.source.namespace,
+                        f"state-{endpoint}",
+                        endpoint,
+                    ),
+                )
+            )
+            old = self._factors.get(endpoint)
+            if old is not None and old.pool.is_live(old.ref):
+                old.pool.retire(old.ref)
+            self._factors[endpoint] = _ReadyConvReplayFactor(
+                pool=pool,
+                ref=ref,
+                ready_event=ready_event,
+            )
+
+    def _restore_library(
+        self, pool: ReplaySSMConvReplayPhysicalFactorPool
+    ) -> ReplaySSMConvReplayRestoreGraphLibrary | None:
+        enabled = getattr(
+            self.model_runner.server_args,
+            "enable_convreplay_restore_graph",
+            False,
+        )
+        if not enabled or not pool.conv_inputs.is_cuda:
+            return None
+        if self._restore_graph_library is None:
+            weights, bias = self._grouped_install_weights()
+            started = time.perf_counter()
+            self._restore_graph_library = ReplaySSMConvReplayRestoreGraphLibrary(
+                spec=pool.spec,
+                conv_weights=weights,
+                conv_bias=bias,
+            )
+            self._restore_graph_library_init_ms = (
+                time.perf_counter() - started
+            ) * 1000
+        return self._restore_graph_library
+
+    def _prewarm_restore_graphs(
+        self,
+        *,
+        pool: ReplaySSMConvReplayPhysicalFactorPool,
+        source: int,
+        endpoints: tuple[int, ...],
+    ) -> None:
+        library = self._restore_library(pool)
+        if library is None:
+            return
+        lengths = tuple(dict.fromkeys(endpoint - source for endpoint in endpoints))
+        capture_before = library.total_capture_ms
+        library.warm(lengths)
+        logger.info(
+            "ConvReplay Restore Graph prewarmed lengths=%s graph_lengths=%s "
+            "new_capture_ms=%.3f total_capture_ms=%.3f",
+            lengths,
+            library.captured_lengths,
+            library.total_capture_ms - capture_before,
+            library.total_capture_ms,
+        )
+
+    def _restore_factor_state(
+        self,
+        endpoint: int,
+        *,
+        materialize: bool,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        record = self._factors.get(endpoint)
+        if record is None:
+            raise KeyError(f"ConvReplay endpoint {endpoint} is not READY")
+        record = self._ensure_factor_ready(endpoint, record)
+        source = record.ref.source.token_length
+        self._wait_state_ready(source)
+        source_state = self._states.get(source)
+        if source_state is None:
+            raise KeyError(f"ConvReplay source State {source} is not captured")
+
+        pool = record.pool
+        pool.acquire(record.ref)
+        restoring = pool.begin_restore(record.ref)
+        try:
+            payload = pool.gather(record.ref)
+            library = self._restore_library(pool)
+            if library is None:
+                weights, bias = self._grouped_install_weights()
+                destination = torch.empty_like(source_state[0])
+                run_grouped_convreplay_restore(
+                    source_state=source_state[0],
+                    destination_state=destination,
+                    conv_inputs=payload.conv_inputs,
+                    base_conv=payload.base_conv,
+                    factor_g=payload.factor_g,
+                    factor_beta=payload.factor_beta,
+                    conv_weights=weights,
+                    conv_bias=bias,
+                )
+                history = torch.cat((payload.base_conv, payload.conv_inputs), dim=-1)
+                endpoint_conv = history[:, :, -pool.spec.conv_window :]
+            else:
+                destination, endpoint_conv = library.restore(
+                    source_state=source_state[0],
+                    payload=payload,
+                )
+
+            if materialize:
+                persistent_state = destination.clone()
+                persistent_conv = endpoint_conv.clone()
+                self._states[endpoint] = (persistent_state, persistent_conv)
+                binding = ReplaySSMPrefixStateBinding(
+                    node=restoring.stop,
+                    compatibility=self._compatibility(),
+                )
+                if persistent_state.is_cuda:
+                    ready_event = torch.cuda.Event()
+                    ready_event.record()
+                    self._state_ready_events[endpoint] = ready_event
+                    updated = pool.begin_materialization(
+                        restoring,
+                        state_binding=binding,
+                        state_ref=endpoint,
+                    )
+                else:
+                    updated = pool.finish_materialization(
+                        restoring,
+                        state_binding=binding,
+                        state_ref=endpoint,
+                    )
+            else:
+                updated = pool.finish_restore(restoring)
+            self._factors[endpoint] = _ReadyConvReplayFactor(
+                pool=pool,
+                ref=updated,
+                ready_event=record.ready_event if not materialize else None,
+            )
+            return destination, endpoint_conv
+        except Exception:
+            pool.fail_restore(restoring, retain=True)
+            raise
+        finally:
+            pool.release_reader(restoring)
+
     def _restore_slots(self, forward_batch):
         pool = self.model_runner.req_to_token_pool
         indices = pool.get_mamba_indices(forward_batch.req_pool_indices)
@@ -236,7 +538,9 @@ class ReplaySSMConvReplayRuntimeManager:
         for endpoint, rows in rows_by_endpoint.items():
             state = self._states.get(int(endpoint))
             if state is None:
-                raise KeyError(f"ConvReplay endpoint {endpoint} is not captured")
+                state = self._restore_factor_state(int(endpoint), materialize=False)
+            else:
+                self._wait_state_ready(int(endpoint))
             temporal, conv = state
             target_slots = targets_by_endpoint[endpoint]
             count = len(rows)
@@ -256,6 +560,17 @@ class ReplaySSMConvReplayRuntimeManager:
                 (time.perf_counter() - cpu_started) * 1000,
                 tuple(cache.temporal.stride()),
                 tuple(cache.conv[0].stride()),
+            )
+        if self._restore_graph_library is not None:
+            logger.info(
+                "ConvReplay restore handoff graph_lengths=%s "
+                "library_init_ms=%.3f capture_ms=%s total_capture_ms=%.3f "
+                "stream=%s",
+                self._restore_graph_library.captured_lengths,
+                self._restore_graph_library_init_ms,
+                self._restore_graph_library.capture_ms_by_length,
+                self._restore_graph_library.total_capture_ms,
+                torch.cuda.current_stream(device=cache.temporal.device).cuda_stream,
             )
 
     def begin_capture(self, forward_batch) -> None:
@@ -302,9 +617,14 @@ class ReplaySSMConvReplayRuntimeManager:
             and source in self._states
             and self._pending_graph_install is None
         ):
+            self._retire_factor_family(
+                pool=self.shared_factor_pool,
+                source=int(source),
+                stop=int(stop),
+            )
             try:
-                ref = self.shared_factor_pool.publish(descriptor)
-            except RuntimeError:
+                ref = self.shared_factor_pool.reserve(descriptor)
+            except (RuntimeError, ValueError):
                 ref = None
             if ref is not None:
                 slots = [
@@ -316,16 +636,18 @@ class ReplaySSMConvReplayRuntimeManager:
                     generation=ref.pages[0].generation,
                     source_state_slot=0,
                 )
-                endpoints = tuple(
+                requested_endpoints = tuple(
                     int(endpoint)
                     for endpoint in (
-                        forward_batch.convreplay_capture_endpoints or [stop]
+                        forward_batch.convreplay_capture_endpoints or ()
                     )
                 )
+                endpoints = tuple(dict.fromkeys((*requested_endpoints, int(stop))))
                 self._pending_graph_install = _PendingConvReplayGraphInstall(
                     source=int(source),
                     stop=int(stop),
                     endpoints=endpoints,
+                    materialize_endpoints=requested_endpoints,
                     ref=ref,
                     profile_cpu_started=profile_cpu_started,
                     profile_gpu_started=profile_gpu_started,
@@ -374,18 +696,28 @@ class ReplaySSMConvReplayRuntimeManager:
             source = int(forward_batch.convreplay_capture_source)
             stop = int(forward_batch.convreplay_capture_stop)
             ref = session.finish()
-            source_state = self._states.get(source)
-            if source_state is None:
-                raise KeyError(
-                    f"ConvReplay source State {source} is not captured"
-                )
-
-            # Smoke-only dependency bridge to the production-kernel grouped
-            # restore benchmark. A production integration should move this
-            # executor into sglang.srt before the paper-facing claim.
-            from benchmark_tp4_armc_grouped_restore import run_grouped
-
-            endpoints = forward_batch.convreplay_capture_endpoints or [stop]
+            if source not in self._states:
+                raise KeyError(f"ConvReplay source State {source} is not captured")
+            self._grouped_conv_weights = session.conv_weights
+            self._grouped_conv_bias = session.conv_bias
+            requested_endpoints = tuple(
+                int(endpoint)
+                for endpoint in (forward_batch.convreplay_capture_endpoints or ())
+            )
+            endpoints = tuple(dict.fromkeys((*requested_endpoints, stop)))
+            self._prewarm_restore_graphs(
+                pool=session.pool,
+                source=source,
+                endpoints=endpoints,
+            )
+            ready_event = torch.cuda.Event()
+            ready_event.record()
+            self._register_factor_endpoints(
+                pool=session.pool,
+                parent=ref,
+                endpoints=endpoints,
+                ready_event=ready_event,
+            )
             profile_gpu_materialize_started = (
                 torch.cuda.Event(enable_timing=True)
                 if session.profile_gpu_started is not None
@@ -398,36 +730,10 @@ class ReplaySSMConvReplayRuntimeManager:
             )
             if profile_gpu_materialize_started is not None:
                 profile_gpu_materialize_started.record()
-            for endpoint in endpoints:
-                endpoint = int(endpoint)
-                token_length = endpoint - source
-                if token_length <= 0 or token_length > ref.token_length:
-                    raise ValueError(
-                        "ConvReplay requested endpoint is outside the captured span"
-                    )
-                payload = session.pool.gather(ref, token_length=token_length)
-                destination = torch.empty_like(source_state[0])
-                run_grouped(
-                    source_state[0],
-                    destination,
-                    payload.conv_inputs,
-                    payload.base_conv,
-                    payload.factor_g,
-                    payload.factor_beta,
-                    session.conv_weights,
-                    session.conv_bias,
-                    16,
-                    "production",
-                )
-                endpoint_conv = payload.conv_inputs[
-                    :, :, -session.pool.spec.conv_window :
-                ]
-                self._states[endpoint] = (
-                    destination,
-                    endpoint_conv.clone(),
-                )
+            for endpoint in requested_endpoints:
+                self._restore_factor_state(endpoint, materialize=True)
                 logger.info(
-                    "ConvReplay restored arbitrary endpoint=%d from source=%d",
+                    "ConvReplay materialized planned endpoint=%d from source=%d",
                     endpoint,
                     source,
                 )
@@ -439,7 +745,7 @@ class ReplaySSMConvReplayRuntimeManager:
                     "setup_forward_capture_gpu_ms=%.6f "
                     "materialize_gpu_ms=%.6f cpu_wall_ms=%.6f",
                     stop - source,
-                    len(endpoints),
+                    len(requested_endpoints),
                     session.profile_gpu_started.elapsed_time(
                         profile_gpu_forward_finished
                     ),
@@ -448,8 +754,14 @@ class ReplaySSMConvReplayRuntimeManager:
                     ),
                     (time.perf_counter() - session.profile_cpu_started) * 1000,
                 )
-            else:
-                torch.cuda.synchronize(device=source_state[0].device)
+            logger.info(
+                "ConvReplay Factor published source=%d stop=%d endpoints=%s "
+                "materialized=%s readiness=pending_event",
+                source,
+                stop,
+                endpoints,
+                requested_endpoints,
+            )
 
         compare_endpoint = forward_batch.convreplay_compare_endpoint
         if compare_endpoint is not None:
@@ -461,6 +773,7 @@ class ReplaySSMConvReplayRuntimeManager:
                 raise KeyError(
                     f"ConvReplay endpoint {compare_endpoint} is not materialized"
                 )
+            self._wait_state_ready(compare_endpoint)
             cache = self.model_runner.req_to_token_pool.mamba_pool.mamba_cache
             slot = int(self._forward_slots(forward_batch)[0])
             state_delta = (
@@ -495,6 +808,10 @@ class ReplaySSMConvReplayRuntimeManager:
             cache.temporal[:, slots[0]].detach().clone(),
             cache.conv[0][:, slots[0]].detach().clone(),
         )
+        if cache.temporal.is_cuda:
+            ready_event = torch.cuda.Event()
+            ready_event.record()
+            self._state_ready_events[endpoint] = ready_event
         self._warm_staging(slots[0], self._states[endpoint])
         self.capture_count += 1
         logger.info(
@@ -536,6 +853,7 @@ class ReplaySSMConvReplayRuntimeManager:
         )
         if forward_finished is not None:
             forward_finished.record()
+        installed = False
         try:
             if self._install_scatter_graph is None:
                 install_staging_to_pool(state=state, pool=pool, ref=pending.ref)
@@ -543,43 +861,28 @@ class ReplaySSMConvReplayRuntimeManager:
                 self._install_scatter_graph.replay()
             if scatter_finished is not None:
                 scatter_finished.record()
-            source_state = self._states[pending.source]
-            conv_weights, conv_bias = self._grouped_install_weights()
-            from benchmark_tp4_armc_grouped_restore import run_grouped
-
-            for endpoint in pending.endpoints:
-                token_length = endpoint - pending.source
-                if token_length <= 0 or token_length > pending.ref.token_length:
-                    raise ValueError(
-                        "ConvReplay requested endpoint is outside the captured span"
-                    )
-                payload = pool.gather(pending.ref, token_length=token_length)
-                destination = torch.empty_like(source_state[0])
-                run_grouped(
-                    source_state[0],
-                    destination,
-                    payload.conv_inputs,
-                    payload.base_conv,
-                    payload.factor_g,
-                    payload.factor_beta,
-                    conv_weights,
-                    conv_bias,
-                    16,
-                    "production",
-                )
-                endpoint_conv = payload.conv_inputs[
-                    :, :, -state.spec.conv_window :
-                ]
-                self._states[endpoint] = (
-                    destination,
-                    endpoint_conv.clone(),
-                )
+            self._prewarm_restore_graphs(
+                pool=pool,
+                source=pending.source,
+                endpoints=pending.endpoints,
+            )
+            ready_event = torch.cuda.Event()
+            ready_event.record()
+            self._register_factor_endpoints(
+                pool=pool,
+                parent=pending.ref,
+                endpoints=pending.endpoints,
+                ready_event=ready_event,
+            )
+            for endpoint in pending.materialize_endpoints:
+                self._restore_factor_state(endpoint, materialize=True)
                 logger.info(
-                    "ConvReplay restored arbitrary endpoint=%d from source=%d "
+                    "ConvReplay materialized planned endpoint=%d from source=%d "
                     "install_path=bcg_eager_seam",
                     endpoint,
                     pending.source,
                 )
+            installed = True
             if install_finished is not None:
                 install_finished.record()
                 install_finished.synchronize()
@@ -589,16 +892,23 @@ class ReplaySSMConvReplayRuntimeManager:
                     "materialize_gpu_ms=%.6f "
                     "cpu_wall_ms=%.6f",
                     pending.stop - pending.source,
-                    len(pending.endpoints),
+                    len(pending.materialize_endpoints),
                     pending.profile_gpu_started.elapsed_time(forward_finished),
                     forward_finished.elapsed_time(scatter_finished),
                     scatter_finished.elapsed_time(install_finished),
                     (time.perf_counter() - pending.profile_cpu_started) * 1000,
                 )
-            else:
-                torch.cuda.synchronize(device=source_state[0].device)
+            logger.info(
+                "ConvReplay Factor published source=%d stop=%d endpoints=%s "
+                "materialized=%s readiness=pending_event "
+                "install_path=bcg_eager_seam",
+                pending.source,
+                pending.stop,
+                pending.endpoints,
+                pending.materialize_endpoints,
+            )
         finally:
-            if pool.is_live(pending.ref):
+            if not installed and pool.is_live(pending.ref):
                 pool.release_cache(pending.ref)
             state.reset()
             self._pending_graph_install = None
