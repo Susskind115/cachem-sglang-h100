@@ -45,7 +45,8 @@ def _load_solver():
         "sglang.srt.mem_cache.replayssm_prefix_milp_solver",
         mem_cache / "replayssm_prefix_milp_solver.py",
     )
-    return solver.solve_snapshot
+    protocol = sys.modules["sglang.srt.mem_cache.replayssm_prefix_milp_protocol"]
+    return solver.solve_snapshot, protocol.prepare_milp_candidate, protocol.pack_prepared_result
 
 
 def main() -> None:
@@ -64,16 +65,19 @@ def main() -> None:
         os.environ[variable] = str(thread_count)
     connection = Connection(file_descriptor)
     try:
-        solve_snapshot = _load_solver()
+        solve_snapshot, prepare_candidate, pack_prepared = _load_solver()
         connection.send(("ready", os.getpid()))
         while True:
             kind, payload = connection.recv()
             if kind == "stop":
                 return
-            if kind != "solve":
+            if kind not in ("solve", "prepare"):
                 raise RuntimeError(f"unknown MILP worker command: {kind}")
             try:
-                connection.send(("result", solve_snapshot(payload)))
+                if kind == "solve":
+                    connection.send(("result", solve_snapshot(payload)))
+                else:
+                    connection.send(("prepared", pack_prepared(prepare_candidate(payload))))
             except Exception as error:  # noqa: BLE001
                 connection.send(
                     ("error", (payload.snapshot_epoch, repr(error)))

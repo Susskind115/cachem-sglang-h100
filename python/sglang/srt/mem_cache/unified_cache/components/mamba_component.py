@@ -108,11 +108,14 @@ class MambaComponent(TreeComponent):
         nodes_by_binding = defaultdict(list)
         lru = self.tree_core.lru_lists[self.component_type]
         for node in tuple(lru.cache.values()):
-            binding = node.component_data[self.component_type].metadata.get(
-                _REPLAYSSM_PREFIX_STATE_BINDING_KEY
-            )
-            if binding in wanted:
-                nodes_by_binding[binding].append(node)
+            metadata = node.component_data[self.component_type].metadata
+            binding = metadata.get(_REPLAYSSM_PREFIX_STATE_BINDING_KEY)
+            deferred = metadata.get(_REPLAYSSM_DEFERRED_PREFIX_BINDING_KEY)
+            dependencies = {binding}
+            if deferred is not None:
+                dependencies.add(deferred.source)
+            for dependency in dependencies & wanted:
+                nodes_by_binding[dependency].append(node)
         missing = tuple(binding for binding in bindings if binding not in nodes_by_binding)
         blocked = tuple(
             binding
@@ -130,8 +133,12 @@ class MambaComponent(TreeComponent):
 
         device_frees = defaultdict(list)
         host_frees = defaultdict(list)
+        detached = set()
         for binding in bindings:
             for node in nodes_by_binding.get(binding, ()):
+                if id(node) in detached:
+                    continue
+                detached.add(id(node))
                 self.tree_core._evict_component_and_detach_lru(
                     node,
                     self,
@@ -524,6 +531,27 @@ class MambaComponent(TreeComponent):
 
         bundle = child_cd.metadata.get(_REPLAYSSM_RECOVERY_BUNDLE_KEY)
         child_virtual_state = child_cd.metadata.get(_REPLAYSSM_VIRTUAL_STATE_KEY)
+        child_prefix_binding = child_cd.metadata.get(_REPLAYSSM_PREFIX_STATE_BINDING_KEY)
+        if child_prefix_binding is not None:
+            from sglang.srt.mem_cache.replayssm_prefix_runtime import (
+                ReplaySSMLogicalNodeId,
+                ReplaySSMPrefixStateBinding,
+            )
+
+            runtime = getattr(self.cache.req_to_token_pool, "replayssm_prefix_runtime", None)
+            parent_binding = ReplaySSMPrefixStateBinding(
+                ReplaySSMLogicalNodeId(
+                    child_prefix_binding.node.namespace,
+                    self._node_prefix_hash(new_parent),
+                    self._node_prefix_len(new_parent),
+                ),
+                child_prefix_binding.compatibility,
+            )
+            # Splitting the index must not hide an already resident exact prefix.
+            if runtime is not None and runtime.has_state_binding(parent_binding):
+                parent_cd.value = child_cd.value.new_zeros(1)
+                parent_cd.metadata[_REPLAYSSM_PREFIX_STATE_BINDING_KEY] = parent_binding
+            return
         child_deferred = child_cd.metadata.get(
             _REPLAYSSM_DEFERRED_PREFIX_BINDING_KEY
         )

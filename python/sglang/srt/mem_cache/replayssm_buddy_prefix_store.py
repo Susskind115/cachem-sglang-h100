@@ -278,11 +278,23 @@ class ReplaySSMBuddyPrefixStore:
                 self._release(label)
 
     def can_fit(self, *, states, factors, released=()):
-        # Copy host allocation metadata only, never the arena or GPU address tables.
+        if states == 0 and factors == 0:
+            return True
+        # Fork mutable tables; allocation tuples and address descriptors are immutable.
+        # publish=False keeps the shared arena and address tables untouched.
         trial = copy.copy(self)
-        trial.buddy, trial.slabs, trial.allocations = copy.deepcopy(
-            (self.buddy, self.slabs, self.allocations)
-        )
+        trial.buddy = copy.copy(self.buddy)
+        trial.buddy.free = [free.copy() for free in self.buddy.free]
+        trial.buddy.live = self.buddy.live.copy()
+        trial.slabs = {}
+        for key, slab in self.slabs.items():
+            fork = copy.copy(slab)
+            fork.buddy = trial.buddy
+            fork.blocks = slab.blocks.copy()
+            fork.free = {offset: slots.copy() for offset, slots in slab.free.items()}
+            fork.live = slab.live.copy()
+            trial.slabs[key] = fork
+        trial.allocations = self.allocations.copy()
         for label in released:
             if label in trial.allocations:
                 trial._release(label, publish=False)

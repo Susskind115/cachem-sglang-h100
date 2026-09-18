@@ -35,6 +35,7 @@ from functools import total_ordering
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Set, Tuple, Union
 
 import torch
+from sglang.srt.utils.nvtx_utils import scheduler_nvtx_method
 
 from sglang.kernels.ops.attention.position import compute_position_triton
 from sglang.srt.configs.hybrid_arch import mambaish_config
@@ -486,6 +487,7 @@ class ForwardBatch(ForwardBatchDeepSeekMHAMixin):
     replayssm_segmented_factor_capture_requests: Optional[List[Any]] = None
     replayssm_mixed_extend_start_length: Optional[int] = None
     replayssm_selected_graph_eligible: bool = False
+    replayssm_diagnostic_force_eager: bool = False
     replayssm_mixed_extend_attention_prefix_length: Optional[int] = None
     replayssm_direct_factor_pages: Optional[torch.Tensor] = None
     replayssm_direct_factor_offsets: Optional[torch.Tensor] = None
@@ -782,6 +784,7 @@ class ForwardBatch(ForwardBatchDeepSeekMHAMixin):
         self.can_run_dp_cuda_graph = batch.can_run_dp_cuda_graph
 
     @classmethod
+    @scheduler_nvtx_method("scheduler.forward_batch_init")
     def init_new(
         cls,
         batch: ScheduleBatch,
@@ -969,6 +972,16 @@ class ForwardBatch(ForwardBatchDeepSeekMHAMixin):
             or replayssm_prefix_restore_requests,
             replayssm_segmented_factor_capture_requests=(
                 replayssm_segmented_factor_capture_requests
+            ),
+            replayssm_diagnostic_force_eager=(
+                getattr(server_args, "linear_replayssm_planner_recovery_probe", False)
+                and any(
+                    isinstance(req.sampling_params.custom_params, dict)
+                    and req.sampling_params.custom_params.get(
+                        "replayssm_diagnostic_force_eager"
+                    ) is True
+                    for req in batch.reqs
+                )
             ),
             encoder_lens=batch.encoder_lens,
             encoder_out_cache_loc=batch.encoder_out_cache_loc,

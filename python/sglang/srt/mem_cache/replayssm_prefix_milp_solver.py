@@ -19,6 +19,7 @@ from sglang.srt.mem_cache.replayssm_prefix_milp_protocol import (
     estimate_profile_latency,
     evaluate_latency_candidate,
     physical_factor_page_groups,
+    physical_factor_page_churn,
     state_needs_backfill,
 )
 
@@ -82,6 +83,7 @@ def _estimate_snapshot_latency(
     factor_tokens: int,
     new_tokens: int,
     state_loaded: bool,
+    source_context_tokens: int | None = None,
 ) -> float:
     if snapshot.objective_mode == "latency_v3":
         assert snapshot.latency_v3_model is not None
@@ -92,6 +94,7 @@ def _estimate_snapshot_latency(
             factor_tokens=factor_tokens,
             new_tokens=new_tokens,
             state_loaded=state_loaded,
+            source_context_tokens=source_context_tokens,
         )
     return estimate_profile_latency(
         snapshot.latency_profile,
@@ -450,6 +453,8 @@ def _solve_latency_snapshot(
     factor_page_vars = {}
     factor_page_members = {}
     candidates_by_problem = []
+    required_states = set(snapshot.required_state_prefixes)
+    required_factors = set(snapshot.required_factor_edges)
     for problem_index, problem in enumerate(problems):
         states, factors = _placement_candidates(
             problem.nodes,
@@ -487,12 +492,22 @@ def _solve_latency_snapshot(
             state_vars[problem_index, node] = add_variable(
                 ("state", problem_index, node), coefficient
             )
+            if prefix in required_states:
+                constrain(
+                    {state_vars[problem_index, node]: 1.0},
+                    lb=1.0,
+                    ub=1.0,
+                )
+        current_backings = {}
+        for group in physical_factor_page_groups(problem.current_factor_edges):
+            parent_prefix, child_prefix = group[-1]
+            current_backings.setdefault(parent_prefix, []).append(child_prefix)
         for page, page_edges in problem_page_members.items():
             parent = problem.nodes[problem.nodes[page_edges[0]].parent_id]
+            longest = max((problem.nodes[edge].prefix_tokens for edge in page_edges), key=len)
             current = any(
-                (parent.prefix_tokens, problem.nodes[edge].prefix_tokens)
-                in problem.current_factor_edges
-                for edge in page_edges
+                longest[: min(len(longest), len(old))] == old[: min(len(longest), len(old))]
+                for old in current_backings.get(parent.prefix_tokens, ())
             )
             coefficient = (
                 -snapshot.factor_retirement_ms
@@ -507,7 +522,17 @@ def _solve_latency_snapshot(
                 + max(problem.nodes[edge].depth_blocks for edge in page_edges) * 1e-6,
             )
             for edge in page_edges:
+                parent_prefix = problem.nodes[
+                    problem.nodes[edge].parent_id
+                ].prefix_tokens
+                child_prefix = problem.nodes[edge].prefix_tokens
                 factor_vars[problem_index, edge] = factor_page_vars[problem_index, page]
+                if (parent_prefix, child_prefix) in required_factors:
+                    constrain(
+                        {factor_page_vars[problem_index, page]: 1.0},
+                        lb=1.0,
+                        ub=1.0,
+                    )
         for edge in factors:
             parent = problem.nodes[edge].parent_id
             assert parent is not None
@@ -526,6 +551,18 @@ def _solve_latency_snapshot(
             sources = [0] + [
                 state for state in states if _is_ancestor(problem.nodes, state, target)
             ]
+            physical_target = max(
+                (
+                    state
+                    for state in states
+                    if _is_ancestor(problem.nodes, state, target)
+                ),
+                key=lambda state: len(problem.nodes[state].prefix_tokens),
+                default=0,
+            )
+            physical_target_tokens = len(
+                problem.nodes[physical_target].prefix_tokens
+            ) if physical_target else 0
             if snapshot.allow_factor_early_stop:
                 choices = []
                 for source in sources:
@@ -538,12 +575,31 @@ def _solve_latency_snapshot(
                         covered = len(problem.nodes[stop].prefix_tokens) - len(
                             problem.nodes[source].prefix_tokens
                         )
+                        pricing_recovery = recovery
+                        pricing_new_tokens = suffix_tokens
+                        if (
+                            source != 0
+                            and covered == 0
+                            and snapshot.latency_v3_model is not None
+                            and snapshot.latency_v3_model.partial_state_source_model
+                        ):
+                            pricing_recovery = physical_target_tokens - len(
+                                problem.nodes[source].prefix_tokens
+                            )
+                            pricing_new_tokens = (
+                                len(problem.nodes[target].prefix_tokens)
+                                - physical_target_tokens
+                                + suffix_tokens
+                            )
                         value = _estimate_snapshot_latency(
                             snapshot,
-                            recovery_tokens=recovery,
+                            recovery_tokens=pricing_recovery,
                             factor_tokens=covered,
-                            new_tokens=suffix_tokens,
+                            new_tokens=pricing_new_tokens,
                             state_loaded=source != 0,
+                            source_context_tokens=len(
+                                problem.nodes[source].prefix_tokens
+                            ),
                         ) + (snapshot.state_load_ms if source != 0 else 0.0)
                         value += (
                             recovery - covered
@@ -576,15 +632,33 @@ def _solve_latency_snapshot(
                 recovery_tokens = len(problem.nodes[target].prefix_tokens) - len(
                     problem.nodes[source].prefix_tokens
                 )
+                pricing_recovery = recovery_tokens
+                pricing_new_tokens = suffix_tokens
+                if (
+                    source != 0
+                    and snapshot.latency_v3_model is not None
+                    and snapshot.latency_v3_model.partial_state_source_model
+                ):
+                    pricing_recovery = physical_target_tokens - len(
+                        problem.nodes[source].prefix_tokens
+                    )
+                    pricing_new_tokens = (
+                        len(problem.nodes[target].prefix_tokens)
+                        - physical_target_tokens
+                        + suffix_tokens
+                    )
                 source_var = add_variable(
                     ("source", problem_index, target_index, source),
                     demand
                     * _estimate_snapshot_latency(
                         snapshot,
-                        recovery_tokens=recovery_tokens,
+                        recovery_tokens=pricing_recovery,
                         factor_tokens=0,
-                        new_tokens=suffix_tokens,
+                        new_tokens=pricing_new_tokens,
                         state_loaded=source != 0,
+                        source_context_tokens=len(
+                            problem.nodes[source].prefix_tokens
+                        ),
                     )
                     + (demand * snapshot.state_load_ms if source != 0 else 0.0),
                 )
@@ -604,10 +678,11 @@ def _solve_latency_snapshot(
                 covered_tokens = 0
                 previous_cost = _estimate_snapshot_latency(
                     snapshot,
-                    recovery_tokens=recovery_tokens,
+                    recovery_tokens=pricing_recovery,
                     factor_tokens=0,
-                    new_tokens=suffix_tokens,
+                    new_tokens=pricing_new_tokens,
                     state_loaded=source != 0,
+                    source_context_tokens=len(problem.nodes[source].prefix_tokens),
                 )
                 for edge in _path_after(problem.nodes, source, target):
                     factor_var = factor_vars.get((problem_index, edge))
@@ -636,9 +711,10 @@ def _solve_latency_snapshot(
                     current_cost = _estimate_snapshot_latency(
                         snapshot,
                         recovery_tokens=recovery_tokens,
-                        factor_tokens=covered_tokens,
-                        new_tokens=suffix_tokens,
-                        state_loaded=source != 0,
+                    factor_tokens=covered_tokens,
+                    new_tokens=suffix_tokens,
+                    state_loaded=source != 0,
+                    source_context_tokens=len(problem.nodes[source].prefix_tokens),
                     )
                     # Contiguous use makes marginal costs telescope, including
                     # partial tails and nonmonotonic bucket costs.
@@ -1009,29 +1085,17 @@ def _evaluate_churn(problems, candidates, snapshot):
     total = 0.0
     for problem, candidate in zip(problems, candidates, strict=True):
         candidate_states = set(candidate.state_prefixes)
-        candidate_factors = set(candidate.factor_edges)
-        current_factors = set(problem.current_factor_edges)
-        page_groups = physical_factor_page_groups(
-            tuple(candidate_factors | current_factors)
+        added_pages, removed_pages = physical_factor_page_churn(
+            problem.current_factor_edges, candidate.factor_edges
         )
-        candidate_pages = {
-            group
-            for group in page_groups
-            if any(edge in candidate_factors for edge in group)
-        }
-        current_pages = {
-            group
-            for group in page_groups
-            if any(edge in current_factors for edge in group)
-        }
         total += sum(
             _state_admission(prefix, problem, snapshot) for prefix in candidate_states
         )
-        total += snapshot.factor_admission_ms * len(candidate_pages - current_pages)
+        total += snapshot.factor_admission_ms * added_pages
         total += snapshot.state_retirement_ms * len(
             problem.current_state_prefixes - candidate_states
         )
-        total += snapshot.factor_retirement_ms * len(current_pages - candidate_pages)
+        total += snapshot.factor_retirement_ms * removed_pages
     return total
 
 

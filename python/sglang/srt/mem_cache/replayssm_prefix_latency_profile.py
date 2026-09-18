@@ -6,6 +6,9 @@ import json
 from pathlib import Path
 
 from sglang.srt.mem_cache.replayssm_prefix_milp_protocol import (
+    ReplaySSMPairedRecomputeModel,
+    ReplaySSMPairedStateSourceModel,
+    ReplaySSMPartialStateSourceModel,
     ReplaySSMLatencyProfilePoint,
     ReplaySSMLatencyV3Model,
     ReplaySSMMILPClusterCandidate,
@@ -50,6 +53,9 @@ def load_replayssm_latency_v3_model(path: str) -> ReplaySSMLatencyV3Model:
     raw = payload.get("latency_v3")
     if not isinstance(raw, dict):
         raise TypeError("latency_v3 profile metadata is missing or invalid")
+    paired_raw = raw.get("paired_recompute_model")
+    state_source_raw = raw.get("paired_state_source_model")
+    partial_raw = raw.get("partial_state_source_model")
     return ReplaySSMLatencyV3Model(
         endpoint_state_ms=tuple(
             (int(suffix), float(latency))
@@ -79,9 +85,90 @@ def load_replayssm_latency_v3_model(path: str) -> ReplaySSMLatencyV3Model:
         ),
         execution_max_factor_tokens=int(raw.get("execution_max_factor_tokens", 0)),
         execution_recompute_ramp_tokens=int(raw.get("execution_recompute_ramp_tokens", 0)),
+        active_token_domain=bool(raw.get("active_token_domain", False)),
         state_admission_ms=raw.get("state_admission_ms"),
         factor_admission_ms=raw.get("factor_admission_ms"),
         state_backfill_ms=raw.get("state_backfill_ms"),
+        paired_recompute_model=(
+            None
+            if paired_raw is None
+            else ReplaySSMPairedRecomputeModel(
+                intercept_ms=float(paired_raw["intercept_ms"]),
+                context_ms_per_1024=float(paired_raw["context_ms_per_1024"]),
+                recompute_ms_per_64=float(paired_raw["recompute_ms_per_64"]),
+                active_ms_per_128=float(paired_raw["active_ms_per_128"]),
+                forced_bucket_ms=float(paired_raw["forced_bucket_ms"]),
+                min_context_tokens=int(paired_raw.get("min_context_tokens", 256)),
+                max_context_tokens=int(paired_raw.get("max_context_tokens", 1280)),
+                max_recompute_tokens=int(
+                    paired_raw.get("max_recompute_tokens", 128)
+                ),
+                max_new_tokens=int(paired_raw.get("max_new_tokens", 129)),
+            )
+        ),
+        paired_state_source_model=(
+            None
+            if state_source_raw is None
+            else ReplaySSMPairedStateSourceModel(
+                intercept_ms=float(state_source_raw["intercept_ms"]),
+                recompute_ms_per_256=float(
+                    state_source_raw["recompute_ms_per_256"]
+                ),
+                suffix_ms_per_1024=float(
+                    state_source_raw["suffix_ms_per_1024"]
+                ),
+                bucket_cross_ms=float(state_source_raw["bucket_cross_ms"]),
+                min_source_tokens=int(
+                    state_source_raw.get("min_source_tokens", 64)
+                ),
+                max_source_tokens=int(
+                    state_source_raw.get("max_source_tokens", 320)
+                ),
+                min_recovery_tokens=int(
+                    state_source_raw.get("min_recovery_tokens", 1)
+                ),
+                max_recovery_tokens=int(
+                    state_source_raw.get("max_recovery_tokens", 256)
+                ),
+                min_new_tokens=int(
+                    state_source_raw.get("min_new_tokens", 1053)
+                ),
+                max_new_tokens=int(
+                    state_source_raw.get("max_new_tokens", 2101)
+                ),
+                min_target_tokens=int(
+                    state_source_raw.get("min_target_tokens", 320)
+                ),
+                max_target_tokens=int(
+                    state_source_raw.get("max_target_tokens", 352)
+                ),
+            )
+        ),
+        partial_state_source_model=(
+            None
+            if partial_raw is None
+            else ReplaySSMPartialStateSourceModel(
+                recompute_ms_per_256=float(
+                    partial_raw["recompute_ms_per_256"]
+                ),
+                bucket_cross_ms=float(partial_raw["bucket_cross_ms"]),
+                min_source_tokens=int(
+                    partial_raw.get("min_source_tokens", 64)
+                ),
+                max_source_tokens=int(
+                    partial_raw.get("max_source_tokens", 320)
+                ),
+                max_recovery_tokens=int(
+                    partial_raw.get("max_recovery_tokens", 256)
+                ),
+                min_normal_tokens=int(
+                    partial_raw.get("min_normal_tokens", 1083)
+                ),
+                max_normal_tokens=int(
+                    partial_raw.get("max_normal_tokens", 2132)
+                ),
+            )
+        ),
     )
 
 
@@ -101,12 +188,19 @@ def latency_v3_execution_optimizations_match(model, server_args):
     contract = dict(model.execution_contract)
     return all(
         contract.get(key, "false") == json.dumps(bool(getattr(server_args, key, False)))
-        for key in ("enable_prefill_mha_graph", "enable_fp32_lm_head_weight_cache", "enable_prefill_factor_capture_graph")
+        for key in ("enable_prefill_mha_graph", "enable_fp32_lm_head_weight_cache", "enable_prefill_factor_capture_graph", "enable_prefill_state_capture_graph")
     )
 
 
 def validate_latency_v3_execution_contract(model, server_args):
     """A measured execution model must not silently price another runtime path."""
+    if (
+        getattr(server_args, "tp_size", 1) == 2
+        and getattr(server_args, "linear_replayssm_prefix_static_policy", None)
+        == "planner_v3_cluster_milp_authoritative"
+        and dict(model.execution_contract).get("tp_size") != "2"
+    ):
+        raise ValueError("TP2 authoritative recovery requires an explicit TP2 execution profile")
     if not latency_v3_execution_optimizations_match(model, server_args) and not (
         getattr(server_args, "linear_replayssm_prefix_static_policy", None)
         == "planner_v3_cluster_manual"

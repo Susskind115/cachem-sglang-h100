@@ -40,6 +40,7 @@ ScheduleBatch -> ForwardBatch
 import copy
 import dataclasses
 import logging
+import os
 import re
 import sys
 from array import array
@@ -63,6 +64,7 @@ from typing import (
 import msgspec
 import numpy as np
 import torch
+from sglang.srt.utils.nvtx_utils import scheduler_nvtx_method
 
 from sglang.srt.constrained.base_grammar_backend import BaseGrammarObject
 from sglang.srt.disaggregation.base import BaseKVSender
@@ -944,6 +946,7 @@ class Req(ReqDllmMixin):
         self.replayssm_factor_capture_edge: Optional[Any] = None
         self.replayssm_factor_capture_run: Any | None = None
         self.replayssm_seed_restore_source_length: Optional[int] = None
+        self.replayssm_seed_from_replay: bool = False
         self.replayssm_factor_capture_length: Optional[int] = None
         self.replayssm_factor_capture_start: int = 0
         self.replayssm_factor_capture_origin: Optional[Any] = None
@@ -1716,6 +1719,7 @@ class Req(ReqDllmMixin):
         self.replayssm_seed_track_endpoint = True
         self.replayssm_factor_capture_edge = None
         self.replayssm_seed_restore_source_length = None
+        self.replayssm_seed_from_replay = False
         self.replayssm_factor_capture_length = None
         self.replayssm_factor_capture_start = 0
         self.replayssm_factor_capture_origin = None
@@ -2391,6 +2395,7 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
                 )
             req.logprob_start_len = max(req.logprob_start_len, encoder_len)
 
+    @scheduler_nvtx_method("scheduler.prepare_extend")
     def prepare_for_extend(self):
         self.forward_mode = ForwardMode.EXTEND
         server_args = get_server_args()
@@ -2768,11 +2773,14 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
             track_seqlen=mamba_track_seqlen,
         )
 
+    @scheduler_nvtx_method("scheduler.seed_capture_prepare")
     def _replayssm_planner_seed_prepare_for_extend(
         self, req: Req, *, seq_len: int, prefix_len: int
     ) -> _MambaRadixCacheV2TrackEntry:
         req.replayssm_seed_restore_source_length = None
+        req.replayssm_seed_from_replay = False
         capture_source = None
+        cold_chunk_endpoint = False
         server_args = get_server_args()
         state_stride = (
             server_args.linear_replayssm_prefix_state_stride
@@ -2833,19 +2841,57 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
                 req.replayssm_segmented_factor_capture_edge = factor_edge
                 return _MambaRadixCacheV2TrackEntry(False, active_index, seq_len)
         if boundary is None:
+            observed_prefix = getattr(
+                getattr(runtime, "online_planner", None), "observed_prefix_length", None
+            )
+            history_length = (
+                observed_prefix(req.get_fill_ids(), req.extra_key)
+                if observed_prefix is not None
+                and getattr(server_args, "linear_replayssm_planner_seed_reuse_only", False)
+                else 0
+            )
             lexical_tokens = min(
-                int(req.replayssm_planner_lexical_matched_tokens), seq_len - 1
+                max(int(req.replayssm_planner_lexical_matched_tokens), history_length), seq_len - 1
             )
             lexical_boundary = lexical_tokens // state_stride * state_stride
             if lexical_boundary >= state_stride and lexical_boundary > prefix_len:
                 boundary = lexical_boundary
+            elif (
+                lexical_boundary >= state_stride
+                and getattr(server_args, "linear_replayssm_prefix_replay_state_capture", False)
+                and getattr(req, "extend_batch_idx", 1) == 1
+                and getattr(server_args, "linear_replayssm_planner_recovery_mode", "legacy") == "selected"
+                and (source := runtime.unavoidable_replay_capture_source(
+                    binding=binding, token_ids=req.get_fill_ids(), boundary=lexical_boundary
+                )) is not None
+            ):
+                boundary = lexical_boundary
+                capture_source = source
+                req.replayssm_seed_from_replay = True
         if boundary is None:
+            cold_chunk_endpoint = (
+                os.environ.get("SGLANG_REPLAYSSM_COLD_CHUNK_SEED") == "1"
+                and prefix_len == 0
+                and getattr(req, "extend_batch_idx", 1) == 1
+                and 0 < seq_len < len(getattr(req, "origin_input_ids", ()))
+                and seq_len % state_stride == 0
+                and seq_len % 64 == 0
+            )
+            if cold_chunk_endpoint:
+                boundary = seq_len
+                endpoint = True
+        if boundary is None:
+            if getattr(server_args, "linear_replayssm_planner_seed_reuse_only", False):
+                return _MambaRadixCacheV2TrackEntry(False, active_index, seq_len)
             boundary = replayssm_planner_seed_boundary(seq_len, state_stride)
             endpoint = True
         binding_length = -1 if binding is None else binding.node.token_length
-        if boundary is None or boundary <= binding_length or boundary <= prefix_len:
+        if boundary is None or (
+            not req.replayssm_seed_from_replay
+            and (boundary <= binding_length or boundary <= prefix_len)
+        ):
             return _MambaRadixCacheV2TrackEntry(False, active_index, seq_len)
-        if (boundary - prefix_len) % 64:
+        if capture_source is None and (boundary - prefix_len) % 64:
             if (
                 getattr(server_args, "linear_replayssm_planner_recovery_mode", "legacy")
                 != "selected"
@@ -2863,19 +2909,20 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
         if should_capture is not None and not should_capture(
             binding=binding, token_ids=req.get_fill_ids(), token_length=boundary
         ):
+            req.replayssm_seed_from_replay = False
             return _MambaRadixCacheV2TrackEntry(False, active_index, seq_len)
         track_index = self.req_to_token_pool.alloc_replayssm_seed_track_slot(req)
         if track_index is None:
+            req.replayssm_seed_from_replay = False
             return _MambaRadixCacheV2TrackEntry(False, active_index, seq_len)
         req.replayssm_seed_track_length = boundary
         req.replayssm_seed_restore_source_length = capture_source
         req.replayssm_seed_track_endpoint = endpoint
-        # An aligned non-final boundary must select the intermediate h checkpoint,
-        # not the request's final recurrent State.
+        # Interior boundaries select h; a cold chunk endpoint copies its final State.
         return _MambaRadixCacheV2TrackEntry(
             True,
             int(track_index.item()),
-            boundary + 1,
+            boundary if cold_chunk_endpoint else boundary + 1,
         )
 
     def _collect_deferred_mamba_cow_and_clear(self, reqs):
@@ -2969,6 +3016,7 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
             torch.cat(materialize_state_tensors) if materialize_state_tensors else None
         )
 
+    @scheduler_nvtx_method("scheduler.stage_logical_states")
     def _stage_replayssm_logical_states(self, reqs, incoming_tokens) -> None:
         """Keep supported logical rows lazy and materialize only local fallbacks."""
         logical_rows = [

@@ -8,13 +8,16 @@ import socket
 import subprocess
 import sys
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from multiprocessing.connection import Connection
 from pathlib import Path
 
 from sglang.srt.mem_cache.replayssm_prefix_milp_protocol import (
     ReplaySSMMILPPlanningResult,
     ReplaySSMMILPPlanningSnapshot,
+    ReplaySSMMILPPreparationRequest,
+    ReplaySSMMILPPreparedResult,
+    unpack_prepared_result,
     ReplaySSMMILPWorkerConfig,
 )
 
@@ -25,6 +28,10 @@ class ReplaySSMMILPWorkerTelemetry:
     ready_events: int = 0
     submitted: int = 0
     coalesced: int = 0
+    preparations_submitted: int = 0
+    preparations_coalesced: int = 0
+    preparations_completed: int = 0
+    last_prepare_ms: float = 0.0
     completed: int = 0
     errors: int = 0
     unexpected_exits: int = 0
@@ -55,6 +62,9 @@ class ReplaySSMMILPWorkerClient:
         self._connection = None
         self._process = None
         self._pending_snapshot: ReplaySSMMILPPlanningSnapshot | None = None
+        self._pending_preparation: ReplaySSMMILPPreparationRequest | None = None
+        self._preparation_requests = {}
+        self._preparation_sequence = 0
         self._restart_count = 0
         self._closed = False
         self._inflight_started: float | None = None
@@ -100,7 +110,7 @@ class ReplaySSMMILPWorkerClient:
         self._ensure_alive()
         self._dispatch_if_possible()
 
-    def poll(self) -> tuple[ReplaySSMMILPPlanningResult, ...]:
+    def poll(self, *, compact_preparations=False):
         if self._closed:
             return ()
         self._ensure_alive()
@@ -126,6 +136,16 @@ class ReplaySSMMILPWorkerClient:
                 )
                 self._inflight_started = None
                 results.append(result)
+            elif kind == "prepared":
+                self.telemetry.preparations_completed += 1
+                self.telemetry.last_prepare_ms = payload.prepare_ms
+                self.telemetry.inflight = False
+                self._inflight_started = None
+                request = self._preparation_requests.pop(payload.request_id, None)
+                if compact_preparations:
+                    results.append(payload)
+                elif request is not None:
+                    results.append(unpack_prepared_result(payload, request))
             elif kind == "error":
                 epoch, message = payload
                 self.telemetry.errors += 1
@@ -136,12 +156,32 @@ class ReplaySSMMILPWorkerClient:
                 self._inflight_started = None
             else:
                 raise RuntimeError(f"unknown MILP worker message: {kind}")
-        self._dispatch_if_possible()
+        # Let the runtime enqueue preparation before dispatching the next solve.
+        if not results or os.environ.get("SGLANG_REPLAYSSM_ASYNC_PREPARE") != "1":
+            self._dispatch_if_possible()
         return tuple(results)
 
     def invalidate_pending(self) -> None:
         self._pending_snapshot = None
+        self._pending_preparation = None
+        self._preparation_requests.clear()
         self.telemetry.pending = False
+
+    def submit_preparation(self, request) -> None:
+        if self._closed:
+            raise RuntimeError("MILP worker client is closed")
+        if self._pending_preparation is not None:
+            self.telemetry.preparations_coalesced += 1
+        if not request.request_id:
+            request = replace(request, request_id=self._preparation_sequence + 1)
+        self._preparation_sequence = max(self._preparation_sequence, request.request_id)
+        self._preparation_requests[request.request_id] = request
+        while len(self._preparation_requests) > 64:
+            self._preparation_requests.pop(next(iter(self._preparation_requests)))
+        self._pending_preparation = request
+        self.telemetry.pending = True
+        self._ensure_alive()
+        self._dispatch_if_possible()
 
     def internal_state(self) -> dict:
         return asdict(self.telemetry)
@@ -174,6 +214,8 @@ class ReplaySSMMILPWorkerClient:
             return
         self._closed = True
         self._pending_snapshot = None
+        self._pending_preparation = None
+        self._preparation_requests.clear()
         process = self._process
         connection = self._connection
         if process is not None and process.poll() is None:
@@ -212,15 +254,22 @@ class ReplaySSMMILPWorkerClient:
             not self.telemetry.ready
             or self.telemetry.suspended
             or self.telemetry.inflight
-            or self._pending_snapshot is None
+            or (self._pending_snapshot is None and self._pending_preparation is None)
             or self._connection is None
         ):
             return
-        snapshot = self._pending_snapshot
-        self._pending_snapshot = None
-        self.telemetry.pending = False
-        self._connection.send(("solve", snapshot))
-        self.telemetry.submitted += 1
+        if self._pending_preparation is not None:
+            snapshot = self._pending_preparation
+            self._pending_preparation = None
+            kind = "prepare"
+            self.telemetry.preparations_submitted += 1
+        else:
+            snapshot = self._pending_snapshot
+            self._pending_snapshot = None
+            kind = "solve"
+            self.telemetry.submitted += 1
+        self.telemetry.pending = self._pending_snapshot is not None or self._pending_preparation is not None
+        self._connection.send((kind, snapshot))
         self.telemetry.inflight = True
         self._inflight_started = time.monotonic()
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import time
 from array import array
 from collections.abc import Iterable
@@ -861,6 +862,8 @@ class ReplaySSMPrefixRuntime:
                 dram_state_pool=self._dram_state_pool,
                 dram_factor_pool=self._dram_factor_pool,
             )
+            if os.environ.get("SGLANG_REPLAYSSM_WARM_FACTOR_RUN") == "1":
+                self._executor.warmup_factor_run()
 
     @property
     def state_capacity(self) -> int:
@@ -894,10 +897,16 @@ class ReplaySSMPrefixRuntime:
         )
         budget = self.physical_budget
         if budget is not None and budget.persistent_factor_pages:
-            return (
-                budget.persistent_factor_reserved_bytes
-                // budget.persistent_factor_pages
+            reserved_bytes = getattr(
+                budget,
+                "persistent_factor_reserved_bytes",
+                None,
             )
+            if reserved_bytes is not None:
+                return reserved_bytes // budget.persistent_factor_pages
+            # Older test doubles and lightweight callers provide only the page
+            # count; derive the reserved-byte estimate from resident payloads.
+            return payload_bytes
         return payload_bytes
 
     @property
@@ -1131,6 +1140,20 @@ class ReplaySSMPrefixRuntime:
         attach(controller)
         return True
 
+    def unavoidable_replay_capture_source(self, *, binding, token_ids, boundary):
+        """Copy a checkpoint during an already-required replay, without discarding Factors."""
+        if binding is None or not 0 < boundary <= binding.node.token_length:
+            return None
+        if self.has_state_binding(binding):
+            return None
+        candidate = self.ready_latency_candidate(binding, token_ids[:binding.node.token_length])
+        if candidate is None or candidate.factor_edges:
+            return None
+        source = max((len(prefix) for prefix in candidate.state_prefixes), default=0)
+        if not 0 < source < boundary or source % 64 or boundary % 64:
+            return None
+        return source
+
     def aligned_forward_capture_source(self, *, binding, token_ids, boundary):
         """Find a READY aligned ancestor for a strictly future State capture."""
         if binding is None or boundary <= binding.node.token_length:
@@ -1230,7 +1253,7 @@ class ReplaySSMPrefixRuntime:
             return None
         prepared = prepare_swap(layout=layout, node=node)
         if prepared is None:
-            return None
+            return self._capture_after_seed_pressure(layout, node, active_slot)
         revised_layout, victim = prepared
         victim_records = tuple(
             record
@@ -1265,6 +1288,38 @@ class ReplaySSMPrefixRuntime:
         if commit_swap is not None:
             commit_swap(layout=revised_layout, victim=victim)
         return payload
+
+    def _capture_after_seed_pressure(self, layout, node, active_slot):
+        if os.environ.get("SGLANG_REPLAYSSM_SEED_PRESSURE_RECLAIM") != "1":
+            return None
+        planner = self.online_planner
+        candidates = getattr(planner, "seed_pressure_candidates", None)
+        if candidates is None:
+            return None
+        for old_layout, binding in candidates(layout.namespace):
+            records = tuple(record for record in self.snapshot().records
+                if record.handle.kind == ReplaySSMReplicaKind.STATE
+                and record.handle.tier == ReplaySSMReplicaTier.HBM
+                and record.logical_id == binding.node and record.compatibility == binding.compatibility)
+            if len(records) != 1 or self._catalog.reader_count(records[0].handle):
+                continue
+            if self._state_pool.ref_counts(records[0].payload) != (1, 0):
+                continue
+            retirement = self.retire_radix_state_bindings((binding,))
+            if not retirement.complete:
+                continue
+            states = dict(old_layout.state_replicas)
+            states.pop(binding.node)
+            revised = replace(old_layout, epoch=self.allocate_plan_epoch(), state_replicas=states,
+                endpoint_states=frozenset(old_layout.endpoint_states - {binding.node}))
+            self.reconcile(revised)
+            planner.on_seed_pressure_retired(binding)
+            capture = self.capture_endpoint_state if node in layout.endpoint_states else self.capture_state
+            payload = capture(node=node, compatibility=layout.compatibility, active_slot=active_slot)
+            if payload is None:
+                raise RuntimeError("Unshared seed retirement did not free a State frame")
+            return payload
+        return None
 
     def capture_seed_state(
         self,
@@ -1885,8 +1940,6 @@ class ReplaySSMPrefixRuntime:
         if node(tokens) != binding.node:
             return None
         snapshot = self._catalog.snapshot()
-        if len(snapshot.records) > 256:
-            return None
         start_node, stop_node = node(source), node(stop)
         records = []
         if source:
@@ -1918,10 +1971,19 @@ class ReplaySSMPrefixRuntime:
             ]
         cursor = start_node
         factor_records = []
+        factors_by_parent = {}
+        for record in snapshot.records:
+            if (
+                record.handle.kind == ReplaySSMReplicaKind.FACTOR
+                and record.handle.tier == ReplaySSMReplicaTier.HBM
+                and record.compatibility == binding.compatibility
+                and record.logical_id.parent.namespace == binding.node.namespace
+            ):
+                factors_by_parent.setdefault(record.logical_id.parent, []).append(record)
         while cursor != stop_node:
             candidates = [
                 record
-                for record in snapshot.records
+                for record in factors_by_parent.get(cursor, ())
                 if record.handle.kind == ReplaySSMReplicaKind.FACTOR
                 and record.handle.tier == ReplaySSMReplicaTier.HBM
                 and record.compatibility == binding.compatibility
@@ -1983,7 +2045,7 @@ class ReplaySSMPrefixRuntime:
         )
 
         snapshot = self._catalog.snapshot()
-        if len(snapshot.records) > 256 or len(token_ids) > 32768:
+        if len(token_ids) > 32768:
             return None
         tokens = tuple(token_ids)
         if len(tokens) != binding.node.token_length:
@@ -2007,8 +2069,6 @@ class ReplaySSMPrefixRuntime:
                 nodes.add(record.logical_id)
             else:
                 nodes.update((record.logical_id.parent, record.logical_id.child))
-        if len(nodes) > 64:
-            return None
         payload = memoryview(array("q", tokens)).cast("B")
         hashes = {
             length: hashlib.sha256(payload[: length * 8]).hexdigest()
@@ -2019,6 +2079,9 @@ class ReplaySSMPrefixRuntime:
         valid = {
             node for node in nodes if hashes.get(node.token_length) == node.prefix_hash
         }
+        # Bound only this request's path; unrelated resident branches are harmless.
+        if len(valid) > 256:
+            return None
         states, factors = [], []
         for record in records:
             node = record.logical_id
@@ -2138,6 +2201,7 @@ class ReplaySSMPrefixRuntime:
         recipient = request.selected_recovery_diagnostic_recipient
         if recipient is None:
             return
+        info["state_capture_from_replay"] = bool(getattr(recipient, "replayssm_seed_from_replay", False))
         recipient.replayssm_selected_recovery_info = info
         if recipient.customized_info is None:
             recipient.customized_info = {}

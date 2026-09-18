@@ -101,6 +101,7 @@ class SchedulerRequestReceiver:
 
         return recv_reqs
 
+    @scheduler_nvtx_method("scheduler.pull_raw_requests")
     def _pull_raw_reqs(self) -> Optional[List]:
         if self.ps.pp_rank == 0:
             if self.ps.attn_tp_rank == 0 and self.ps.attn_cp_rank == 0:
@@ -150,6 +151,7 @@ class SchedulerRequestReceiver:
                 recv_reqs = None
         return recv_reqs
 
+    @scheduler_nvtx_method("scheduler.broadcast_requests")
     def _broadcast_reqs_across_ranks(self, recv_reqs: Optional[List]) -> List:
         if get_parallel().enable_dp_attention:
             if self.ps.attn_tp_rank == 0 and self.ps.attn_cp_rank == 0:

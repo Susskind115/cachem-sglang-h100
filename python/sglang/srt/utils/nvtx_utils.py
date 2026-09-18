@@ -18,14 +18,16 @@ A span has two independent emitters:
 * ``record_function`` -- emitted whenever a torch profiler is active, so spans
   show up in torch/Perfetto traces for free (no env, no extra package).
 * ``nvtx`` range -- emitted only when the caller opts in via ``nvtx_enabled``
-  (wired to a per-subsystem ``SGLANG_ENABLE_NVTX_*`` gate) and the ``nvtx``
-  package is importable, for Nsight Systems timelines.
+  (wired to a per-subsystem ``SGLANG_ENABLE_NVTX_*`` gate). An explicit
+  ``SGLANG_NVTX_TORCH_FALLBACK`` opt-in permits PyTorch's NVTX bindings when
+  the external ``nvtx`` package is unavailable.
 
 Decoupling the two lets every annotation site -- scheduler stages, batch-overlap
 ops, and the speculative-decoding / forward spans -- share one primitive.
 """
 
 import logging
+import os
 from contextlib import ExitStack, contextmanager, nullcontext
 from functools import partial, wraps
 from typing import Optional
@@ -40,14 +42,30 @@ _SCHEDULER_NVTX = envs.SGLANG_ENABLE_NVTX_SCHEDULER.get()
 _OPERATIONS_NVTX = envs.SGLANG_ENABLE_NVTX_OPERATIONS.get()
 
 _nvtx_module = None
+
+
+class _TorchNVTX:
+    @staticmethod
+    @contextmanager
+    def annotate(message, color=None):
+        torch.cuda.nvtx.range_push(message)
+        try:
+            yield
+        finally:
+            torch.cuda.nvtx.range_pop()
+
+
 if _SCHEDULER_NVTX or _OPERATIONS_NVTX:
     try:
         import nvtx as _nvtx_module  # type: ignore
     except ImportError:
-        logger.warning(
-            "An SGLANG_ENABLE_NVTX_* flag is set, but the `nvtx` package is "
-            "missing. NVTX markers are disabled; torch profiler spans still emit."
-        )
+        if os.environ.get("SGLANG_NVTX_TORCH_FALLBACK") == "1":
+            _nvtx_module = _TorchNVTX
+        else:
+            logger.warning(
+                "An SGLANG_ENABLE_NVTX_* flag is set, but the `nvtx` package is "
+                "missing. NVTX markers are disabled; torch profiler spans still emit."
+            )
 
 NVTX_AVAILABLE = _nvtx_module is not None
 # Per-subsystem nvtx gates: emit nvtx ranges only when the flag is set AND the

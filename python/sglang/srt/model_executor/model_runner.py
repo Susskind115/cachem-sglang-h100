@@ -216,7 +216,7 @@ from sglang.srt.utils import (
 )
 from sglang.srt.utils.device_timer import device_timer_ctx
 from sglang.srt.utils.nvtx_pytorch_hooks import PytHooks
-from sglang.srt.utils.nvtx_utils import profile_range
+from sglang.srt.utils.nvtx_utils import profile_range, scheduler_nvtx_method
 from sglang.srt.utils.offloader import (
     create_offloader_from_server_args,
     get_offloader,
@@ -1486,6 +1486,7 @@ class ModelRunner:
             forward_batch.out_cache_loc = previous
             allocator.free(scratch)
 
+    @scheduler_nvtx_method("scheduler.model_forward")
     def forward(
         self,
         forward_batch: ForwardBatch,
@@ -2006,13 +2007,25 @@ class ModelRunner:
             return
         if not forward_batch.forward_mode.is_extend():
             raise RuntimeError("ReplaySSM prefix restore requires an extend batch")
-        if self.server_args.pp_size != 1 or self.server_args.tp_size != 1:
-            raise RuntimeError(
-                "ReplaySSM prefix recompute currently supports single-GPU execution"
-            )
         runtime = getattr(self.req_to_token_pool, "replayssm_prefix_runtime", None)
         if runtime is None:
             raise RuntimeError("ReplaySSM prefix restore runtime is not initialized")
+        coordinated_local_restore = (
+            self.server_args.tp_size == 2
+            and getattr(runtime.online_planner, "tp_control", None) is not None
+            and all(
+                step.mode.value != "recompute"
+                for request in requests for step in request.execution.program.steps
+            )
+            and not any(
+                request.async_factor_initial or request.direct_factor_spans or request.factor_native_spans
+                for request in requests
+            )
+        )
+        if self.server_args.pp_size != 1 or (
+            self.server_args.tp_size != 1 and not coordinated_local_restore
+        ):
+            raise RuntimeError("ReplaySSM TP2 restore requires coordinated State/Factor steps; model recompute must use mixed extend")
         ModelRunner._reap_replayssm_async_factor_restores(self)
 
         for request in requests:
@@ -2213,6 +2226,7 @@ class ModelRunner:
         # when structured output (grammar) is used.
         sampling_info.grammar_mask = None
 
+    @scheduler_nvtx_method("scheduler.sample")
     def sample(
         self,
         logits_output: LogitsProcessorOutput,

@@ -20,6 +20,7 @@ from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, List, Optional, Tuple
 
 import torch
+from sglang.srt.utils.nvtx_utils import scheduler_nvtx_method
 
 from sglang.srt.distributed import get_pp_group, get_world_group
 from sglang.srt.distributed.parallel_state_wrapper import ParallelState
@@ -560,6 +561,7 @@ class TpModelWorker(BaseTpWorker):
             can_run_cuda_graph=can_run_cuda_graph,
         )
 
+    @scheduler_nvtx_method("scheduler.worker_generation")
     def forward_batch_generation(
         self,
         batch: Optional[ScheduleBatch],
@@ -587,6 +589,14 @@ class TpModelWorker(BaseTpWorker):
             assert (
                 capture_hidden_mode is None
             ), "capture_hidden_mode override requires a ScheduleBatch input"
+
+        runtime = getattr(self.model_runner.req_to_token_pool, "replayssm_prefix_runtime", None)
+        planner = None if runtime is None else runtime.online_planner
+        control = None if planner is None else getattr(planner, "tp_control", None)
+        if control is not None and forward_batch.forward_mode.is_extend():
+            from sglang.srt.mem_cache.replayssm_prefix_tp import validate_forward_plan
+
+            validate_forward_plan(control, forward_batch)
 
         # Deprecated kwarg: pre-planners mark the batch themselves now.
         forward_batch.apply_deprecated_skip_attn_backend_init(skip_attn_backend_init)

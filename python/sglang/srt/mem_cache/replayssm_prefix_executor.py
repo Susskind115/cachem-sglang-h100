@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Protocol
@@ -79,6 +81,33 @@ class ReplaySSMMixedRestoreExecutor:
         self.dram_state_pool = dram_state_pool
         self.dram_factor_pool = dram_factor_pool
         self._factor_fold = factor_fold
+
+    def warmup_factor_run(self) -> None:
+        if self._factor_fold is not None or not self.state_pool.active_temporal.is_cuda:
+            return
+        from sglang.kernels.ops.attention.fla.replayssm_factor_recovery import (
+            recover_replayssm_factor_run_all_layers,
+        )
+
+        started = time.perf_counter()
+        # Slot zero exits before any pool access. Use real strides and metadata
+        # offsets to cover scalar-one and alignment specializations at startup.
+        for count in range(1, 18):
+            metadata = torch.zeros(1 + 3 * count, dtype=torch.int32, device=self.factor_d.device)
+            recover_replayssm_factor_run_all_layers(
+                checkpoint_state=self.state_pool.active_temporal,
+                d_cache=self.factor_d, k_cache=self.factor_k, g_cache=self.factor_g,
+                state_indices=metadata[:1],
+                factor_page_indices=metadata[1:1+count],
+                factor_offsets=metadata[1+count:1+2*count],
+                factor_lengths=metadata[1+2*count:],
+                dot_dtype=torch.float32,
+            )
+        torch.cuda.synchronize(self.factor_d.device)
+        logging.getLogger(__name__).info(
+            "ReplaySSM Factor run warmup: 17 metadata signatures, %.3f s, pool contents unchanged",
+            time.perf_counter() - started,
+        )
 
     def execute(
         self,
@@ -426,16 +455,20 @@ class ReplaySSMMixedRestoreExecutor:
             recover_replayssm_factor_run_all_layers,
         )
 
-        state_indices = torch.tensor([active_slot], dtype=torch.long, device=device)
-        pages = torch.tensor(
-            [span.page_id for span in spans], dtype=torch.int32, device=device
+        # Upload one small metadata block; the views preserve the ordered run.
+        count = len(spans)
+        metadata = torch.tensor(
+            [active_slot]
+            + [span.page_id for span in spans]
+            + [span.offset for span in spans]
+            + [span.length for span in spans],
+            dtype=torch.int32,
+            device=device,
         )
-        offsets = torch.tensor(
-            [span.offset for span in spans], dtype=torch.int32, device=device
-        )
-        lengths = torch.tensor(
-            [span.length for span in spans], dtype=torch.int32, device=device
-        )
+        state_indices = metadata[:1]
+        pages = metadata[1 : 1 + count]
+        offsets = metadata[1 + count : 1 + 2 * count]
+        lengths = metadata[1 + 2 * count :]
         recover_replayssm_factor_run_all_layers(
             checkpoint_state=self.state_pool.active_temporal,
             d_cache=self.factor_d,

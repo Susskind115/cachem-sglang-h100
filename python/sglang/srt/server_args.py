@@ -1865,6 +1865,11 @@ class ServerArgs:
         "Capture ordinary dense-State Qwen3.5 GDN inside breakable prefill graphs (experimental, CUDA TP1).",
         NS("exec.graph"),
     ] = False
+    enable_prefill_state_capture_graph: A[
+        bool,
+        "Capture FP32 prefix States with stable single-request GDN Graph metadata.",
+        NS("exec.mamba"),
+    ] = False
     enable_prefill_factor_capture_graph: A[
         bool,
         "Capture planned Factor pages inside ordinary BS1 GDN prefill graphs.",
@@ -2822,6 +2827,26 @@ class ServerArgs:
     linear_replayssm_planner_horizon_hits: A[
         float, "Expected future chain entries used by PlanAcceptance.", NS("exec.mamba")
     ] = 32.0
+    linear_replayssm_planner_state_only: A[
+        bool,
+        "Restrict online placement to States while retaining the full shared HBM budget.",
+        NS("exec.mamba"),
+    ] = False
+    linear_replayssm_planner_seed_reuse_only: A[
+        bool,
+        "Bootstrap States only at observed shared prefixes or explicit planner targets.",
+        NS("exec.mamba"),
+    ] = False
+    linear_replayssm_planner_milp_seed_bootstrap: A[
+        bool,
+        "Use probationary States only before MILP actuation, without legacy greedy Factor placement.",
+        NS("exec.mamba"),
+    ] = False
+    linear_replayssm_prefix_replay_state_capture: A[
+        bool,
+        "Capture aligned States inside an unavoidable State-only replay prefix.",
+        NS("exec.mamba"),
+    ] = False
     linear_replayssm_planner_max_restore_tokens: A[
         Optional[int],
         "SLA maximum recurrent restore distance, independent of DP search window.",
@@ -4711,21 +4736,36 @@ class ServerArgs:
         self._apply_deepep_adjustments()
         self._apply_cuda_graph_disaggregation_roles()
         self._validate_cuda_graph_config()
+        if getattr(self, "enable_prefill_state_capture_graph", False) and (
+            not self.enable_prefill_gdn_graph
+            or not self.linear_replayssm_prefix_fp32_checkpoints
+            or not self.enable_linear_replayssm_prefix_runtime
+            or self.mamba_cache_chunk_size != 64
+            or (self.max_running_requests != 1 and getattr(self, "prefill_max_requests", None) != 1)
+            or getattr(self, "enable_mixed_chunk", False)
+        ):
+            raise ValueError("State capture Graph requires FP32 prefix checkpoints, GDN Graph and single-request prefill")
         if getattr(self, "enable_prefill_factor_capture_graph", False) and (
             not self.enable_prefill_gdn_graph
             or self.linear_replayssm_cache_len != 16
             or not self.enable_linear_replayssm_prefix_runtime
             or not self.linear_replayssm_chunk_factor_capture
             or self.linear_replayssm_canonical_factor_groups
-            or self.max_running_requests != 1
+            or (
+                self.max_running_requests != 1
+                and getattr(self, "prefill_max_requests", None) != 1
+            )
+            or getattr(self, "enable_mixed_chunk", False)
         ):
             raise ValueError("Factor capture Graph requires BS1 ordinary Planner chunk capture and GDN Graph")
         if getattr(self, "enable_prefill_mha_graph", False) and (
-            not self.enable_prefill_gdn_graph or self.max_running_requests != 1
+            not self.enable_prefill_gdn_graph
+            or (self.max_running_requests != 1 and getattr(self, "prefill_max_requests", None) != 1)
+            or getattr(self, "enable_mixed_chunk", False)
         ):
             raise ValueError(
                 "prefill MHA graph currently requires prefill GDN graph "
-                "and --max-running-requests 1"
+                "and single-request prefill (--prefill-max-requests 1), without mixed chunks"
             )
         if getattr(self, "enable_fp32_lm_head_weight_cache", False) and (
             not self.enable_fp32_lm_head
@@ -4741,7 +4781,7 @@ class ServerArgs:
             )
         if getattr(self, "enable_prefill_gdn_graph", False) and (
             self.device != "cuda"
-            or self.tp_size != 1
+            or self.tp_size not in (1, 2)
             or self.ep_size != 1
             or self.pp_size != 1
             or self.dp_size != 1
@@ -4760,12 +4800,12 @@ class ServerArgs:
             or self.cuda_graph_config.prefill.backend != Backend.BREAKABLE
         ):
             raise ValueError(
-                "prefill GDN graph requires CUDA unquantized TP1/EP1/PP1/DP1, "
+                "prefill GDN graph requires CUDA unquantized TP1/TP2, EP1/PP1/DP1, "
                 "non-deterministic breakable prefill, MoE padding mask, no overlap scheduling/LoRA/speculative/compile"
             )
         if self.enable_prefill_moe_padding_mask and (
             self.device != "cuda"
-            or self.tp_size != 1
+            or self.tp_size not in (1, 2)
             or self.ep_size != 1
             or self.pp_size != 1
             or self.dp_size != 1
@@ -4780,7 +4820,7 @@ class ServerArgs:
         ):
             raise ValueError(
                 "prefill MoE padding mask requires CUDA unquantized non-deterministic "
-                "breakable Graph, Triton, TP1/EP1/PP1/DP1, no LoRA/speculative/compile"
+                "breakable Graph, Triton, TP1/TP2, EP1/PP1/DP1, no LoRA/speculative/compile"
             )
         # Warn on the final resolved config (not inside the compat cascade —
         # that path is skipped when the user explicitly sets the backend,
@@ -6871,7 +6911,8 @@ class ServerArgs:
             if capture_pages > 1 and (
                 not self.linear_replayssm_chunk_factor_capture
                 or self.linear_replayssm_canonical_factor_groups
-                or self.max_running_requests != 1
+                or (self.max_running_requests != 1 and getattr(self, "prefill_max_requests", None) != 1)
+                or getattr(self, "enable_mixed_chunk", False)
                 or self.linear_attn_prefill_backend != "triton"
                 or self.linear_replayssm_cache_len != 16
             ):
@@ -7091,12 +7132,15 @@ class ServerArgs:
             or not self.enable_linear_replayssm_mixed_prefix_extend
             or self.linear_replayssm_canonical_factor_groups
             or self.enable_linear_replayssm_prefix_dram
-            or self.tp_size != 1
+            or self.tp_size not in (1, 2)
+            or self.ep_size != 1
+            or self.dp_size != 1
+            or self.enable_dp_attention
             or self.pp_size != 1
             or not self.disable_overlap_schedule
         ):
             raise ValueError(
-                "selected recovery requires latency_v3, HBM-only manual/authoritative placement, mixed execution and non-overlap TP1/PP1"
+                "selected recovery requires latency_v3, HBM-only manual/authoritative placement, mixed execution and non-overlap TP1/TP2, EP1/DP1/PP1"
             )
         if self.linear_replayssm_planner_recovery_probe and (
             self.linear_replayssm_prefix_static_policy != "planner_v3_cluster_manual"

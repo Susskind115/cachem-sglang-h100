@@ -1202,6 +1202,9 @@ class Scheduler(
         hbm_budget = min(
             hbm_budget, hbm_state_budget + hbm_factor_budget, runtime.planner_hbm_capacity_bytes
         )
+        if getattr(args, "linear_replayssm_planner_state_only", False):
+            # Retain physical packing capacity, including State alignment overhead.
+            hbm_factor_budget = 0
         dram_state_budget = (
             runtime.dram_state_capacity * runtime.state_replica_bytes
         )
@@ -1265,6 +1268,7 @@ class Scheduler(
                 "milp_authoritative": policy
                 == "planner_v3_cluster_milp_authoritative",
                 "manual_candidate": manual_candidate,
+                "bootstrap_greedy": not args.linear_replayssm_planner_milp_seed_bootstrap,
             }
             if policy
             in (
@@ -1276,6 +1280,12 @@ class Scheduler(
             )
             else {}
         )
+        if self.ps.tp_size > 1 and policy.startswith("planner_v3_cluster"):
+            from sglang.srt.mem_cache.replayssm_prefix_tp import ReplaySSMTPControl
+
+            planner_extra["tp_control"] = ReplaySSMTPControl(
+                self.tp_cpu_group, self.tp_group.ranks[0]
+            )
         planner = planner_type(
             runtime=runtime,
             compatibility=compatibility,
@@ -3392,6 +3402,7 @@ class Scheduler(
         res = min(res, self.req_to_token_pool.available_size())
         return res
 
+    @scheduler_nvtx_method("scheduler.new_prefill_batch")
     def get_new_batch_prefill(self, running_batch: ScheduleBatch) -> NextBatchPlan:
         prefill_delayer_single_pass = None
         if self.prefill_delayer:
@@ -3885,8 +3896,15 @@ class Scheduler(
             if on_scheduler_busy is not None:
                 on_scheduler_busy()
             poll_async = getattr(self.replayssm_online_planner, "poll_async", None)
-            if poll_async is not None:
+            tp_control = getattr(self.replayssm_online_planner, "tp_control", None)
+            if tp_control is not None and batch.forward_mode.is_extend():
+                self.replayssm_online_planner.validate_tp_state("before_poll")
+            if poll_async is not None and (
+                tp_control is None or batch.forward_mode.is_extend()
+            ):
                 poll_async()
+            if tp_control is not None and batch.forward_mode.is_extend():
+                self.replayssm_online_planner.validate_tp_state("after_poll")
         batch.forward_iter = self.forward_ct
         batch.launch_ts = time.monotonic()
         batch.after_idle_gap = self._sched_idled

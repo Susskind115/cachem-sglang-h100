@@ -1,4 +1,5 @@
 import copy
+import os
 from dataclasses import dataclass
 from typing import Optional, Tuple, Union
 
@@ -99,6 +100,17 @@ def _capture_replayssm_conv_decode(
     conv_inputs = layer_cache.replayssm_conv_inputs
     base_conv = layer_cache.replayssm_base_conv
     if conv_inputs is None:
+        return
+    if os.environ.get("SGLANG_REPLAYSSM_FUSED_CONV_DECODE") == "1":
+        from sglang.srt.model_executor.gdn_decode_conv_capture import capture_decode_conv
+
+        capture_decode_conv(
+            layer_cache=layer_cache, raw_mixed_qkv=raw_mixed_qkv,
+            page_indices=page_indices, write_pos=write_pos,
+            conv_states=conv_states, conv_indices=conv_indices,
+            logical_conv_states=logical_conv_states, logical_conv_indices=logical_conv_indices,
+            logical_mask=logical_mask,
+        )
         return
     pages = page_indices.to(torch.long).clamp(0, conv_inputs.shape[0] - 1)
     positions = write_pos.to(torch.long).clamp(0, conv_inputs.shape[-1] - 1)

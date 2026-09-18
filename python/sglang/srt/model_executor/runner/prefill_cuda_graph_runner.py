@@ -301,6 +301,9 @@ class PrefillCudaGraphRunner(BaseCudaGraphRunner):
         self.enable_prefill_mha_graph = getattr(
             model_runner.server_args, "enable_prefill_mha_graph", False
         )
+        self.enable_prefill_state_capture_graph = getattr(
+            model_runner.server_args, "enable_prefill_state_capture_graph", False
+        )
         if getattr(self, "enable_prefill_mha_graph", False):
             from sglang.srt.layers.attention.flashinfer_backend import (
                 FlashInferAttnBackend,
@@ -341,11 +344,11 @@ class PrefillCudaGraphRunner(BaseCudaGraphRunner):
 
             backend = getattr(model_runner.attn_backend, "linear_attn_backend", None)
             if model_runner.dtype != torch.bfloat16 or any(
-                bucket not in (16, 32, 64, 128, 256)
+                bucket not in (16, 32, 64, 128, 256, 512, 1024, 2048, 4096)
                 for bucket in self.capture_num_tokens
             ):
                 raise ValueError(
-                    "prefill GDN graph supports BF16 and token buckets 16/32/64/128/256"
+                    "prefill GDN graph supports BF16 and token buckets 16 through 4096 in powers of two"
                 )
             if not isinstance(backend, GDNAttnBackend) or self.quant_config is not None:
                 raise ValueError("prefill GDN graph requires an unquantized GDN model")
@@ -356,6 +359,7 @@ class PrefillCudaGraphRunner(BaseCudaGraphRunner):
             self.gdn_graph_max_requests = min(
                 self.max_bs,
                 model_runner.server_args.max_running_requests or self.max_bs,
+                getattr(model_runner.server_args, "prefill_max_requests", None) or self.max_bs,
                 4,
             )
             for bucket in self.capture_num_tokens:
@@ -365,6 +369,7 @@ class PrefillCudaGraphRunner(BaseCudaGraphRunner):
                         model_runner.server_args.linear_replayssm_prefix_capture_max_pages
                         if self.enable_prefill_factor_capture_graph else 0
                     ),
+                    state_capture=self.enable_prefill_state_capture_graph,
                 )
                 self.gdn_graph_metadata[bucket] = metadata
                 self.gdn_graph_stats["metadata_bytes"] += sum(
@@ -1230,6 +1235,8 @@ class PrefillCudaGraphRunner(BaseCudaGraphRunner):
         )
 
     def can_run_graph(self, forward_batch: ForwardBatch) -> bool:
+        if getattr(forward_batch, "replayssm_diagnostic_force_eager", False):
+            return False
         if (
             getattr(self, "enable_prefill_mha_graph", False)
             and forward_batch.batch_size != 1
@@ -1243,6 +1250,7 @@ class PrefillCudaGraphRunner(BaseCudaGraphRunner):
             reason = gdn_graph_ineligible_reason(
                 forward_batch, self.gdn_graph_max_requests,
                 allow_factor_capture=getattr(self, "enable_prefill_factor_capture_graph", False),
+                allow_state_capture=getattr(self, "enable_prefill_state_capture_graph", False),
             )
             if reason:
                 counts = self.gdn_graph_stats["fallbacks"]
@@ -1800,6 +1808,9 @@ class PrefillCudaGraphRunner(BaseCudaGraphRunner):
                     self.model_runner.attn_backend.linear_attn_backend.forward_metadata.replayssm_factor_page_indices
                     if forward_batch.mamba_factor_capture_tokens is not None else None
                 ),
+                track_mask=forward_batch.mamba_track_mask,
+                track_indices=forward_batch.mamba_track_indices,
+                track_seqlens=forward_batch.mamba_track_seqlens,
             )
             static_forward_batch.gdn_prefill_graph_metadata = metadata
 

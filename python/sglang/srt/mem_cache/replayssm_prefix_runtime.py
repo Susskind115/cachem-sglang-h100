@@ -388,6 +388,7 @@ class ReplaySSMReplicaCatalog:
         self._release_payload = release_payload
         self._generation = [0] * (capacity + 1)
         self._epoch = 0
+        self._snapshot_cache: ReplaySSMReplicaSnapshot | None = None
         self._records: list[ReplaySSMReplicaRecord | None] = [None] * (capacity + 1)
         self._cache_owned = [False] * (capacity + 1)
         self._reader_refs = [0] * (capacity + 1)
@@ -402,16 +403,20 @@ class ReplaySSMReplicaCatalog:
         return self._epoch
 
     def snapshot(self) -> ReplaySSMReplicaSnapshot:
+        if self._snapshot_cache is not None:
+            return self._snapshot_cache
         records = tuple(
             record
             for slot, record in enumerate(self._records)
             if slot and record is not None and self._cache_owned[slot]
         )
-        return ReplaySSMReplicaSnapshot(epoch=self._epoch, records=records)
+        self._snapshot_cache = ReplaySSMReplicaSnapshot(epoch=self._epoch, records=records)
+        return self._snapshot_cache
 
     def clear(self) -> None:
         if any(self._reader_refs):
             raise RuntimeError("cannot clear replica catalog with active readers")
+        self._snapshot_cache = None
         for slot in range(1, self.capacity + 1):
             if self._records[slot] is not None:
                 self._reclaim(slot)
@@ -450,6 +455,7 @@ class ReplaySSMReplicaCatalog:
             for slot in sorted(retire_slots)
             if self._records[slot] is not None and self._cache_owned[slot]
         )
+        self._snapshot_cache = None
         for slot in sorted(retire_slots):
             self._retire_slot(slot)
         for slot in reusable:

@@ -5,7 +5,7 @@ from dataclasses import dataclass
 import torch
 
 
-def gdn_graph_ineligible_reason(batch, max_requests, allow_factor_capture=False):
+def gdn_graph_ineligible_reason(batch, max_requests, allow_factor_capture=False, allow_state_capture=False):
     if not batch.forward_mode.is_extend() or batch.spec_info is not None:
         return "forward_mode"
     if batch.batch_size > max_requests:
@@ -25,7 +25,8 @@ def gdn_graph_ineligible_reason(batch, max_requests, allow_factor_capture=False)
     if getattr(batch, "replayssm_prefix_recompute", False):
         return "standalone_recompute"
     if batch.mamba_track_mask is not None and bool(batch.mamba_track_mask.any()):
-        return "state_tracking"
+        if not allow_state_capture or batch.batch_size != 1:
+            return "state_tracking"
     lengths = batch.extend_seq_lens_cpu
     if (
         lengths is None
@@ -56,11 +57,14 @@ class GDNPrefillGraphMetadata:
     chunk_offsets: torch.Tensor
     output_chunk_indices: torch.Tensor
     capture_pages: torch.Tensor | None = None
+    track_params: torch.Tensor | None = None
 
     @classmethod
-    def allocate(cls, capacity, max_requests, device, capture_max_pages=0):
+    def allocate(cls, capacity, max_requests, device, capture_max_pages=0, state_capture=False):
         if capture_max_pages and max_requests != 1:
             raise ValueError("Factor capture Graph currently supports one request")
+        if state_capture and max_requests != 1:
+            raise ValueError("State capture Graph currently supports one request")
         if capacity < 1 or max_requests < 1:
             raise ValueError("GDN graph capacities must be positive")
         output_tile = min(64, max(16, 1 << (capacity - 1).bit_length()))
@@ -78,6 +82,7 @@ class GDNPrefillGraphMetadata:
             torch.full((output_chunks, 2), -1, dtype=torch.int32, device=device),
             torch.zeros((max_requests, min(capture_max_pages, (capacity + 15) // 16)), dtype=torch.int32, device=device)
             if capture_max_pages else None,
+            torch.full((3,), -1, dtype=torch.int32, device=device) if state_capture else None,
         )
 
     def tensors(self):
@@ -88,9 +93,10 @@ class GDNPrefillGraphMetadata:
             self.chunk_indices,
             self.chunk_offsets,
             self.output_chunk_indices,
-        ) + ((self.capture_pages,) if self.capture_pages is not None else ())
+        ) + ((self.capture_pages,) if self.capture_pages is not None else ()) + ((self.track_params,) if self.track_params is not None else ())
 
-    def fill(self, lengths, state_indices, prefix_lengths, capture_pages=None):
+    def fill(self, lengths, state_indices, prefix_lengths, capture_pages=None,
+             track_mask=None, track_indices=None, track_seqlens=None):
         lengths = tuple(int(length) for length in lengths)
         if (
             not lengths
@@ -104,6 +110,17 @@ class GDNPrefillGraphMetadata:
             raise ValueError("GDN graph requires positive valid sequence lengths")
         if state_indices.numel() != len(lengths):
             raise ValueError("GDN graph State indices must match requests")
+        if self.track_params is not None:
+            self.track_params.fill_(-1)
+            if track_mask is not None and bool(track_mask.any()):
+                relative = int(track_seqlens[0].item()) - int(prefix_lengths[0])
+                boundary = relative // 64 * 64
+                if not 0 < boundary <= lengths[0]:
+                    raise ValueError("State capture boundary is outside the valid prefill")
+                source = -1 if relative % 64 == 0 else relative // 64
+                if source < 0 and boundary != lengths[0]:
+                    raise ValueError("Final State capture must end at the request boundary")
+                self.track_params.copy_(torch.tensor([int(track_indices[0].item()), source, boundary], dtype=torch.int32))
         if self.capture_pages is not None:
             self.capture_pages.zero_()
             if capture_pages is not None:
@@ -210,7 +227,7 @@ def gdn_prefill_graph_forward(
     )
     g, beta = fused_gdn_gating(a_log, a, b, dt_bias)
     q, k = l2norm_fwd(q), l2norm_fwd(k)
-    _, output, _, _, _, _ = chunk_gated_delta_rule_fwd(
+    _, output, _, _, checkpoints, _ = chunk_gated_delta_rule_fwd(
         q,
         k,
         v,
@@ -223,6 +240,13 @@ def gdn_prefill_graph_forward(
         chunk_indices=metadata.chunk_indices,
         chunk_offsets=metadata.chunk_offsets,
         output_chunk_indices=metadata.output_chunk_indices,
+        fp32_checkpoints=metadata.track_params is not None,
         **factor_args,
     )
+    if metadata.track_params is not None:
+        from sglang.srt.model_executor.gdn_state_capture_graph import (
+            capture_graph_state,
+        )
+
+        capture_graph_state(mixed_qkv, checkpoints, state_pool, conv_pool, metadata)
     return output

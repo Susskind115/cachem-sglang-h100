@@ -9,6 +9,7 @@ from itertools import pairwise
 
 import torch
 
+
 from sglang.srt.mem_cache.replayssm_prefix_model_adapter import (
     ReplaySSMModelRestoreRequest,
     ReplaySSMSegmentedFactorCaptureRequest,
@@ -56,7 +57,7 @@ def _mixed_prefix_extend_eligible(batch, model_runner, policy_name: str) -> bool
                 "planner_v3_cluster_manual",
             )
         )
-        or getattr(args, "tp_size", 1) != 1
+        or getattr(args, "tp_size", 1) not in (1, 2)
         or getattr(args, "pp_size", 1) != 1
         or not getattr(args, "disable_overlap_schedule", False)
         or getattr(args, "enable_dp_attention", False)
@@ -183,7 +184,9 @@ def _select_binding_recovery(
 
         boundary = req.replayssm_seed_track_length
         if not (
-            0 < capture_source <= len(token_ids) < boundary < len(req.get_fill_ids())
+            0 < capture_source < boundary < len(req.get_fill_ids())
+            and capture_source <= len(token_ids)
+            and (len(token_ids) < boundary or getattr(req, "replayssm_seed_from_replay", False))
         ):
             raise ValueError(
                 "forward State capture must be strictly after the cached prefix"
@@ -368,6 +371,10 @@ def build_replayssm_prefix_restore_requests(batch, model_runner):
         req.replayssm_factor_capture_length = None
         req.replayssm_factor_capture_start = 0
         req.replayssm_factor_capture_origin = None
+        # A continuation owns the State produced by its previous prefill chunk.
+        # Retraction resets extend_batch_idx, so a rescheduled first chunk still restores.
+        if getattr(req, "extend_batch_idx", 1) > 1:
+            continue
         target_length = len(req.prefix_indices)
         if target_length == 0:
             continue
@@ -593,7 +600,13 @@ def build_replayssm_prefix_restore_requests(batch, model_runner):
         direct_factor_spans = ()
         factor_native_spans = ()
         async_factor_initial = False
-        if realization.complete and _mixed_prefix_extend_eligible(
+        # Pending objects elsewhere in the desired layout do not invalidate
+        # the READY prefix before this program's first recompute step.
+        selected_fallback = (
+            policy_name in ("planner_v3_cluster_milp_authoritative", "planner_v3_cluster_manual")
+            and getattr(model_runner.server_args, "linear_replayssm_planner_recovery_mode", "legacy") == "selected"
+        )
+        if (realization.complete or selected_fallback) and _mixed_prefix_extend_eligible(
             batch, model_runner, policy_name
         ):
             first_recompute = next(
@@ -604,7 +617,17 @@ def build_replayssm_prefix_restore_requests(batch, model_runner):
                 ),
                 None,
             )
-            if (
+            capture_source = getattr(req, "replayssm_seed_restore_source_length", None)
+            if selected_fallback and capture_source is not None:
+                mixed_extend_start_length = int(capture_source)
+                execution.release()
+                execution = runtime.compile_restore(
+                    root=nodes[0],
+                    edges=tuple(edge for edge in edges if edge.child.token_length <= mixed_extend_start_length),
+                    compatibility=compatibility,
+                    costs=costs,
+                )
+            elif (
                 first_recompute is not None
                 and first_recompute.start.token_length < target_length
             ):
@@ -688,6 +711,15 @@ def build_replayssm_prefix_restore_requests(batch, model_runner):
                 direct_factor_spans=direct_factor_spans,
                 factor_native_spans=factor_native_spans,
                 async_factor_initial=async_factor_initial,
+                selected_recovery=selected_fallback and mixed_extend_start_length is not None,
+                forward_state_capture=(
+                    selected_fallback
+                    and mixed_extend_start_length is not None
+                    and getattr(req, "replayssm_seed_restore_source_length", None) is not None
+                ),
+                selected_recovery_diagnostic_recipient=(
+                    req if selected_fallback and getattr(model_runner.server_args, "enable_replayssm_selected_recovery_telemetry", False) else None
+                ),
             )
         )
     return requests or None
@@ -709,8 +741,8 @@ def apply_replayssm_mixed_prefix_extend(forward_batch, batch, model_runner) -> N
         or forward_batch.spec_info is not None
     ):
         raise RuntimeError("ReplaySSM mixed prefix extend requires plain EXTEND")
-    if model_runner.server_args.tp_size != 1 or model_runner.server_args.pp_size != 1:
-        raise RuntimeError("ReplaySSM mixed prefix extend requires TP=PP=1")
+    if model_runner.server_args.tp_size not in (1, 2) or model_runner.server_args.pp_size != 1:
+        raise RuntimeError("ReplaySSM mixed prefix extend requires TP1/TP2 and PP1")
     if batch.multimodal_inputs and batch.multimodal_inputs[0] is not None:
         raise RuntimeError("ReplaySSM mixed prefix extend currently requires text input")
     if forward_batch.input_embeds is not None or forward_batch.replace_embeds is not None:
@@ -723,7 +755,8 @@ def apply_replayssm_mixed_prefix_extend(forward_batch, batch, model_runner) -> N
         boundary = getattr(req, "replayssm_seed_track_length", None)
         if (
             boundary is None
-            or boundary <= attention_prefix
+            or boundary <= start
+            or (boundary <= attention_prefix and not getattr(req, "replayssm_seed_from_replay", False))
             or start % 64
             or boundary % 64
             or getattr(req, "replayssm_factor_capture_edge", None) is not None
@@ -740,6 +773,14 @@ def apply_replayssm_mixed_prefix_extend(forward_batch, batch, model_runner) -> N
         forward_batch.mamba_track_indices = None
         forward_batch.mamba_track_mask = None
         forward_batch.mamba_track_seqlens = None
+    elif (
+        forward_batch.mamba_track_mask is not None
+        and not bool(forward_batch.mamba_track_mask.any())
+    ):
+        # Placeholder tracking tensors are not an active capture operation.
+        forward_batch.mamba_track_indices = None
+        forward_batch.mamba_track_mask = None
+        forward_batch.mamba_track_seqlens = None
     if not forward_state_capture and any(
         value is not None
         for value in (
@@ -748,7 +789,14 @@ def apply_replayssm_mixed_prefix_extend(forward_batch, batch, model_runner) -> N
             forward_batch.mamba_track_seqlens,
         )
     ):
-        raise RuntimeError("ReplaySSM mixed prefix extend does not support State tracking")
+        raise RuntimeError(
+            "ReplaySSM mixed prefix extend does not support State tracking: "
+            f"start={start}, attention_prefix={attention_prefix}, "
+            f"track_mask={forward_batch.mamba_track_mask}, "
+            f"track_seqlens={forward_batch.mamba_track_seqlens}, "
+            f"seed_length={getattr(batch.reqs[0], 'replayssm_seed_track_length', None)}, "
+            f"seed_source={getattr(batch.reqs[0], 'replayssm_seed_restore_source_length', None)}"
+        )
 
     end = int(forward_batch.seq_lens_cpu[0])
     if not 0 <= start <= attention_prefix < end:
@@ -820,7 +868,10 @@ def apply_replayssm_mixed_prefix_extend(forward_batch, batch, model_runner) -> N
     forward_batch.replayssm_selected_graph_eligible = bool(
         getattr(request, "selected_recovery", False)
         and not factor_spans
-        and not forward_state_capture
+        and (
+            not forward_state_capture
+            or getattr(model_runner.server_args, "enable_prefill_state_capture_graph", False)
+        )
     )
     runtime = model_runner.req_to_token_pool.replayssm_prefix_runtime
     replay_tokens = attention_prefix - start

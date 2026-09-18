@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import math
+import time
 from dataclasses import dataclass, replace
+from functools import lru_cache
 from itertools import pairwise
 
 from sglang.srt.mem_cache.replayssm_prefix_cluster_planner import (
@@ -66,6 +68,116 @@ class ReplaySSMLatencyProfilePoint:
 
 
 @dataclass(frozen=True)
+class ReplaySSMPairedRecomputeModel:
+    """Controlled net-cost model for exact State versus State+recompute."""
+
+    intercept_ms: float
+    context_ms_per_1024: float
+    recompute_ms_per_64: float
+    active_ms_per_128: float
+    forced_bucket_ms: float
+    min_context_tokens: int = 256
+    max_context_tokens: int = 1280
+    max_recompute_tokens: int = 128
+    max_new_tokens: int = 129
+
+    def __post_init__(self) -> None:
+        values = (
+            self.intercept_ms,
+            self.context_ms_per_1024,
+            self.recompute_ms_per_64,
+            self.active_ms_per_128,
+            self.forced_bucket_ms,
+        )
+        if any(not math.isfinite(value) for value in values):
+            raise ValueError("paired recompute model values must be finite")
+        if min(self.min_context_tokens, self.max_context_tokens) <= 0:
+            raise ValueError("paired recompute context bounds must be positive")
+        if self.min_context_tokens > self.max_context_tokens:
+            raise ValueError("paired recompute context bounds are inverted")
+        if min(self.max_recompute_tokens, self.max_new_tokens) < 0:
+            raise ValueError("paired recompute token bounds must be non-negative")
+
+
+@dataclass(frozen=True)
+class ReplaySSMPairedStateSourceModel:
+    """Net cost of a shallow State source for a fixed long-suffix target."""
+
+    intercept_ms: float
+    recompute_ms_per_256: float
+    suffix_ms_per_1024: float
+    bucket_cross_ms: float
+    min_source_tokens: int = 64
+    max_source_tokens: int = 320
+    min_recovery_tokens: int = 1
+    max_recovery_tokens: int = 256
+    min_new_tokens: int = 1053
+    max_new_tokens: int = 2101
+    min_target_tokens: int = 320
+    max_target_tokens: int = 352
+
+    def __post_init__(self) -> None:
+        values = (
+            self.intercept_ms,
+            self.recompute_ms_per_256,
+            self.suffix_ms_per_1024,
+            self.bucket_cross_ms,
+        )
+        if any(not math.isfinite(value) for value in values):
+            raise ValueError("paired State-source model values must be finite")
+        bounds = (
+            self.min_source_tokens,
+            self.max_source_tokens,
+            self.min_recovery_tokens,
+            self.max_recovery_tokens,
+            self.min_new_tokens,
+            self.max_new_tokens,
+            self.min_target_tokens,
+            self.max_target_tokens,
+        )
+        if min(bounds) <= 0:
+            raise ValueError("paired State-source bounds must be positive")
+        if (
+            self.min_source_tokens > self.max_source_tokens
+            or self.min_recovery_tokens > self.max_recovery_tokens
+            or self.min_new_tokens > self.max_new_tokens
+            or self.min_target_tokens > self.max_target_tokens
+        ):
+            raise ValueError("paired State-source bounds are inverted")
+
+
+@dataclass(frozen=True)
+class ReplaySSMPartialStateSourceModel:
+    """Runtime-aware net cost for a State source under a partial target."""
+
+    recompute_ms_per_256: float
+    bucket_cross_ms: float
+    min_source_tokens: int = 64
+    max_source_tokens: int = 320
+    max_recovery_tokens: int = 256
+    min_normal_tokens: int = 1083
+    max_normal_tokens: int = 2132
+
+    def __post_init__(self) -> None:
+        values = (self.recompute_ms_per_256, self.bucket_cross_ms)
+        if any(not math.isfinite(value) for value in values):
+            raise ValueError("partial State-source model values must be finite")
+        bounds = (
+            self.min_source_tokens,
+            self.max_source_tokens,
+            self.max_recovery_tokens,
+            self.min_normal_tokens,
+            self.max_normal_tokens,
+        )
+        if min(bounds) <= 0:
+            raise ValueError("partial State-source bounds must be positive")
+        if self.min_source_tokens > self.max_source_tokens:
+            raise ValueError("partial State-source source bounds are inverted")
+        if self.min_normal_tokens > self.max_normal_tokens:
+            raise ValueError("partial State-source normal bounds are inverted")
+
+
+@dataclass(frozen=True)
 class ReplaySSMLatencyV3Model:
     """Compact State-backed latency model fitted across serving trace groups."""
 
@@ -81,7 +193,11 @@ class ReplaySSMLatencyV3Model:
     factor_admission_ms: float | None = None
     state_backfill_ms: float | None = None
     execution_recompute_ramp_tokens: int = 0
+    active_token_domain: bool = False
     paired_p95_error_ms: float | None = None
+    paired_recompute_model: ReplaySSMPairedRecomputeModel | None = None
+    paired_state_source_model: ReplaySSMPairedStateSourceModel | None = None
+    partial_state_source_model: ReplaySSMPartialStateSourceModel | None = None
 
     def __post_init__(self) -> None:
         suffixes = [suffix for suffix, _latency in self.endpoint_state_ms]
@@ -106,6 +222,23 @@ class ReplaySSMLatencyV3Model:
             not math.isfinite(self.paired_p95_error_ms) or self.paired_p95_error_ms < 0
         ):
             raise ValueError("latency_v3 paired P95 error must be non-negative")
+        # The paired model is optional because it is fitted on a bounded
+        # Factor-free diagnostic grid and must not silently change old profiles.
+        if self.paired_recompute_model is not None:
+            model = self.paired_recompute_model
+            if model.max_recompute_tokens > self.max_state_recovery_tokens:
+                raise ValueError(
+                    "paired recompute bounds exceed latency_v3 recovery bounds"
+                )
+        if self.paired_state_source_model is not None:
+            state_model = self.paired_state_source_model
+            # This optional correction intentionally covers shallow-source
+            # recovery beyond the compact execution fit, where the base model
+            # otherwise falls back to an uncalibrated profile surface.
+        if self.partial_state_source_model is not None:
+            # Like the paired State-source correction, this intentionally
+            # covers runtime recovery beyond the compact execution fit.
+            pass
         if any(
             value is not None and (not math.isfinite(value) or value < 0)
             for value in (
@@ -212,6 +345,10 @@ class ReplaySSMMILPPlanningSnapshot:
     allow_factor_early_stop: bool = False
     allow_state_backfill: bool = True
     memory_model: ReplaySSMMILPMemoryModel | None = None
+    required_state_prefixes: tuple[tuple[int, ...], ...] = ()
+    required_factor_edges: tuple[
+        tuple[tuple[int, ...], tuple[int, ...]], ...
+    ] = ()
 
     def __post_init__(self) -> None:
         if self.snapshot_epoch < 1 or self.control_epoch < 0:
@@ -220,6 +357,16 @@ class ReplaySSMMILPPlanningSnapshot:
             raise ValueError("MILP snapshot identity is incomplete")
         if self.state_stride_blocks < 1:
             raise ValueError("MILP State stride must be positive")
+        if any(not prefix for prefix in self.required_state_prefixes):
+            raise ValueError("required MILP State prefixes must be non-empty")
+        if any(
+            not parent
+            or not child
+            or len(child) <= len(parent)
+            or child[: len(parent)] != parent
+            for parent, child in self.required_factor_edges
+        ):
+            raise ValueError("required MILP Factor edges are invalid")
         if min(self.state_bytes, self.factor_bytes) < 1:
             raise ValueError("MILP object bytes must be positive")
         if (
@@ -293,8 +440,162 @@ class ReplaySSMMILPPlanningResult:
     message: str
 
 
+@dataclass(frozen=True)
+class ReplaySSMMILPPreparationRequest:
+    result: ReplaySSMMILPPlanningResult
+    clusters: tuple[ReplaySSMMILPClusterSnapshot, ...]
+    catalog_epoch: int
+    profile: tuple[ReplaySSMLatencyProfilePoint, ...]
+    latency_v3_model: ReplaySSMLatencyV3Model
+    state_load_ms: float
+    joint_recompute_ms_per_token: float
+    request_id: int = 0
+
+    @property
+    def snapshot_epoch(self):
+        return self.result.snapshot_epoch
+
+
+@dataclass(frozen=True)
+class ReplaySSMMILPPreparedResult:
+    request: ReplaySSMMILPPreparationRequest
+    candidates: tuple[ReplaySSMMILPClusterCandidate, ...]
+    choices: tuple
+    prepare_ms: float
+
+
+@dataclass(frozen=True)
+class ReplaySSMMILPPreparedMessage:
+    request_id: int
+    kept_factor_indices: tuple
+    choices: tuple
+    prepare_ms: float
+
+
+def pack_prepared_result(prepared):
+    originals = {c.namespace: c for c in prepared.request.result.candidates}
+    kept = []
+    for candidate in prepared.candidates:
+        indices = {edge: index for index, edge in enumerate(originals[candidate.namespace].factor_edges)}
+        kept.append((candidate.namespace, tuple(indices[edge] for edge in candidate.factor_edges)))
+    choices = tuple((len(before.source_prefix), len(before.restored_prefix), before.expected_latency_ms,
+                     len(after.source_prefix), len(after.restored_prefix), after.expected_latency_ms)
+        for _namespace, _target, _suffix, before, after in prepared.choices)
+    return ReplaySSMMILPPreparedMessage(prepared.request.request_id, tuple(kept), choices, prepared.prepare_ms)
+
+
+def unpack_prepared_result(message, request):
+    if message.request_id != request.request_id:
+        raise ValueError("Preparation result identity changed")
+    originals = {c.namespace: c for c in request.result.candidates}
+    if len(message.kept_factor_indices) != len(originals) or {n for n, _ in message.kept_factor_indices} != set(originals):
+        raise ValueError("Preparation result namespaces changed")
+    candidates = []
+    for namespace, indices in message.kept_factor_indices:
+        original = originals[namespace]
+        if tuple(sorted(set(indices))) != indices or any(i < 0 or i >= len(original.factor_edges) for i in indices):
+            raise ValueError("Preparation contains invalid Factor indices")
+        candidates.append(replace(original, factor_edges=tuple(original.factor_edges[i] for i in indices)))
+    targets = tuple((c.namespace, target, suffix) for c in request.clusters
+        for target, suffix, _ in _request_targets(c))
+    choices = []
+    for (namespace, target, suffix), values in zip(targets, message.choices, strict=True):
+        before_source, before_stop, before_ms, after_source, after_stop, after_ms = values
+        if not (0 <= before_source <= before_stop <= len(target) and 0 <= after_source <= after_stop <= len(target)):
+            raise ValueError("Preparation contains invalid recovery lengths")
+        choices.append((namespace, target, suffix,
+            ReplaySSMLatencyRecoveryOption(target[:before_source], target[:before_stop], before_ms),
+            ReplaySSMLatencyRecoveryOption(target[:after_source], target[:after_stop], after_ms)))
+    return ReplaySSMMILPPreparedResult(request, tuple(candidates), tuple(choices), message.prepare_ms)
+
+
+def preparation_geometry(clusters):
+    """Demand weights may change; priced request shapes and residency may not."""
+    return tuple(
+        (cluster.namespace, cluster.current_state_prefixes, cluster.current_factor_edges,
+         tuple(sorted({(target, suffix) for target, suffix, _ in _request_targets(cluster)})))
+        for cluster in sorted(clusters, key=lambda cluster: cluster.namespace)
+    )
+
+
+def prepare_milp_candidate(request):
+    """Prepare immutable recovery choices without accessing live runtime objects."""
+    started = time.perf_counter()
+    candidates = {candidate.namespace: candidate for candidate in request.result.candidates}
+    if len(candidates) != len(request.result.candidates) or set(candidates) != {c.namespace for c in request.clusters}:
+        raise ValueError("Preparation namespaces do not match")
+    kwargs = dict(profile=request.profile, latency_v3_model=request.latency_v3_model,
+        state_load_ms=request.state_load_ms,
+        joint_recompute_ms_per_token=request.joint_recompute_ms_per_token,
+        allow_factor_early_stop=True)
+    cleaned, choices = [], []
+    for cluster in request.clusters:
+        candidate = prune_unused_latency_factor_views(cluster, candidates[cluster.namespace], **kwargs)
+        incumbent = ReplaySSMMILPClusterCandidate(cluster.namespace,
+            cluster.current_state_prefixes, cluster.current_factor_edges)
+        cleaned.append(candidate)
+        for target, suffix, _demand in _request_targets(cluster):
+            choices.append((cluster.namespace, target, suffix,
+                select_latency_recovery(target, suffix, incumbent, **kwargs),
+                select_latency_recovery(target, suffix, candidate, **kwargs)))
+    return ReplaySSMMILPPreparedResult(request, tuple(cleaned), tuple(choices),
+        (time.perf_counter() - started) * 1000)
+
+
 def _nested_prefix(left, right) -> bool:
     return left[: len(right)] == right or right[: len(left)] == left
+
+
+def compact_latency_cluster(cluster):
+    """Retain demand and resident witnesses without unpriced suffix branches."""
+    if not cluster.request_targets or any(
+        len(block) != 16 for path in cluster.paths for block in path.token_blocks
+    ):
+        return cluster
+    wanted = {target.prefix for target in cluster.request_targets}
+    wanted.update(cluster.current_state_prefixes)
+    wanted.update(prefix for edge in cluster.current_factor_edges for prefix in edge)
+    wanted.update(target.parent_prefix for target in cluster.partial_targets)
+    prefixes = sorted({prefix[: len(prefix) // 16 * 16] for prefix in wanted})
+    leaves = [
+        prefix for index, prefix in enumerate(prefixes)
+        if index + 1 == len(prefixes) or prefixes[index + 1][: len(prefix)] != prefix
+    ]
+    paths = tuple(
+        ReplaySSMClusterPath(
+            tuple(prefix[index:index + 16] for index in range(0, len(prefix), 16)),
+            (0.0,) * (len(prefix) // 16 + 1),
+        )
+        for prefix in leaves if prefix
+    )
+    if not paths:
+        return cluster
+    partials = {}
+    for target in cluster.partial_targets:
+        key = target.parent_prefix, target.child_prefix
+        previous = partials.get(key)
+        partials[key] = target if previous is None else replace(
+            previous, demand=previous.demand + target.demand
+        )
+    return replace(
+        cluster, paths=paths,
+        partial_targets=tuple(partials[key] for key in sorted(partials)),
+    )
+
+
+def latency_planning_structure(clusters, catalog_epoch, cost_version):
+    """Weights refresh periodically; new recovery geometry or residency refreshes now."""
+    return (
+        catalog_epoch, cost_version,
+        tuple(
+            (
+                cluster.namespace,
+                tuple(sorted({(t.prefix, t.suffix_tokens) for t in cluster.request_targets})),
+                cluster.current_state_prefixes, cluster.current_factor_edges,
+            )
+            for cluster in sorted(clusters, key=lambda cluster: cluster.namespace)
+        ),
+    )
 
 
 def physical_factor_page_groups(factor_edges):
@@ -326,7 +627,8 @@ def physical_factor_page_groups(factor_edges):
                 changed = False
                 remaining = []
                 for other in pending:
-                    if any(_nested_prefix(other[1], member[1]) for member in members):
+                    # A short common view must not bridge divergent backing pages.
+                    if _nested_prefix(other[1], edge[1]):
                         members.append(other)
                         changed = True
                     else:
@@ -336,6 +638,21 @@ def physical_factor_page_groups(factor_edges):
                 tuple(sorted(members, key=lambda edge: (len(edge[1]), edge[1])))
             )
     return tuple(groups)
+
+
+def physical_factor_page_churn(current_edges, candidate_edges):
+    """Price canonical backing pages, including views already in the catalog."""
+    current_pages = [group[-1] for group in physical_factor_page_groups(set(current_edges))]
+    candidate_pages = [group[-1] for group in physical_factor_page_groups(set(candidate_edges))]
+    remaining = list(current_pages)
+    reused = 0
+    for parent, child in candidate_pages:
+        match = next((old for old in remaining
+                      if old[0] == parent and _nested_prefix(child, old[1])), None)
+        if match is not None:
+            remaining.remove(match)
+            reused += 1
+    return len(candidate_pages) - reused, len(current_pages) - reused
 
 
 @dataclass(frozen=True)
@@ -440,6 +757,24 @@ def evaluate_milp_candidate(
     return total
 
 
+@lru_cache(maxsize=16)
+def _latency_profile_axes(points):
+    """Reuse immutable measured axes without caching workload-specific choices."""
+    grouped = {}
+    for point in points:
+        recoveries = grouped.setdefault(point.new_tokens, {})
+        recoveries.setdefault(point.recovery_tokens, []).append(
+            (point.factor_tokens / max(point.recovery_tokens, 1), point.latency_ms)
+        )
+    return tuple(
+        (suffix, tuple(
+            (recovery, tuple(sorted(values)))
+            for recovery, values in sorted(recoveries.items())
+        ))
+        for suffix, recoveries in sorted(grouped.items())
+    )
+
+
 def estimate_profile_latency(
     points: tuple[ReplaySSMLatencyProfilePoint, ...],
     *,
@@ -465,29 +800,17 @@ def estimate_profile_latency(
     if not selected:
         selected = points
 
-    suffixes = sorted({point.new_tokens for point in selected})
-
-    def at_suffix(suffix: int) -> float:
-        suffix_points = tuple(point for point in selected if point.new_tokens == suffix)
-        recoveries = sorted({point.recovery_tokens for point in suffix_points})
-
-        def at_recovery(recovery: int) -> float:
-            recovery_points = sorted(
-                (
-                    point.factor_tokens / max(point.recovery_tokens, 1),
-                    point.latency_ms,
-                )
-                for point in suffix_points
-                if point.recovery_tokens == recovery
-            )
-            fraction = factor_tokens / max(recovery_tokens, 1)
-            return _linear_interpolate(recovery_points, fraction)
-
-        values = [(recovery, at_recovery(recovery)) for recovery in recoveries]
-        return _linear_interpolate(values, recovery_tokens)
-
+    fraction = factor_tokens / max(recovery_tokens, 1)
     return _linear_interpolate(
-        [(suffix, at_suffix(suffix)) for suffix in suffixes], new_tokens
+        [
+            (suffix, _linear_interpolate(
+                [(recovery, _linear_interpolate(values, fraction))
+                 for recovery, values in recoveries],
+                recovery_tokens,
+            ))
+            for suffix, recoveries in _latency_profile_axes(tuple(selected))
+        ],
+        new_tokens,
     )
 
 
@@ -518,7 +841,7 @@ def latency_v3_execution_features(
     )
 
 
-def estimate_latency_v3(
+def _estimate_latency_v3_base(
     points: tuple[ReplaySSMLatencyProfilePoint, ...],
     model: ReplaySSMLatencyV3Model,
     *,
@@ -530,10 +853,16 @@ def estimate_latency_v3(
     """Estimate one v3 shape without expanding the fitted bucket model."""
     factor_tokens = min(factor_tokens, recovery_tokens)
     if (
-        state_loaded
-        and model.execution_buckets
+        model.execution_buckets
         and factor_tokens <= model.execution_max_factor_tokens
-        and recovery_tokens <= model.max_state_recovery_tokens
+        and (
+            state_loaded
+            and recovery_tokens <= model.max_state_recovery_tokens
+            if not model.active_token_domain
+            else model.active_token_domain
+            and recovery_tokens - factor_tokens + new_tokens
+            <= max(model.execution_buckets)
+        )
     ):
         features = latency_v3_execution_features(
             model.execution_buckets,
@@ -590,6 +919,139 @@ def estimate_latency_v3(
     )
 
 
+def estimate_latency_v3(
+    points: tuple[ReplaySSMLatencyProfilePoint, ...],
+    model: ReplaySSMLatencyV3Model,
+    *,
+    recovery_tokens: int,
+    factor_tokens: int,
+    new_tokens: int,
+    state_loaded: bool,
+    source_context_tokens: int | None = None,
+) -> float:
+    """Estimate one v3 shape, optionally applying a gated paired correction."""
+    base = _estimate_latency_v3_base(
+        points,
+        model,
+        recovery_tokens=recovery_tokens,
+        factor_tokens=factor_tokens,
+        new_tokens=new_tokens,
+        state_loaded=state_loaded,
+    )
+    paired = model.paired_recompute_model
+    if (
+        paired is None
+        or not state_loaded
+        or factor_tokens != 0
+        or recovery_tokens <= 0
+        or source_context_tokens is None
+        or not paired.min_context_tokens
+        <= source_context_tokens
+        <= paired.max_context_tokens
+        or recovery_tokens > paired.max_recompute_tokens
+        or new_tokens > paired.max_new_tokens
+    ):
+        pass
+    else:
+        exact = _estimate_latency_v3_base(
+            points,
+            model,
+            recovery_tokens=0,
+            factor_tokens=0,
+            new_tokens=new_tokens,
+            state_loaded=state_loaded,
+        )
+        corrected_net = (
+            paired.intercept_ms
+            + paired.context_ms_per_1024 * source_context_tokens / 1024.0
+            + paired.recompute_ms_per_64 * recovery_tokens / 64.0
+            + paired.active_ms_per_128
+            * (recovery_tokens + new_tokens)
+            / 128.0
+        )
+        return max(0.0, exact + corrected_net)
+
+    exact = _estimate_latency_v3_base(
+        points,
+        model,
+        recovery_tokens=0,
+        factor_tokens=0,
+        new_tokens=new_tokens,
+        state_loaded=state_loaded,
+    )
+    partial = model.partial_state_source_model
+    if (
+        partial is not None
+        and model.execution_buckets
+        and state_loaded
+        and factor_tokens == 0
+        and source_context_tokens is not None
+        and partial.min_source_tokens
+        <= source_context_tokens
+        <= partial.max_source_tokens
+        and recovery_tokens <= partial.max_recovery_tokens
+        and partial.min_normal_tokens <= new_tokens <= partial.max_normal_tokens
+    ):
+        def bucket_for(tokens):
+            return next(
+                value for value in model.execution_buckets if tokens <= value
+            )
+
+        bucket_cross = model.execution_buckets.index(
+            bucket_for(recovery_tokens + new_tokens)
+        ) - model.execution_buckets.index(bucket_for(new_tokens))
+        corrected_net = (
+            partial.recompute_ms_per_256 * recovery_tokens / 256.0
+            + partial.bucket_cross_ms * bucket_cross
+        )
+        return max(0.0, exact + corrected_net)
+
+    state_source = model.paired_state_source_model
+    target_tokens = (
+        None
+        if source_context_tokens is None
+        else source_context_tokens + recovery_tokens
+    )
+    if (
+        state_source is None
+        or not model.execution_buckets
+        or not state_loaded
+        or factor_tokens != 0
+        or recovery_tokens <= 0
+        or source_context_tokens is None
+        or target_tokens is None
+        or not state_source.min_source_tokens
+        <= source_context_tokens
+        <= state_source.max_source_tokens
+        or not state_source.min_recovery_tokens
+        <= recovery_tokens
+        <= state_source.max_recovery_tokens
+        or not state_source.min_new_tokens
+        <= new_tokens
+        <= state_source.max_new_tokens
+        or not state_source.min_target_tokens
+        <= target_tokens
+        <= state_source.max_target_tokens
+    ):
+        return base
+
+    def bucket_for(tokens):
+        return next(
+            value for value in model.execution_buckets if tokens <= value
+        )
+
+    bucket_cross = model.execution_buckets.index(
+        bucket_for(recovery_tokens + new_tokens)
+    ) - model.execution_buckets.index(bucket_for(new_tokens))
+    corrected_net = (
+        state_source.intercept_ms
+        + state_source.recompute_ms_per_256 * recovery_tokens / 256.0
+        + state_source.suffix_ms_per_1024 * new_tokens / 1024.0
+        + state_source.bucket_cross_ms * bucket_cross
+    )
+    return max(0.0, exact + corrected_net)
+
+
 @dataclass(frozen=True)
 class ReplaySSMLatencyRecoveryOption:
     source_prefix: tuple[int, ...]
@@ -622,21 +1084,21 @@ def select_latency_recovery(
         for state in candidate.state_prefixes
         if len(state) <= len(target) and target[: len(state)] == state
     ]
+    matching_edges = sorted(
+        (
+            (parent, child)
+            for parent, child in factors
+            if len(parent) < len(child) <= len(target)
+            and target[: len(parent)] == parent
+            and target[: len(child)] == child
+        ),
+        key=lambda edge: len(edge[1]),
+    )
     options = []
     for source in sources:
-        matching_edges = sorted(
-            (
-                (parent, child)
-                for parent, child in factors
-                if len(source) <= len(parent) < len(child) <= len(target)
-                and target[: len(parent)] == parent
-                and target[: len(child)] == child
-            ),
-            key=lambda edge: len(edge[1]),
-        )
         reachable = {source}
         for parent, child in matching_edges:
-            if parent in reachable:
+            if len(source) <= len(parent) and parent in reachable:
                 reachable.add(child)
         stops = sorted(reachable, key=len)
         if not allow_factor_early_stop:
@@ -644,12 +1106,33 @@ def select_latency_recovery(
         recovery_tokens = len(target) - len(source)
         for cursor in stops:
             factor_tokens = len(cursor) - len(source)
+            pricing_recovery = recovery_tokens
+            pricing_new_tokens = suffix_tokens
+            if (
+                latency_v3_model is not None
+                and latency_v3_model.partial_state_source_model is not None
+                and source
+                and factor_tokens == 0
+            ):
+                physical_target = max(
+                    (
+                        state
+                        for state in sources
+                        if target[: len(state)] == state
+                    ),
+                    key=len,
+                    default=source,
+                )
+                pricing_recovery = len(physical_target) - len(source)
+                pricing_new_tokens = (
+                    len(target) - len(physical_target) + suffix_tokens
+                )
             if latency_v3_model is None:
                 latency = estimate_profile_latency(
                     profile,
-                    recovery_tokens=recovery_tokens,
+                    recovery_tokens=pricing_recovery,
                     factor_tokens=factor_tokens,
-                    new_tokens=suffix_tokens,
+                    new_tokens=pricing_new_tokens,
                     state_loaded=bool(source),
                     allow_state_recovery_interpolation=(
                         allow_state_recovery_interpolation
@@ -659,10 +1142,11 @@ def select_latency_recovery(
                 latency = estimate_latency_v3(
                     profile,
                     latency_v3_model,
-                    recovery_tokens=recovery_tokens,
+                    recovery_tokens=pricing_recovery,
                     factor_tokens=factor_tokens,
-                    new_tokens=suffix_tokens,
+                    new_tokens=pricing_new_tokens,
                     state_loaded=bool(source),
+                    source_context_tokens=len(source),
                 )
             if source:
                 latency += state_load_ms
@@ -676,6 +1160,25 @@ def select_latency_recovery(
             -len(option.source_prefix),
         ),
     )
+
+
+def prune_unused_latency_factor_views(cluster, candidate, **kwargs):
+    """Materialize consumed views, not every possible endpoint of a selected page."""
+    if not candidate.factor_edges or set(candidate.factor_edges) <= set(cluster.current_factor_edges):
+        return candidate
+    by_child = {child: (parent, child) for parent, child in candidate.factor_edges}
+    used = set(cluster.current_factor_edges).intersection(candidate.factor_edges)
+    for target, suffix, _demand in _request_targets(cluster):
+        option = select_latency_recovery(target, suffix, candidate, **kwargs)
+        cursor = option.restored_prefix
+        while cursor != option.source_prefix:
+            edge = by_child.get(cursor)
+            if edge is None or len(edge[0]) < len(option.source_prefix):
+                raise ValueError("Selected Factor path is not contained in candidate")
+            used.add(edge)
+            cursor = edge[0]
+    factors = tuple(edge for edge in candidate.factor_edges if edge in used)
+    return candidate if factors == candidate.factor_edges else replace(candidate, factor_edges=factors)
 
 
 def evaluate_latency_candidate(
