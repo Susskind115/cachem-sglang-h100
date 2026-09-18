@@ -53,6 +53,43 @@ class ReplaySSMConvReplayLiveCaptureSession:
     ) -> None:
         if layer_id in self._captured_layers:
             raise ValueError("ConvReplay layer captured twice")
+        self._capture_layer(
+            layer_id=layer_id,
+            mixed_qkv=mixed_qkv,
+            a=a,
+            b=b,
+            a_log=a_log,
+            dt_bias=dt_bias,
+            source_conv_window=source_conv_window,
+        )
+        self._captured_layers.add(layer_id)
+
+    def capture_layers_for_replay(self, layer_inputs) -> None:
+        """Capture/replay the fixed per-layer writes without lifecycle updates.
+
+        The caller must warm the production kernels first and keep both input
+        tensors and typed pool storage fixed across CUDA Graph capture/replay.
+        Lifecycle bookkeeping is intentionally outside this method because a
+        graph replay repeats the same layer ids.
+        """
+        for item in layer_inputs:
+            self._capture_layer(**item)
+
+    def mark_all_layers_captured(self) -> None:
+        """Publish lifecycle completion after a graph replay path."""
+        self._captured_layers.update(range(self.pool.spec.layers))
+
+    def _capture_layer(
+        self,
+        *,
+        layer_id: int,
+        mixed_qkv: torch.Tensor,
+        a: torch.Tensor,
+        b: torch.Tensor,
+        a_log: torch.Tensor,
+        dt_bias: torch.Tensor,
+        source_conv_window: torch.Tensor,
+    ) -> None:
         token_length = self.descriptor.token_length
         if tuple(mixed_qkv.shape) != (token_length, self.pool.spec.conv_dim):
             raise ValueError(
@@ -91,7 +128,6 @@ class ReplaySSMConvReplayLiveCaptureSession:
             factor_g=factor_g,
             factor_beta=factor_beta,
         )
-        self._captured_layers.add(layer_id)
 
     def finish(self) -> ReplaySSMConvReplayFactorRef:
         expected = set(range(self.pool.spec.layers))
