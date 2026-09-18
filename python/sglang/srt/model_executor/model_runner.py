@@ -1962,6 +1962,7 @@ class ModelRunner:
                     forward_batch.replayssm_mixed_extend_start_length is None
                     or forward_batch.replayssm_selected_graph_eligible
                 )
+                and forward_batch.convreplay_capture_session is None
                 and not isinstance(self.prefill_cuda_graph_runner, EagerRunner)
                 and self.prefill_cuda_graph_runner is not None
                 and self.prefill_cuda_graph_runner.can_run_graph(forward_batch)
