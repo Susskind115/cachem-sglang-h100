@@ -38,6 +38,8 @@ class ReplaySSMConvReplayLiveCaptureSession:
         self.pool = pool
         self.descriptor = descriptor
         self.ref = pool.publish(descriptor)
+        self.profile_cpu_started = None
+        self.profile_gpu_started = None
         self._captured_layers: set[int] = set()
         self.source_state = torch.empty(
             (

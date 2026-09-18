@@ -150,6 +150,13 @@ class ReplaySSMConvReplayRuntimeManager:
             return
         if forward_batch.batch_size != 1:
             raise RuntimeError("ConvReplay span capture requires one request")
+        profile = getattr(forward_batch, "convreplay_profile_capture", False)
+        profile_cpu_started = time.perf_counter() if profile else None
+        profile_gpu_started = (
+            torch.cuda.Event(enable_timing=True) if profile else None
+        )
+        if profile_gpu_started is not None:
+            profile_gpu_started.record()
         cache = self.model_runner.req_to_token_pool.mamba_pool.mamba_cache
         layers, _slots, heads, head_dim, _k = cache.temporal.shape
         conv_dim, window = cache.conv[0].shape[-2:]
@@ -180,6 +187,12 @@ class ReplaySSMConvReplayRuntimeManager:
                 descriptor=descriptor,
             )
         )
+        forward_batch.convreplay_capture_session.profile_cpu_started = (
+            profile_cpu_started
+        )
+        forward_batch.convreplay_capture_session.profile_gpu_started = (
+            profile_gpu_started
+        )
         logger.info(
             "ConvReplay span capture begin source=%d stop=%d session=%s",
             source,
@@ -190,6 +203,13 @@ class ReplaySSMConvReplayRuntimeManager:
     def capture(self, forward_batch) -> None:
         session = forward_batch.convreplay_capture_session
         if session is not None:
+            profile_gpu_forward_finished = (
+                torch.cuda.Event(enable_timing=True)
+                if session.profile_gpu_started is not None
+                else None
+            )
+            if profile_gpu_forward_finished is not None:
+                profile_gpu_forward_finished.record()
             cache = self.model_runner.req_to_token_pool.mamba_pool.mamba_cache
             source = int(forward_batch.convreplay_capture_source)
             stop = int(forward_batch.convreplay_capture_stop)
@@ -206,6 +226,18 @@ class ReplaySSMConvReplayRuntimeManager:
             from benchmark_tp4_armc_grouped_restore import run_grouped
 
             endpoints = forward_batch.convreplay_capture_endpoints or [stop]
+            profile_gpu_materialize_started = (
+                torch.cuda.Event(enable_timing=True)
+                if session.profile_gpu_started is not None
+                else None
+            )
+            profile_gpu_materialize_finished = (
+                torch.cuda.Event(enable_timing=True)
+                if session.profile_gpu_started is not None
+                else None
+            )
+            if profile_gpu_materialize_started is not None:
+                profile_gpu_materialize_started.record()
             for endpoint in endpoints:
                 endpoint = int(endpoint)
                 token_length = endpoint - source
@@ -239,7 +271,25 @@ class ReplaySSMConvReplayRuntimeManager:
                     endpoint,
                     source,
                 )
-            torch.cuda.synchronize(device=source_state[0].device)
+            if profile_gpu_materialize_finished is not None:
+                profile_gpu_materialize_finished.record()
+                profile_gpu_materialize_finished.synchronize()
+                logger.info(
+                    "ConvReplay capture profile span=%d endpoints=%d "
+                    "setup_forward_capture_gpu_ms=%.6f "
+                    "materialize_gpu_ms=%.6f cpu_wall_ms=%.6f",
+                    stop - source,
+                    len(endpoints),
+                    session.profile_gpu_started.elapsed_time(
+                        profile_gpu_forward_finished
+                    ),
+                    profile_gpu_materialize_started.elapsed_time(
+                        profile_gpu_materialize_finished
+                    ),
+                    (time.perf_counter() - session.profile_cpu_started) * 1000,
+                )
+            else:
+                torch.cuda.synchronize(device=source_state[0].device)
 
         compare_endpoint = forward_batch.convreplay_compare_endpoint
         if compare_endpoint is not None:
