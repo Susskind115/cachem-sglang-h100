@@ -1349,6 +1349,15 @@ class Req(ReqDllmMixin):
         if tree_cache is not None:
             if cow_mamba is None:
                 cow_mamba = tree_cache.supports_mamba()
+            custom = getattr(
+                getattr(self, "sampling_params", None), "custom_params", None
+            )
+            convreplay_restore_endpoint = (
+                int(custom["convreplay_restore_endpoint"])
+                if isinstance(custom, dict)
+                and custom.get("convreplay_restore_endpoint") is not None
+                else None
+            )
             # unified_kv SWA lives in a per-request ring that is not content-stable
             # and never cached in the radix tree, so a reused prefix carries stale
             # SWA. Cap the match by the trailing sliding window so it is re-prefilled
@@ -1366,6 +1375,7 @@ class Req(ReqDllmMixin):
                     ),
                     req=self,
                     cow_mamba=cow_mamba,
+                    convreplay_restore_endpoint=convreplay_restore_endpoint,
                 )
             )
             if envs.SGLANG_RADIX_FORCE_MISS.get():

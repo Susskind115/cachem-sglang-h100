@@ -30,11 +30,18 @@ class ReplaySSMConvReplayRuntimeManager:
         self.restore_count = 0
         self.restored_requests = 0
 
-    def _slots(self, forward_batch):
+    def _restore_slots(self, forward_batch):
         pool = self.model_runner.req_to_token_pool
+        indices = pool.get_mamba_indices(forward_batch.req_pool_indices)
+        return pool.translate_mamba_indices(indices.view(-1)).to(torch.long)
+
+    def _capture_slots(self, forward_batch):
+        pool = self.model_runner.req_to_token_pool
+        # A finished producer's main slot has advanced through its generated
+        # token. The radix track buffer retains the requested endpoint State.
         indices = forward_batch.mamba_track_indices
         if indices is None:
-            indices = pool.get_mamba_indices(forward_batch.req_pool_indices)
+            raise RuntimeError("ConvReplay capture requires a radix track slot")
         return pool.translate_mamba_indices(indices.view(-1)).to(torch.long)
 
     def restore(self, forward_batch) -> None:
@@ -45,14 +52,16 @@ class ReplaySSMConvReplayRuntimeManager:
             raise RuntimeError(
                 "ConvReplay restore endpoints must match the forward batch"
             )
-        slots = self._slots(forward_batch)
+        slots = self._restore_slots(forward_batch)
         cache = self.model_runner.req_to_token_pool.mamba_pool.mamba_cache
         logger.info(
             "ConvReplay restore begin endpoints=%s slots=%s "
             "mamba_track_indices=%s recovery_state=%s cow_src=%s cow_dst=%s",
             endpoints,
             slots.tolist(),
-            None if forward_batch.mamba_track_indices is None else forward_batch.mamba_track_indices.tolist(),
+            None
+            if forward_batch.mamba_track_indices is None
+            else forward_batch.mamba_track_indices.tolist(),
             None
             if forward_batch.mamba_recovery_state_indices is None
             else forward_batch.mamba_recovery_state_indices.tolist(),
@@ -70,7 +79,7 @@ class ReplaySSMConvReplayRuntimeManager:
             temporal, conv = state
             cache.temporal[:, slots[row]].copy_(temporal)
             for layer, captured_conv in enumerate(conv):
-                cache.conv[0][slots[row], layer].copy_(captured_conv)
+                cache.conv[0][layer, slots[row]].copy_(captured_conv)
             self.restore_count += 1
             self.restored_requests += 1
 
@@ -123,59 +132,67 @@ class ReplaySSMConvReplayRuntimeManager:
             source = int(forward_batch.convreplay_capture_source)
             stop = int(forward_batch.convreplay_capture_stop)
             ref = session.finish()
-            payload = session.pool.gather(ref)
             source_state = self._states.get(source)
             if source_state is None:
                 raise KeyError(
                     f"ConvReplay source State {source} is not captured"
                 )
-            destination = torch.empty_like(source_state[0])
 
             # Smoke-only dependency bridge to the production-kernel grouped
             # restore benchmark. A production integration should move this
             # executor into sglang.srt before the paper-facing claim.
             from benchmark_tp4_armc_grouped_restore import run_grouped
 
-            run_grouped(
-                source_state[0],
-                destination,
-                payload.conv_inputs,
-                payload.base_conv,
-                payload.factor_g,
-                payload.factor_beta,
-                session.conv_weights,
-                session.conv_bias,
-                16,
-                "production",
-            )
-            endpoint_conv = payload.conv_inputs[
-                :, :, -session.pool.spec.conv_window :
-            ]
-            self._states[stop] = (
-                destination,
-                tuple(
-                    endpoint_conv[layer].clone()
-                    for layer in range(endpoint_conv.shape[0])
-                ),
-            )
-            logger.info(
-                "ConvReplay restored arbitrary endpoint=%d from source=%d",
-                stop,
-                source,
-            )
+            endpoints = forward_batch.convreplay_capture_endpoints or [stop]
+            for endpoint in endpoints:
+                endpoint = int(endpoint)
+                token_length = endpoint - source
+                if token_length <= 0 or token_length > ref.token_length:
+                    raise ValueError(
+                        "ConvReplay requested endpoint is outside the captured span"
+                    )
+                payload = session.pool.gather(ref, token_length=token_length)
+                destination = torch.empty_like(source_state[0])
+                run_grouped(
+                    source_state[0],
+                    destination,
+                    payload.conv_inputs,
+                    payload.base_conv,
+                    payload.factor_g,
+                    payload.factor_beta,
+                    session.conv_weights,
+                    session.conv_bias,
+                    16,
+                    "production",
+                )
+                endpoint_conv = payload.conv_inputs[
+                    :, :, -session.pool.spec.conv_window :
+                ]
+                self._states[endpoint] = (
+                    destination,
+                    tuple(
+                        endpoint_conv[layer].clone()
+                        for layer in range(endpoint_conv.shape[0])
+                    ),
+                )
+                logger.info(
+                    "ConvReplay restored arbitrary endpoint=%d from source=%d",
+                    endpoint,
+                    source,
+                )
 
         endpoint = forward_batch.convreplay_capture_endpoint
         if endpoint is None:
             return
         if forward_batch.batch_size != 1:
             raise RuntimeError("ConvReplay capture currently requires one request")
-        slots = self._slots(forward_batch)
+        slots = self._capture_slots(forward_batch)
         cache = self.model_runner.req_to_token_pool.mamba_pool.mamba_cache
         endpoint = int(endpoint)
         self._states[endpoint] = (
             cache.temporal[:, slots[0]].detach().clone(),
             tuple(
-                cache.conv[0][slots[0], layer].detach().clone()
+                cache.conv[0][layer, slots[0]].detach().clone()
                 for layer in range(cache.temporal.shape[0])
             ),
         )

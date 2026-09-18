@@ -54,6 +54,7 @@ class MatchPrefixParams:
     # Mamba specific
     cow_mamba: bool = False
     req: Optional[Req] = None
+    convreplay_restore_endpoint: Optional[int] = None
 
 
 @dataclasses.dataclass

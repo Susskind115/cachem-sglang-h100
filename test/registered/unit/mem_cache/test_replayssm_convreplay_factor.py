@@ -8,6 +8,9 @@ from sglang.srt.mem_cache.replayssm_convreplay_factor import (
     ReplaySSMConvReplayPhysicalFactorPool,
     ReplaySSMConvReplayTensorSpec,
 )
+from sglang.srt.mem_cache.replayssm_convreplay_runtime import (
+    ReplaySSMConvReplayRuntimeManager,
+)
 from sglang.srt.mem_cache.replayssm_prefix_runtime import (
     ReplaySSMCompatibilityKey,
     ReplaySSMLogicalNodeId,
@@ -41,6 +44,26 @@ def test_convreplay_descriptor_has_arbitrary_endpoint_and_arm_c_payload_only():
     assert descriptor.payload_components == ARM_C_PAYLOAD_COMPONENTS
     assert "factor_d" not in descriptor.payload_components
     assert "factor_k" not in descriptor.payload_components
+
+
+def test_convreplay_runtime_separates_capture_and_restore_slots():
+    class Pool:
+        def get_mamba_indices(self, req_indices):
+            return req_indices + 100
+
+        def translate_mamba_indices(self, indices):
+            return indices
+
+    class ModelRunner:
+        req_to_token_pool = Pool()
+
+    class ForwardBatch:
+        req_pool_indices = torch.tensor([0, 1, 2])
+        mamba_track_indices = torch.tensor([23, 24, 25])
+
+    manager = ReplaySSMConvReplayRuntimeManager(ModelRunner())
+    assert manager._capture_slots(ForwardBatch()).tolist() == [23, 24, 25]
+    assert manager._restore_slots(ForwardBatch()).tolist() == [100, 101, 102]
 
 
 def test_convreplay_pool_accounts_pages_as_state_equivalents_and_shares_refs():

@@ -488,6 +488,7 @@ class ForwardBatch(ForwardBatchDeepSeekMHAMixin):
     convreplay_restore_endpoints: Optional[List[int]] = None
     convreplay_capture_source: Optional[int] = None
     convreplay_capture_stop: Optional[int] = None
+    convreplay_capture_endpoints: Optional[List[int]] = None
     convreplay_capture_session: Optional[Any] = None
     replayssm_segmented_factor_capture_requests: Optional[List[Any]] = None
     replayssm_mixed_extend_start_length: Optional[int] = None
@@ -1024,6 +1025,23 @@ class ForwardBatch(ForwardBatchDeepSeekMHAMixin):
                     if isinstance(req.sampling_params.custom_params, dict)
                     and req.sampling_params.custom_params.get(
                         "convreplay_capture_stop"
+                    )
+                    is not None
+                ),
+                None,
+            ),
+            convreplay_capture_endpoints=next(
+                (
+                    [
+                        int(endpoint)
+                        for endpoint in req.sampling_params.custom_params[
+                            "convreplay_capture_endpoints"
+                        ]
+                    ]
+                    for req in batch.reqs
+                    if isinstance(req.sampling_params.custom_params, dict)
+                    and req.sampling_params.custom_params.get(
+                        "convreplay_capture_endpoints"
                     )
                     is not None
                 ),

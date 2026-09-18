@@ -758,7 +758,18 @@ class UnifiedTreeCore(UnifiedTreeCoreInterface):
             best_match_node if self.enable_hicache else best_match_device_node
         )
 
-        if best_match_device_value_len > 0:
+        convreplay_endpoint = params.convreplay_restore_endpoint
+        if convreplay_endpoint is not None:
+            if full_kv_hit_length < convreplay_endpoint:
+                raise RuntimeError(
+                    "ConvReplay restore requires Full-KV coverage through the endpoint: "
+                    f"endpoint={convreplay_endpoint}, full_kv_hit_length={full_kv_hit_length}"
+                )
+            full_indices = (
+                torch.cat(value) if value else self._empty_match_result.device_indices
+            )
+            device_indices = full_indices[:convreplay_endpoint]
+        elif best_match_device_value_len > 0:
             device_indices = torch.cat(value[:best_match_device_value_len])
         else:
             device_indices = self._empty_match_result.device_indices
