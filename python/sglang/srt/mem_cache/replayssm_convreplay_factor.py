@@ -267,6 +267,39 @@ class ReplaySSMConvReplayFactorPool:
         self._refs[key] = ref
         return ref
 
+    def publish_view(
+        self,
+        parent: ReplaySSMConvReplayFactorRef,
+        stop: ReplaySSMLogicalNodeId,
+    ) -> ReplaySSMConvReplayFactorRef:
+        """Publish an endpoint lifecycle view over shared prefix pages.
+
+        A long Factor chain can restore several arbitrary stops. Each stop has
+        its own restore/materialization lifecycle, while the parent and views
+        share one set of immutable physical pages.
+        """
+        self._validate(parent)
+        if stop.namespace != parent.source.namespace:
+            raise ValueError("ConvReplay view must stay in one namespace")
+        if not parent.source.token_length < stop.token_length <= parent.stop.token_length:
+            raise ValueError("ConvReplay view stop is outside the parent chain")
+        key = parent.source, stop
+        if key in self._refs:
+            raise ValueError("ConvReplay view already exists")
+        token_length = stop.token_length - parent.source.token_length
+        page_count = (token_length + ARM_C_PAGE_TOKENS - 1) // ARM_C_PAGE_TOKENS
+        pages = parent.pages[:page_count]
+        view = ReplaySSMConvReplayFactorRef(
+            pages=pages,
+            source=parent.source,
+            stop=stop,
+            lifecycle=ReplaySSMConvReplayLifecycle.READY,
+        )
+        for page in pages:
+            self._cache_refs[page] += 1
+        self._refs[key] = view
+        return view
+
     def acquire(self, ref: ReplaySSMConvReplayFactorRef) -> None:
         self._validate(ref)
         for page in ref.pages:
@@ -363,14 +396,19 @@ class ReplaySSMConvReplayFactorPool:
             raise RuntimeError("cannot retire a ConvReplay Factor with readers")
         key = ref.source, ref.stop
         retired = self._replace(ref, lifecycle=ReplaySSMConvReplayLifecycle.RETIRED)
+        freed_pages = 0
         for page in ref.pages:
+            if self._cache_refs[page] > 1:
+                self._cache_refs[page] -= 1
+                continue
             self._cache_refs[page] = 0
             self._free_slots.append(self._page_slots[page])
             del self._page_slots[page]
             del self._cache_refs[page]
             del self._reader_refs[page]
             del self._generations[page]
-        self._available_pages += len(ref.pages)
+            freed_pages += 1
+        self._available_pages += freed_pages
         self._refs[key] = retired
         return retired
 
@@ -382,10 +420,13 @@ class ReplaySSMConvReplayFactorPool:
     def memory_report(self) -> ReplaySSMConvReplayMemoryReport:
         refs = tuple(self._refs.values())
         live = [ref for ref in refs if self.is_live(ref)]
+        live_pages = {
+            page for ref in live for page in ref.pages
+        }
         return ReplaySSMConvReplayMemoryReport(
             factor_chains=len(live),
-            factor_pages=sum(len(ref.pages) for ref in live),
-            factor_state_equivalents=sum(ref.memory_state_equivalents for ref in live),
+            factor_pages=len(live_pages),
+            factor_state_equivalents=len(live_pages) / ARM_C_PAGES_PER_STATE,
             cache_refs=sum(self._cache_refs.values()),
             reader_refs=sum(self._reader_refs.values()),
             restore_once_chains=sum(ref.restore_count for ref in live),
