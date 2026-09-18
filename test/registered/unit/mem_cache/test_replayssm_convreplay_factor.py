@@ -1,5 +1,6 @@
 import pytest
 import torch
+from types import SimpleNamespace
 from sglang.srt.mem_cache.replayssm_convreplay_factor import (
     ARM_C_PAGE_TOKENS,
     ARM_C_PAYLOAD_COMPONENTS,
@@ -77,6 +78,53 @@ def test_convreplay_tensor_spec_allows_fp32_beta_for_correctness_probe():
     )
     expected_extra = 2 * 3 * ARM_C_PAGE_TOKENS * 2
     assert fp32_spec.bytes_per_page - bf16_spec.bytes_per_page == expected_extra
+
+
+def test_convreplay_runtime_batches_state_staging_by_endpoint():
+    temporal_cache = torch.zeros((2, 6, 1, 2, 2), dtype=torch.float32)
+    conv_cache = torch.zeros((2, 6, 3, 1), dtype=torch.bfloat16)
+
+    class Pool:
+        mamba_pool = SimpleNamespace(
+            mamba_cache=SimpleNamespace(temporal=temporal_cache, conv=[conv_cache])
+        )
+
+        def get_mamba_indices(self, req_indices):
+            return req_indices + 1
+
+        def translate_mamba_indices(self, indices):
+            return indices
+
+    runner = SimpleNamespace(req_to_token_pool=Pool())
+    manager = ReplaySSMConvReplayRuntimeManager(runner)
+    manager._states = {
+        10: (
+            torch.full((2, 1, 2, 2), 1.0),
+            torch.full((2, 3, 1), 2.0, dtype=torch.bfloat16),
+        ),
+        20: (
+            torch.full((2, 1, 2, 2), 3.0),
+            torch.full((2, 3, 1), 4.0, dtype=torch.bfloat16),
+        ),
+    }
+    batch = SimpleNamespace(
+        convreplay_restore_endpoints=[10, 20, 10],
+        batch_size=3,
+        req_pool_indices=torch.tensor([0, 1, 2]),
+        mamba_track_indices=None,
+        mamba_recovery_state_indices=None,
+        mamba_cow_src_indices=None,
+        mamba_cow_dst_indices=None,
+    )
+    manager.restore(batch)
+    assert torch.equal(temporal_cache[:, 1], manager._states[10][0])
+    assert torch.equal(temporal_cache[:, 2], manager._states[20][0])
+    assert torch.equal(temporal_cache[:, 3], manager._states[10][0])
+    assert torch.equal(conv_cache[:, 1], manager._states[10][1])
+    assert torch.equal(conv_cache[:, 2], manager._states[20][1])
+    assert torch.equal(conv_cache[:, 3], manager._states[10][1])
+    assert manager.restore_count == 3
+    assert manager.restored_requests == 3
 
 
 def test_convreplay_pool_accounts_pages_as_state_equivalents_and_shares_refs():

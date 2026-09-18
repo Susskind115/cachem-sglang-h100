@@ -279,6 +279,13 @@ class MambaComponent(TreeComponent):
         # Copy-on-write the matched device mamba state into a per-request slot.
         if not params.cow_mamba:
             return result
+        if params.convreplay_restore_endpoint is not None:
+            req = params.req
+            assert req is not None
+            if req.mamba_pool_idx is None:
+                req.mamba_pool_idx = self._alloc_mamba_slot()[0]
+            req.mamba_needs_clear = False
+            return result
         src_index = self.tree_core.get_component_device_value(
             result.best_match_node, self.component_type
         )

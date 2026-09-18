@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import logging
+import time
+from collections import defaultdict
 
 import torch
 
@@ -13,6 +15,9 @@ from sglang.srt.mem_cache.replayssm_convreplay_factor import (
     ReplaySSMConvReplayFactorDescriptor,
     ReplaySSMConvReplayPhysicalFactorPool,
     ReplaySSMConvReplayTensorSpec,
+)
+from sglang.srt.mem_cache.replayssm_convreplay_staging import (
+    broadcast_state_to_slots,
 )
 from sglang.srt.mem_cache.replayssm_prefix_runtime import ReplaySSMLogicalNodeId
 
@@ -25,10 +30,11 @@ class ReplaySSMConvReplayRuntimeManager:
 
     def __init__(self, model_runner) -> None:
         self.model_runner = model_runner
-        self._states: dict[int, tuple[torch.Tensor, tuple[torch.Tensor, ...]]] = {}
+        self._states: dict[int, tuple[torch.Tensor, torch.Tensor]] = {}
         self.capture_count = 0
         self.restore_count = 0
         self.restored_requests = 0
+        self._staging_warmed = False
 
     def _restore_slots(self, forward_batch):
         pool = self.model_runner.req_to_token_pool
@@ -50,6 +56,19 @@ class ReplaySSMConvReplayRuntimeManager:
         if metadata is None or metadata.mamba_cache_indices is None:
             raise RuntimeError("ConvReplay forward slot metadata is unavailable")
         return metadata.mamba_cache_indices[: forward_batch.batch_size].to(torch.long)
+
+    def _warm_staging(self, slot: torch.Tensor, state) -> None:
+        if self._staging_warmed:
+            return
+        cache = self.model_runner.req_to_token_pool.mamba_pool.mamba_cache
+        temporal, conv = state
+        target = torch.tensor(
+            [0, int(slot.item())], dtype=torch.long, device=slot.device
+        )
+        broadcast_state_to_slots(cache.temporal, temporal, target)
+        broadcast_state_to_slots(cache.conv[0], conv, target)
+        torch.cuda.synchronize(device=cache.temporal.device)
+        self._staging_warmed = True
 
     def restore(self, forward_batch) -> None:
         endpoints = forward_batch.convreplay_restore_endpoints
@@ -79,16 +98,50 @@ class ReplaySSMConvReplayRuntimeManager:
             if forward_batch.mamba_cow_dst_indices is None
             else forward_batch.mamba_cow_dst_indices.tolist(),
         )
+        rows_by_endpoint = defaultdict(list)
         for row, endpoint in enumerate(endpoints):
+            rows_by_endpoint[int(endpoint)].append(row)
+        slot_values = slots.tolist()
+        targets_by_endpoint = {
+            endpoint: torch.tensor(
+                [slot_values[row] for row in rows],
+                dtype=torch.long,
+                device=slots.device,
+            )
+            for endpoint, rows in rows_by_endpoint.items()
+        }
+
+        profile = getattr(forward_batch, "convreplay_profile_restore", False)
+        cpu_started = time.perf_counter() if profile else None
+        gpu_started = torch.cuda.Event(enable_timing=True) if profile else None
+        gpu_finished = torch.cuda.Event(enable_timing=True) if profile else None
+        if gpu_started is not None:
+            gpu_started.record()
+
+        for endpoint, rows in rows_by_endpoint.items():
             state = self._states.get(int(endpoint))
             if state is None:
                 raise KeyError(f"ConvReplay endpoint {endpoint} is not captured")
             temporal, conv = state
-            cache.temporal[:, slots[row]].copy_(temporal)
-            for layer, captured_conv in enumerate(conv):
-                cache.conv[0][layer, slots[row]].copy_(captured_conv)
-            self.restore_count += 1
-            self.restored_requests += 1
+            target_slots = targets_by_endpoint[endpoint]
+            count = len(rows)
+            broadcast_state_to_slots(cache.temporal, temporal, target_slots)
+            broadcast_state_to_slots(cache.conv[0], conv, target_slots)
+            self.restore_count += count
+            self.restored_requests += count
+        if gpu_finished is not None:
+            gpu_finished.record()
+            gpu_finished.synchronize()
+            logger.info(
+                "ConvReplay restore profile batch=%d endpoints=%d gpu_ms=%.6f "
+                "cpu_wall_ms=%.6f temporal_stride=%s conv_stride=%s",
+                forward_batch.batch_size,
+                len(rows_by_endpoint),
+                gpu_started.elapsed_time(gpu_finished),
+                (time.perf_counter() - cpu_started) * 1000,
+                tuple(cache.temporal.stride()),
+                tuple(cache.conv[0].stride()),
+            )
 
     def begin_capture(self, forward_batch) -> None:
         source = forward_batch.convreplay_capture_source
@@ -179,16 +232,14 @@ class ReplaySSMConvReplayRuntimeManager:
                 ]
                 self._states[endpoint] = (
                     destination,
-                    tuple(
-                        endpoint_conv[layer].clone()
-                        for layer in range(endpoint_conv.shape[0])
-                    ),
+                    endpoint_conv.clone(),
                 )
                 logger.info(
                     "ConvReplay restored arbitrary endpoint=%d from source=%d",
                     endpoint,
                     source,
                 )
+            torch.cuda.synchronize(device=source_state[0].device)
 
         compare_endpoint = forward_batch.convreplay_compare_endpoint
         if compare_endpoint is not None:
@@ -211,7 +262,7 @@ class ReplaySSMConvReplayRuntimeManager:
                     for layer in range(cache.temporal.shape[0])
                 ]
             )
-            materialized_conv = torch.stack(materialized[1])
+            materialized_conv = materialized[1]
             conv_delta = (materialized_conv.float() - native_conv.float()).abs()
             logger.info(
                 "ConvReplay endpoint audit endpoint=%d state_max=%.6g "
@@ -232,11 +283,9 @@ class ReplaySSMConvReplayRuntimeManager:
         endpoint = int(endpoint)
         self._states[endpoint] = (
             cache.temporal[:, slots[0]].detach().clone(),
-            tuple(
-                cache.conv[0][layer, slots[0]].detach().clone()
-                for layer in range(cache.temporal.shape[0])
-            ),
+            cache.conv[0][:, slots[0]].detach().clone(),
         )
+        self._warm_staging(slots[0], self._states[endpoint])
         self.capture_count += 1
         logger.info(
             "ConvReplay captured endpoint=%d slot=%d states=%d",
