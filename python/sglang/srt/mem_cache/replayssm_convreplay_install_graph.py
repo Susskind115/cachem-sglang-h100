@@ -5,7 +5,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import torch
+import triton
+import triton.language as tl
 from sglang.srt.mem_cache.replayssm_convreplay_factor import (
+    ReplaySSMConvReplayFactorRef,
+    ReplaySSMConvReplayPhysicalFactorPool,
     ReplaySSMConvReplayTensorSpec,
 )
 
@@ -149,3 +153,368 @@ class ReplaySSMConvReplayInstallGraphState:
         self.generation.fill_(-1)
         self.source_state_slot.fill_(-1)
         self.prepared = False
+
+
+@triton.jit
+def _scatter_conv_pages(
+    staging,
+    pool,
+    capture_enabled,
+    valid_tokens,
+    page_count,
+    destination_slots,
+    staging_s0: tl.constexpr,
+    staging_s1: tl.constexpr,
+    staging_s2: tl.constexpr,
+    pool_s0: tl.constexpr,
+    pool_s1: tl.constexpr,
+    pool_s2: tl.constexpr,
+    pool_s3: tl.constexpr,
+    LAYERS: tl.constexpr,
+    WIDTH: tl.constexpr,
+    MAX_TOKENS: tl.constexpr,
+    PAGE_TOKENS: tl.constexpr,
+    BLOCK: tl.constexpr,
+):
+    index = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
+    token = index % MAX_TOKENS
+    channel = (index // MAX_TOKENS) % WIDTH
+    layer = index // (MAX_TOKENS * WIDTH)
+    page = token // PAGE_TOKENS
+    within_page = token % PAGE_TOKENS
+    enabled = tl.load(capture_enabled) != 0
+    valid = tl.load(valid_tokens)
+    pages = tl.load(page_count)
+    mask = (
+        enabled
+        & (layer < LAYERS)
+        & (channel < WIDTH)
+        & (token < valid)
+        & (page < pages)
+    )
+    slot = tl.load(destination_slots + page, mask=mask, other=0).to(tl.int64)
+    value = tl.load(
+        staging
+        + layer * staging_s0
+        + channel * staging_s1
+        + token * staging_s2,
+        mask=mask,
+        other=0,
+    )
+    tl.store(
+        pool
+        + slot * pool_s0
+        + layer * pool_s1
+        + channel * pool_s2
+        + within_page * pool_s3,
+        value,
+        mask=mask,
+    )
+
+
+@triton.jit
+def _scatter_gate_pages(
+    staging_g,
+    staging_beta,
+    pool_g,
+    pool_beta,
+    capture_enabled,
+    valid_tokens,
+    page_count,
+    destination_slots,
+    staging_g_s0: tl.constexpr,
+    staging_g_s1: tl.constexpr,
+    staging_g_s2: tl.constexpr,
+    staging_beta_s0: tl.constexpr,
+    staging_beta_s1: tl.constexpr,
+    staging_beta_s2: tl.constexpr,
+    pool_g_s0: tl.constexpr,
+    pool_g_s1: tl.constexpr,
+    pool_g_s2: tl.constexpr,
+    pool_g_s3: tl.constexpr,
+    pool_beta_s0: tl.constexpr,
+    pool_beta_s1: tl.constexpr,
+    pool_beta_s2: tl.constexpr,
+    pool_beta_s3: tl.constexpr,
+    LAYERS: tl.constexpr,
+    HEADS: tl.constexpr,
+    MAX_TOKENS: tl.constexpr,
+    PAGE_TOKENS: tl.constexpr,
+    BLOCK: tl.constexpr,
+):
+    index = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
+    token = index % MAX_TOKENS
+    head = (index // MAX_TOKENS) % HEADS
+    layer = index // (MAX_TOKENS * HEADS)
+    page = token // PAGE_TOKENS
+    within_page = token % PAGE_TOKENS
+    enabled = tl.load(capture_enabled) != 0
+    valid = tl.load(valid_tokens)
+    pages = tl.load(page_count)
+    mask = (
+        enabled
+        & (layer < LAYERS)
+        & (head < HEADS)
+        & (token < valid)
+        & (page < pages)
+    )
+    slot = tl.load(destination_slots + page, mask=mask, other=0).to(tl.int64)
+    g_value = tl.load(
+        staging_g
+        + layer * staging_g_s0
+        + head * staging_g_s1
+        + token * staging_g_s2,
+        mask=mask,
+        other=0,
+    )
+    beta_value = tl.load(
+        staging_beta
+        + layer * staging_beta_s0
+        + head * staging_beta_s1
+        + token * staging_beta_s2,
+        mask=mask,
+        other=0,
+    )
+    tl.store(
+        pool_g
+        + slot * pool_g_s0
+        + layer * pool_g_s1
+        + head * pool_g_s2
+        + within_page * pool_g_s3,
+        g_value,
+        mask=mask,
+    )
+    tl.store(
+        pool_beta
+        + slot * pool_beta_s0
+        + layer * pool_beta_s1
+        + head * pool_beta_s2
+        + within_page * pool_beta_s3,
+        beta_value,
+        mask=mask,
+    )
+
+
+@triton.jit
+def _scatter_base_pages(
+    staging_conv,
+    staging_base,
+    pool_base,
+    capture_enabled,
+    page_count,
+    destination_slots,
+    staging_conv_s0: tl.constexpr,
+    staging_conv_s1: tl.constexpr,
+    staging_conv_s2: tl.constexpr,
+    staging_base_s0: tl.constexpr,
+    staging_base_s1: tl.constexpr,
+    staging_base_s2: tl.constexpr,
+    pool_s0: tl.constexpr,
+    pool_s1: tl.constexpr,
+    pool_s2: tl.constexpr,
+    pool_s3: tl.constexpr,
+    MAX_PAGES: tl.constexpr,
+    LAYERS: tl.constexpr,
+    WIDTH: tl.constexpr,
+    WINDOW: tl.constexpr,
+    PAGE_TOKENS: tl.constexpr,
+    BLOCK: tl.constexpr,
+):
+    index = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
+    window_index = index % WINDOW
+    channel = (index // WINDOW) % WIDTH
+    layer = (index // (WINDOW * WIDTH)) % LAYERS
+    page = index // (WINDOW * WIDTH * LAYERS)
+    enabled = tl.load(capture_enabled) != 0
+    pages = tl.load(page_count)
+    mask = (
+        enabled
+        & (page < pages)
+        & (layer < LAYERS)
+        & (channel < WIDTH)
+    )
+    slot = tl.load(destination_slots + page, mask=mask, other=0).to(tl.int64)
+    predecessor = page * PAGE_TOKENS - WINDOW + window_index
+    first_value = tl.load(
+        staging_base
+        + layer * staging_base_s0
+        + channel * staging_base_s1
+        + window_index * staging_base_s2,
+        mask=mask & (page == 0),
+        other=0,
+    )
+    later_value = tl.load(
+        staging_conv
+        + layer * staging_conv_s0
+        + channel * staging_conv_s1
+        + predecessor * staging_conv_s2,
+        mask=mask & (page > 0),
+        other=0,
+    )
+    value = tl.where(page == 0, first_value, later_value)
+    tl.store(
+        pool_base
+        + slot * pool_s0
+        + layer * pool_s1
+        + channel * pool_s2
+        + window_index * pool_s3,
+        value,
+        mask=mask,
+    )
+
+
+def scatter_staging_to_pool(
+    *,
+    state: ReplaySSMConvReplayInstallGraphState,
+    pool: ReplaySSMConvReplayPhysicalFactorPool,
+) -> None:
+    """Scatter fixed staging into device-selected shared-pool page slots."""
+    spec = state.spec
+    _scatter_conv_pages[
+        (triton.cdiv(spec.layers * spec.conv_dim * state.max_tokens, 256),)
+    ](
+        state.conv_inputs,
+        pool.conv_inputs,
+        state.capture_enabled,
+        state.valid_tokens,
+        state.page_count,
+        state.destination_slots,
+        *state.conv_inputs.stride(),
+        *pool.conv_inputs.stride(),
+        spec.layers,
+        spec.conv_dim,
+        state.max_tokens,
+        spec.page_tokens,
+        256,
+    )
+    _scatter_gate_pages[
+        (triton.cdiv(spec.layers * spec.heads_v * state.max_tokens, 256),)
+    ](
+        state.factor_g,
+        state.factor_beta,
+        pool.factor_g,
+        pool.factor_beta,
+        state.capture_enabled,
+        state.valid_tokens,
+        state.page_count,
+        state.destination_slots,
+        *state.factor_g.stride(),
+        *state.factor_beta.stride(),
+        *pool.factor_g.stride(),
+        *pool.factor_beta.stride(),
+        spec.layers,
+        spec.heads_v,
+        state.max_tokens,
+        spec.page_tokens,
+        256,
+    )
+    _scatter_base_pages[
+        (
+            triton.cdiv(
+                state.max_pages
+                * spec.layers
+                * spec.conv_dim
+                * spec.conv_window,
+                256,
+            ),
+        )
+    ](
+        state.conv_inputs,
+        state.base_conv,
+        pool.base_conv,
+        state.capture_enabled,
+        state.page_count,
+        state.destination_slots,
+        *state.conv_inputs.stride(),
+        *state.base_conv.stride(),
+        *pool.base_conv.stride(),
+        state.max_pages,
+        spec.layers,
+        spec.conv_dim,
+        spec.conv_window,
+        spec.page_tokens,
+        256,
+    )
+
+
+def capture_staging_scatter_graph(
+    *,
+    state: ReplaySSMConvReplayInstallGraphState,
+    pool: ReplaySSMConvReplayPhysicalFactorPool,
+) -> torch.cuda.CUDAGraph:
+    """Pre-capture the fixed staging-to-shared-pool data path."""
+    scatter_staging_to_pool(state=state, pool=pool)
+    torch.cuda.synchronize(device=state.conv_inputs.device)
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph):
+        scatter_staging_to_pool(state=state, pool=pool)
+    torch.cuda.synchronize(device=state.conv_inputs.device)
+    return graph
+
+
+def install_staging_to_pool(
+    *,
+    state: ReplaySSMConvReplayInstallGraphState,
+    pool: ReplaySSMConvReplayPhysicalFactorPool,
+    ref: ReplaySSMConvReplayFactorRef,
+) -> None:
+    """Pack fixed token-major staging into reserved shared-pool pages."""
+    if not state.prepared:
+        raise RuntimeError("ConvReplay install staging is not prepared")
+    if pool.spec != state.spec:
+        raise ValueError("ConvReplay staging and shared-pool specs differ")
+    page_count = len(ref.pages)
+    if not 0 < page_count <= state.max_pages:
+        raise ValueError("ConvReplay reserved page count is outside staging capacity")
+    if ref.token_length > state.max_tokens:
+        raise ValueError("ConvReplay Factor span exceeds staging capacity")
+
+    slots = state.destination_slots[:page_count]
+    padded_tokens = page_count * state.spec.page_tokens
+    conv_pages = (
+        state.conv_inputs[:, :, :padded_tokens]
+        .reshape(
+            state.spec.layers,
+            state.spec.conv_dim,
+            page_count,
+            state.spec.page_tokens,
+        )
+        .permute(2, 0, 1, 3)
+        .contiguous()
+    )
+    g_pages = (
+        state.factor_g[:, :, :padded_tokens]
+        .reshape(
+            state.spec.layers,
+            state.spec.heads_v,
+            page_count,
+            state.spec.page_tokens,
+        )
+        .permute(2, 0, 1, 3)
+        .contiguous()
+    )
+    beta_pages = (
+        state.factor_beta[:, :, :padded_tokens]
+        .reshape(
+            state.spec.layers,
+            state.spec.heads_v,
+            page_count,
+            state.spec.page_tokens,
+        )
+        .permute(2, 0, 1, 3)
+        .contiguous()
+    )
+    pool.conv_inputs.index_copy_(0, slots, conv_pages)
+    pool.factor_g.index_copy_(0, slots, g_pages)
+    pool.factor_beta.index_copy_(0, slots, beta_pages)
+
+    pool.base_conv.index_copy_(0, slots[:1], state.base_conv.unsqueeze(0))
+    for page_index in range(1, page_count):
+        start = page_index * state.spec.page_tokens
+        pool.base_conv.index_copy_(
+            0,
+            slots[page_index : page_index + 1],
+            state.conv_inputs[
+                :, :, start - state.spec.conv_window : start
+            ].unsqueeze(0),
+        )

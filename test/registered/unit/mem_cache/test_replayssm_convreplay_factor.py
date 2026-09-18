@@ -1,6 +1,7 @@
+from types import SimpleNamespace
+
 import pytest
 import torch
-from types import SimpleNamespace
 from sglang.srt.mem_cache.replayssm_convreplay_factor import (
     ARM_C_PAGE_TOKENS,
     ARM_C_PAYLOAD_COMPONENTS,
@@ -12,6 +13,7 @@ from sglang.srt.mem_cache.replayssm_convreplay_factor import (
 )
 from sglang.srt.mem_cache.replayssm_convreplay_install_graph import (
     ReplaySSMConvReplayInstallGraphState,
+    install_staging_to_pool,
 )
 from sglang.srt.mem_cache.replayssm_convreplay_runtime import (
     ReplaySSMConvReplayRuntimeManager,
@@ -152,6 +154,91 @@ def test_convreplay_runtime_preallocates_install_graph_storage():
     assert manager.install_graph_state.max_tokens == 32
     assert manager.install_graph_state.capture_enabled.item() == 0
     assert manager.install_graph_state.staging_bytes > 0
+
+
+def test_convreplay_install_staging_packs_reserved_shared_pages():
+    spec = ReplaySSMConvReplayTensorSpec(
+        layers=2,
+        conv_dim=8,
+        heads_v=3,
+        head_dim=2,
+        conv_window=3,
+        beta_dtype=torch.float32,
+    )
+    pool = ReplaySSMConvReplayPhysicalFactorPool(
+        page_capacity=2,
+        spec=spec,
+        device="cpu",
+    )
+    descriptor = ReplaySSMConvReplayFactorDescriptor(
+        source=_node(320),
+        stop=_node(337),
+    )
+    ref = pool.publish(descriptor)
+    state = ReplaySSMConvReplayInstallGraphState.allocate(
+        spec=spec,
+        max_tokens=32,
+        device="cpu",
+    )
+    slots = [pool.page_slot(page) for page in ref.pages]
+    state.prepare(
+        valid_tokens=17,
+        destination_slots=slots,
+        generation=ref.pages[0].generation,
+        source_state_slot=0,
+    )
+    state.conv_inputs[:, :, :17].copy_(
+        torch.arange(2 * 8 * 17, dtype=torch.bfloat16).reshape(2, 8, 17)
+    )
+    state.base_conv.copy_(
+        torch.arange(2 * 8 * 3, dtype=torch.bfloat16).reshape(2, 8, 3)
+    )
+    state.factor_g[:, :, :17].copy_(
+        torch.arange(2 * 3 * 17, dtype=torch.float32).reshape(2, 3, 17)
+    )
+    state.factor_beta[:, :, :17].copy_(state.factor_g[:, :, :17] + 1)
+    install_staging_to_pool(state=state, pool=pool, ref=ref)
+    payload = pool.gather(ref)
+    assert torch.equal(payload.conv_inputs, state.conv_inputs[:, :, :17])
+    assert torch.equal(payload.base_conv, state.base_conv)
+    assert torch.equal(payload.factor_g, state.factor_g[:, :, :17])
+    assert torch.equal(payload.factor_beta, state.factor_beta[:, :, :17])
+
+
+def test_convreplay_runtime_prepares_graph_install_without_live_session():
+    temporal = torch.zeros((2, 3, 1, 2, 2), dtype=torch.float32)
+    conv = torch.zeros((2, 3, 8, 3), dtype=torch.bfloat16)
+    runner = SimpleNamespace(
+        server_args=SimpleNamespace(
+            enable_convreplay_install_graph=True,
+            convreplay_factor_pool_pages=2,
+            convreplay_install_max_tokens=32,
+            tp_size=1,
+        ),
+        req_to_token_pool=SimpleNamespace(
+            mamba_pool=SimpleNamespace(
+                mamba_cache=SimpleNamespace(temporal=temporal, conv=[conv])
+            )
+        ),
+    )
+    manager = ReplaySSMConvReplayRuntimeManager(runner)
+    manager._states[320] = (
+        torch.zeros((2, 1, 2, 2), dtype=torch.float32),
+        torch.zeros((2, 8, 3), dtype=torch.bfloat16),
+    )
+    batch = SimpleNamespace(
+        convreplay_capture_source=320,
+        convreplay_capture_stop=337,
+        convreplay_capture_endpoints=None,
+        convreplay_capture_session=None,
+        convreplay_profile_capture=False,
+        batch_size=1,
+    )
+    manager.begin_capture(batch)
+    assert batch.convreplay_capture_session is None
+    assert manager.install_graph_state.prepared
+    assert manager._pending_graph_install is not None
+    assert manager._pending_graph_install.ref.token_length == 17
 
 
 def test_convreplay_runtime_batches_state_staging_by_endpoint():

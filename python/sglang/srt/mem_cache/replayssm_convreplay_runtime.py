@@ -5,27 +5,39 @@ from __future__ import annotations
 import logging
 import time
 from collections import defaultdict
+from dataclasses import dataclass
 
 import torch
-
 from sglang.srt.mem_cache.replayssm_convreplay_capture import (
     ReplaySSMConvReplayLiveCaptureSession,
 )
 from sglang.srt.mem_cache.replayssm_convreplay_factor import (
     ReplaySSMConvReplayFactorDescriptor,
+    ReplaySSMConvReplayFactorRef,
     ReplaySSMConvReplayPhysicalFactorPool,
     ReplaySSMConvReplayTensorSpec,
 )
 from sglang.srt.mem_cache.replayssm_convreplay_install_graph import (
     ReplaySSMConvReplayInstallGraphState,
+    capture_staging_scatter_graph,
+    install_staging_to_pool,
 )
 from sglang.srt.mem_cache.replayssm_convreplay_staging import (
     broadcast_state_to_slots,
 )
 from sglang.srt.mem_cache.replayssm_prefix_runtime import ReplaySSMLogicalNodeId
 
-
 logger = logging.getLogger(__name__)
+
+
+@dataclass
+class _PendingConvReplayGraphInstall:
+    source: int
+    stop: int
+    endpoints: tuple[int, ...]
+    ref: ReplaySSMConvReplayFactorRef
+    profile_cpu_started: float | None
+    profile_gpu_started: torch.cuda.Event | None
 
 
 class ReplaySSMConvReplayRuntimeManager:
@@ -40,6 +52,12 @@ class ReplaySSMConvReplayRuntimeManager:
         self._staging_warmed = False
         self.shared_factor_pool = None
         self.install_graph_state = None
+        self._pending_graph_install = None
+        self._install_conv_weights = None
+        self._install_conv_bias = None
+        self._grouped_conv_weights = None
+        self._grouped_conv_bias = None
+        self._install_scatter_graph = None
         server_args = getattr(model_runner, "server_args", None)
         if server_args is not None and getattr(
             server_args, "enable_convreplay_install_graph", False
@@ -67,14 +85,71 @@ class ReplaySSMConvReplayRuntimeManager:
                     device=cache.temporal.device,
                 )
             )
+            scatter_started = time.perf_counter()
+            if cache.temporal.is_cuda:
+                self._install_scatter_graph = capture_staging_scatter_graph(
+                    state=self.install_graph_state,
+                    pool=self.shared_factor_pool,
+                )
             logger.info(
                 "Initialized ConvReplay install Graph storage pages=%d "
-                "pool_bytes=%d staging_bytes=%d metadata_bytes=%d",
+                "pool_bytes=%d staging_bytes=%d metadata_bytes=%d "
+                "scatter_graph_build_ms=%.3f",
                 self.shared_factor_pool.page_capacity,
                 self.shared_factor_pool.capacity_bytes,
                 self.install_graph_state.staging_bytes,
                 self.install_graph_state.metadata_bytes,
+                (
+                    (time.perf_counter() - scatter_started) * 1000
+                    if self._install_scatter_graph is not None
+                    else 0.0
+                ),
             )
+
+    def record_install_layer_weights(
+        self,
+        *,
+        layer_index: int,
+        conv_weights: torch.Tensor,
+        conv_bias: torch.Tensor | None,
+    ) -> None:
+        state = self.install_graph_state
+        if state is None or not state.prepared:
+            return
+        if self._install_conv_weights is None:
+            self._install_conv_weights = [None] * state.spec.layers
+            self._install_conv_bias = [None] * state.spec.layers
+        existing = self._install_conv_weights[layer_index]
+        if existing is not None and existing.data_ptr() != conv_weights.data_ptr():
+            raise RuntimeError("ConvReplay install convolution weights changed")
+        self._install_conv_weights[layer_index] = conv_weights
+        self._install_conv_bias[layer_index] = conv_bias
+
+    def _grouped_install_weights(self) -> tuple[torch.Tensor, torch.Tensor]:
+        if self._grouped_conv_weights is not None:
+            return self._grouped_conv_weights, self._grouped_conv_bias
+        state = self.install_graph_state
+        if state is None or self._install_conv_weights is None:
+            raise RuntimeError("ConvReplay install weights were not observed")
+        if any(weight is None for weight in self._install_conv_weights):
+            raise RuntimeError("ConvReplay install weights are incomplete")
+        weights = torch.stack(self._install_conv_weights)
+        bias_rows = []
+        for weight, bias in zip(
+            self._install_conv_weights, self._install_conv_bias
+        ):
+            bias_rows.append(
+                torch.zeros(
+                    weight.shape[0],
+                    dtype=weight.dtype,
+                    device=weight.device,
+                )
+                if bias is None
+                else bias
+            )
+        self._grouped_conv_weights = weights
+        self._grouped_conv_bias = torch.stack(bias_rows)
+        return self._grouped_conv_weights, self._grouped_conv_bias
 
     def _restore_slots(self, forward_batch):
         pool = self.model_runner.req_to_token_pool
@@ -221,6 +296,47 @@ class ReplaySSMConvReplayRuntimeManager:
             source=ReplaySSMLogicalNodeId(namespace, f"state-{source}", int(source)),
             stop=ReplaySSMLogicalNodeId(namespace, f"state-{stop}", int(stop)),
         )
+        if (
+            self.install_graph_state is not None
+            and span <= self.install_graph_state.max_tokens
+            and source in self._states
+            and self._pending_graph_install is None
+        ):
+            try:
+                ref = self.shared_factor_pool.publish(descriptor)
+            except RuntimeError:
+                ref = None
+            if ref is not None:
+                slots = [
+                    self.shared_factor_pool.page_slot(page) for page in ref.pages
+                ]
+                self.install_graph_state.prepare(
+                    valid_tokens=span,
+                    destination_slots=slots,
+                    generation=ref.pages[0].generation,
+                    source_state_slot=0,
+                )
+                endpoints = tuple(
+                    int(endpoint)
+                    for endpoint in (
+                        forward_batch.convreplay_capture_endpoints or [stop]
+                    )
+                )
+                self._pending_graph_install = _PendingConvReplayGraphInstall(
+                    source=int(source),
+                    stop=int(stop),
+                    endpoints=endpoints,
+                    ref=ref,
+                    profile_cpu_started=profile_cpu_started,
+                    profile_gpu_started=profile_gpu_started,
+                )
+                logger.info(
+                    "ConvReplay span capture begin source=%d stop=%d "
+                    "session=False install_path=bcg_eager_seam",
+                    source,
+                    stop,
+                )
+                return
         forward_batch.convreplay_capture_session = (
             ReplaySSMConvReplayLiveCaptureSession(
                 pool=pool,
@@ -241,6 +357,10 @@ class ReplaySSMConvReplayRuntimeManager:
         )
 
     def capture(self, forward_batch) -> None:
+        pending = self._pending_graph_install
+        if pending is not None:
+            self._finish_graph_install(forward_batch, pending)
+
         session = forward_batch.convreplay_capture_session
         if session is not None:
             profile_gpu_forward_finished = (
@@ -383,3 +503,102 @@ class ReplaySSMConvReplayRuntimeManager:
             int(slots[0]),
             len(self._states),
         )
+
+    def _finish_graph_install(
+        self,
+        forward_batch,
+        pending: _PendingConvReplayGraphInstall,
+    ) -> None:
+        state = self.install_graph_state
+        pool = self.shared_factor_pool
+        if state is None or pool is None:
+            raise RuntimeError("ConvReplay Graph install storage is unavailable")
+        if (
+            int(forward_batch.convreplay_capture_source) != pending.source
+            or int(forward_batch.convreplay_capture_stop) != pending.stop
+        ):
+            raise RuntimeError("ConvReplay pending Graph install does not match batch")
+
+        forward_finished = (
+            torch.cuda.Event(enable_timing=True)
+            if pending.profile_gpu_started is not None
+            else None
+        )
+        install_finished = (
+            torch.cuda.Event(enable_timing=True)
+            if pending.profile_gpu_started is not None
+            else None
+        )
+        scatter_finished = (
+            torch.cuda.Event(enable_timing=True)
+            if pending.profile_gpu_started is not None
+            else None
+        )
+        if forward_finished is not None:
+            forward_finished.record()
+        try:
+            if self._install_scatter_graph is None:
+                install_staging_to_pool(state=state, pool=pool, ref=pending.ref)
+            else:
+                self._install_scatter_graph.replay()
+            if scatter_finished is not None:
+                scatter_finished.record()
+            source_state = self._states[pending.source]
+            conv_weights, conv_bias = self._grouped_install_weights()
+            from benchmark_tp4_armc_grouped_restore import run_grouped
+
+            for endpoint in pending.endpoints:
+                token_length = endpoint - pending.source
+                if token_length <= 0 or token_length > pending.ref.token_length:
+                    raise ValueError(
+                        "ConvReplay requested endpoint is outside the captured span"
+                    )
+                payload = pool.gather(pending.ref, token_length=token_length)
+                destination = torch.empty_like(source_state[0])
+                run_grouped(
+                    source_state[0],
+                    destination,
+                    payload.conv_inputs,
+                    payload.base_conv,
+                    payload.factor_g,
+                    payload.factor_beta,
+                    conv_weights,
+                    conv_bias,
+                    16,
+                    "production",
+                )
+                endpoint_conv = payload.conv_inputs[
+                    :, :, -state.spec.conv_window :
+                ]
+                self._states[endpoint] = (
+                    destination,
+                    endpoint_conv.clone(),
+                )
+                logger.info(
+                    "ConvReplay restored arbitrary endpoint=%d from source=%d "
+                    "install_path=bcg_eager_seam",
+                    endpoint,
+                    pending.source,
+                )
+            if install_finished is not None:
+                install_finished.record()
+                install_finished.synchronize()
+                logger.info(
+                    "ConvReplay Graph capture profile span=%d endpoints=%d "
+                    "producer_bcg_gpu_ms=%.6f scatter_graph_gpu_ms=%.6f "
+                    "materialize_gpu_ms=%.6f "
+                    "cpu_wall_ms=%.6f",
+                    pending.stop - pending.source,
+                    len(pending.endpoints),
+                    pending.profile_gpu_started.elapsed_time(forward_finished),
+                    forward_finished.elapsed_time(scatter_finished),
+                    scatter_finished.elapsed_time(install_finished),
+                    (time.perf_counter() - pending.profile_cpu_started) * 1000,
+                )
+            else:
+                torch.cuda.synchronize(device=source_state[0].device)
+        finally:
+            if pool.is_live(pending.ref):
+                pool.release_cache(pending.ref)
+            state.reset()
+            self._pending_graph_install = None
