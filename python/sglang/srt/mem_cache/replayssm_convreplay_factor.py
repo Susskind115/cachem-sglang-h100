@@ -186,8 +186,8 @@ class ReplaySSMConvReplayTensorSpec:
             raise ValueError("ConvReplay conv payload must use BF16")
         if self.gate_dtype != torch.float32:
             raise ValueError("ConvReplay gate payload must use FP32")
-        if self.beta_dtype != torch.bfloat16:
-            raise ValueError("ConvReplay beta payload must use BF16")
+        if self.beta_dtype not in (torch.bfloat16, torch.float32):
+            raise ValueError("ConvReplay beta payload must use BF16 or FP32")
 
     @property
     def component_shapes(self) -> dict[str, tuple[int, ...]]:

@@ -67,7 +67,7 @@ class ReplaySSMConvReplayLiveCaptureSession:
             dtype=pool.spec.conv_dtype,
             device=pool.device,
         )
-        self.conv_bias = torch.empty(
+        self.conv_bias = torch.zeros(
             (pool.spec.layers, pool.spec.conv_dim),
             dtype=pool.spec.conv_dtype,
             device=pool.device,

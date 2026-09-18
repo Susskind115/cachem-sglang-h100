@@ -44,6 +44,13 @@ class ReplaySSMConvReplayRuntimeManager:
             raise RuntimeError("ConvReplay capture requires a radix track slot")
         return pool.translate_mamba_indices(indices.view(-1)).to(torch.long)
 
+    def _forward_slots(self, forward_batch):
+        backend = getattr(self.model_runner.attn_backend, "linear_attn_backend", None)
+        metadata = None if backend is None else backend.forward_metadata
+        if metadata is None or metadata.mamba_cache_indices is None:
+            raise RuntimeError("ConvReplay forward slot metadata is unavailable")
+        return metadata.mamba_cache_indices[: forward_batch.batch_size].to(torch.long)
+
     def restore(self, forward_batch) -> None:
         endpoints = forward_batch.convreplay_restore_endpoints
         if not endpoints:
@@ -102,6 +109,7 @@ class ReplaySSMConvReplayRuntimeManager:
             heads_v=int(heads),
             head_dim=int(head_dim),
             conv_window=int(window),
+            beta_dtype=torch.float32,
         )
         pool = ReplaySSMConvReplayPhysicalFactorPool(
             page_capacity=(span + spec.page_tokens - 1) // spec.page_tokens,
@@ -129,6 +137,7 @@ class ReplaySSMConvReplayRuntimeManager:
     def capture(self, forward_batch) -> None:
         session = forward_batch.convreplay_capture_session
         if session is not None:
+            cache = self.model_runner.req_to_token_pool.mamba_pool.mamba_cache
             source = int(forward_batch.convreplay_capture_source)
             stop = int(forward_batch.convreplay_capture_stop)
             ref = session.finish()
@@ -180,6 +189,38 @@ class ReplaySSMConvReplayRuntimeManager:
                     endpoint,
                     source,
                 )
+
+        compare_endpoint = forward_batch.convreplay_compare_endpoint
+        if compare_endpoint is not None:
+            if forward_batch.batch_size != 1:
+                raise RuntimeError("ConvReplay comparison requires one request")
+            compare_endpoint = int(compare_endpoint)
+            materialized = self._states.get(compare_endpoint)
+            if materialized is None:
+                raise KeyError(
+                    f"ConvReplay endpoint {compare_endpoint} is not materialized"
+                )
+            cache = self.model_runner.req_to_token_pool.mamba_pool.mamba_cache
+            slot = int(self._forward_slots(forward_batch)[0])
+            state_delta = (
+                materialized[0].float() - cache.temporal[:, slot].float()
+            ).abs()
+            native_conv = torch.stack(
+                [
+                    cache.conv[0][layer, slot]
+                    for layer in range(cache.temporal.shape[0])
+                ]
+            )
+            materialized_conv = torch.stack(materialized[1])
+            conv_delta = (materialized_conv.float() - native_conv.float()).abs()
+            logger.info(
+                "ConvReplay endpoint audit endpoint=%d state_max=%.6g "
+                "state_mean=%.6g conv_max=%.6g",
+                compare_endpoint,
+                float(state_delta.max()),
+                float(state_delta.mean()),
+                float(conv_delta.max()),
+            )
 
         endpoint = forward_batch.convreplay_capture_endpoint
         if endpoint is None:

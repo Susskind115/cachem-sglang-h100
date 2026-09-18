@@ -1,6 +1,7 @@
 import pytest
 import torch
 from sglang.srt.mem_cache.replayssm_convreplay_factor import (
+    ARM_C_PAGE_TOKENS,
     ARM_C_PAYLOAD_COMPONENTS,
     ReplaySSMConvReplayFactorDescriptor,
     ReplaySSMConvReplayFactorPool,
@@ -64,6 +65,18 @@ def test_convreplay_runtime_separates_capture_and_restore_slots():
     manager = ReplaySSMConvReplayRuntimeManager(ModelRunner())
     assert manager._capture_slots(ForwardBatch()).tolist() == [23, 24, 25]
     assert manager._restore_slots(ForwardBatch()).tolist() == [100, 101, 102]
+
+
+def test_convreplay_tensor_spec_allows_fp32_beta_for_correctness_probe():
+    bf16_spec = ReplaySSMConvReplayTensorSpec(layers=2, conv_dim=8, heads_v=3)
+    fp32_spec = ReplaySSMConvReplayTensorSpec(
+        layers=2,
+        conv_dim=8,
+        heads_v=3,
+        beta_dtype=torch.float32,
+    )
+    expected_extra = 2 * 3 * ARM_C_PAGE_TOKENS * 2
+    assert fp32_spec.bytes_per_page - bf16_spec.bytes_per_page == expected_extra
 
 
 def test_convreplay_pool_accounts_pages_as_state_equivalents_and_shares_refs():
