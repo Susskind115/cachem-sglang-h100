@@ -1,9 +1,12 @@
 import pytest
+import torch
 from sglang.srt.mem_cache.replayssm_convreplay_factor import (
     ARM_C_PAYLOAD_COMPONENTS,
     ReplaySSMConvReplayFactorDescriptor,
     ReplaySSMConvReplayFactorPool,
     ReplaySSMConvReplayLifecycle,
+    ReplaySSMConvReplayPhysicalFactorPool,
+    ReplaySSMConvReplayTensorSpec,
 )
 from sglang.srt.mem_cache.replayssm_prefix_runtime import (
     ReplaySSMCompatibilityKey,
@@ -129,3 +132,129 @@ def test_convreplay_rejects_materialization_of_wrong_state():
     restoring = pool.begin_restore(ref)
     with pytest.raises(ValueError, match="match the Factor stop"):
         pool.finish_materialization(restoring, state_binding=_state_binding(_node(332)))
+
+
+def _physical_pool(capacity=4):
+    spec = ReplaySSMConvReplayTensorSpec(
+        layers=2,
+        conv_dim=8,
+        heads_v=3,
+        conv_window=3,
+    )
+    return ReplaySSMConvReplayPhysicalFactorPool(
+        page_capacity=capacity,
+        spec=spec,
+        device=torch.device("cpu"),
+    )
+
+
+def test_convreplay_physical_pool_captures_and_gathers_arbitrary_stop():
+    pool = _physical_pool()
+    tokens = 33
+    conv_inputs = torch.arange(
+        pool.spec.layers * pool.spec.conv_dim * tokens,
+        dtype=torch.bfloat16,
+    ).reshape(pool.spec.layers, pool.spec.conv_dim, tokens)
+    base_conv = torch.full(
+        (pool.spec.layers, pool.spec.conv_dim, pool.spec.conv_window),
+        -1.0,
+        dtype=torch.bfloat16,
+    )
+    factor_g = torch.arange(
+        pool.spec.layers * pool.spec.heads_v * tokens,
+        dtype=torch.float32,
+    ).reshape(pool.spec.layers, pool.spec.heads_v, tokens)
+    factor_beta = torch.arange(
+        pool.spec.layers * pool.spec.heads_v * tokens,
+        dtype=torch.bfloat16,
+    ).reshape(pool.spec.layers, pool.spec.heads_v, tokens)
+
+    ref = pool.publish_captured(
+        ReplaySSMConvReplayFactorDescriptor(
+            source=_node(320),
+            stop=_node(353),
+        ),
+        conv_inputs=conv_inputs,
+        base_conv=base_conv,
+        factor_g=factor_g,
+        factor_beta=factor_beta,
+    )
+    assert len(ref.pages) == 3
+    gathered = pool.gather(ref, token_length=17)
+    assert tuple(gathered.conv_inputs.shape) == (2, 8, 17)
+    assert tuple(gathered.factor_g.shape) == (2, 3, 17)
+    assert tuple(gathered.factor_beta.shape) == (2, 3, 17)
+    assert torch.equal(gathered.conv_inputs, conv_inputs[:, :, :17])
+    assert torch.equal(gathered.factor_g, factor_g[:, :, :17])
+    assert torch.equal(gathered.factor_beta, factor_beta[:, :, :17])
+    assert torch.equal(gathered.base_conv, base_conv)
+    assert not hasattr(pool, "factor_d")
+    assert not hasattr(pool, "factor_k")
+    assert pool.capacity_bytes == 4 * pool.spec.bytes_per_page
+
+
+def test_convreplay_physical_retirement_reuses_slot_with_new_generation():
+    pool = _physical_pool(capacity=1)
+    spec = pool.spec
+    conv_inputs = torch.zeros(
+        (spec.layers, spec.conv_dim, 16), dtype=spec.conv_dtype
+    )
+    base_conv = torch.zeros(
+        (spec.layers, spec.conv_dim, spec.conv_window), dtype=spec.conv_dtype
+    )
+    factor_g = torch.zeros(
+        (spec.layers, spec.heads_v, 16), dtype=spec.gate_dtype
+    )
+    factor_beta = torch.zeros(
+        (spec.layers, spec.heads_v, 16), dtype=spec.beta_dtype
+    )
+    descriptor = ReplaySSMConvReplayFactorDescriptor(
+        source=_node(320),
+        stop=_node(336),
+    )
+    first = pool.publish_captured(
+        descriptor,
+        conv_inputs=conv_inputs,
+        base_conv=base_conv,
+        factor_g=factor_g,
+        factor_beta=factor_beta,
+    )
+    pool.release_cache(first)
+    assert not pool.is_live(first)
+    second = pool.publish_captured(
+        descriptor,
+        conv_inputs=conv_inputs,
+        base_conv=base_conv,
+        factor_g=factor_g,
+        factor_beta=factor_beta,
+    )
+    assert second.pages[0].generation > first.pages[0].generation
+    with pytest.raises(ValueError, match="stale or unknown"):
+        pool.gather(first)
+
+
+def test_convreplay_endpoint_views_share_pages_but_keep_lifecycles():
+    pool = ReplaySSMConvReplayFactorPool(page_capacity=8)
+    parent = pool.publish(
+        ReplaySSMConvReplayFactorDescriptor(
+            source=_node(320),
+            stop=_node(448),
+        )
+    )
+    first = pool.publish_view(parent, _node(336))
+    second = pool.publish_view(parent, _node(352))
+    report = pool.memory_report()
+    assert report.factor_chains == 3
+    assert report.factor_pages == 8
+    assert report.factor_state_equivalents == 1.0
+    assert pool.available_pages == 0
+
+    first_restoring = pool.begin_restore(first)
+    first_done = pool.finish_materialization(
+        first_restoring,
+        state_binding=_state_binding(_node(336)),
+    )
+    assert first_done.lifecycle == ReplaySSMConvReplayLifecycle.STATE_READY
+    second_restoring = pool.begin_restore(second)
+    assert second_restoring.restore_count == 1
+    assert pool.memory_report().factor_pages == 8
