@@ -582,6 +582,75 @@ class ReplaySSMConvReplayPhysicalFactorPool(ReplaySSMConvReplayFactorPool):
                 self.base_conv[slot].copy_(preceding)
         return ref
 
+    def write_layer(
+        self,
+        ref: ReplaySSMConvReplayFactorRef,
+        *,
+        layer_id: int,
+        conv_inputs: torch.Tensor,
+        base_conv: torch.Tensor,
+        factor_g: torch.Tensor,
+        factor_beta: torch.Tensor,
+    ) -> None:
+        """Write one live GDN layer into an already-published Factor chain."""
+        self._validate(ref)
+        if not 0 <= layer_id < self.spec.layers:
+            raise ValueError("ConvReplay layer id is outside the tensor pool")
+        token_length = ref.token_length
+        expected = {
+            "conv_inputs": (self.spec.conv_dim, token_length),
+            "base_conv": (self.spec.conv_dim, self.spec.conv_window),
+            "factor_g": (self.spec.heads_v, token_length),
+            "factor_beta": (self.spec.heads_v, token_length),
+        }
+        supplied = {
+            "conv_inputs": tuple(conv_inputs.shape),
+            "base_conv": tuple(base_conv.shape),
+            "factor_g": tuple(factor_g.shape),
+            "factor_beta": tuple(factor_beta.shape),
+        }
+        if supplied != expected:
+            raise ValueError(
+                f"ConvReplay layer shape mismatch: {supplied} != {expected}"
+            )
+        if conv_inputs.dtype != self.spec.conv_dtype or base_conv.dtype != self.spec.conv_dtype:
+            raise ValueError("ConvReplay conv layer dtype mismatch")
+        if factor_g.dtype != self.spec.gate_dtype:
+            raise ValueError("ConvReplay gate layer dtype mismatch")
+        if factor_beta.dtype != self.spec.beta_dtype:
+            raise ValueError("ConvReplay beta layer dtype mismatch")
+
+        for page in ref.pages:
+            slot = self.page_slot(page)
+            start = page.page_index * self.spec.page_tokens
+            stop = min(start + self.spec.page_tokens, token_length)
+            width = stop - start
+            self.conv_inputs[slot, layer_id, :, :width].copy_(
+                conv_inputs[:, start:stop]
+            )
+            self.factor_g[slot, layer_id, :, :width].copy_(
+                factor_g[:, start:stop]
+            )
+            self.factor_beta[slot, layer_id, :, :width].copy_(
+                factor_beta[:, start:stop]
+            )
+            if page.page_index == 0:
+                self.base_conv[slot, layer_id].copy_(base_conv)
+            else:
+                preceding_start = max(0, start - self.spec.conv_window)
+                preceding = conv_inputs[:, preceding_start:start]
+                if preceding.shape[-1] < self.spec.conv_window:
+                    padded = torch.zeros(
+                        self.base_conv[slot, layer_id].shape,
+                        dtype=conv_inputs.dtype,
+                        device=conv_inputs.device,
+                    )
+                    padded[:, self.spec.conv_window - preceding.shape[-1] :].copy_(
+                        preceding
+                    )
+                    preceding = padded
+                self.base_conv[slot, layer_id].copy_(preceding)
+
     def gather(
         self,
         ref: ReplaySSMConvReplayFactorRef,

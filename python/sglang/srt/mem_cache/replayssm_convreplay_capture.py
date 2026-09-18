@@ -1,0 +1,103 @@
+"""Live-forward capture adapter for Arm C ConvReplay Factors."""
+
+from __future__ import annotations
+
+import torch
+
+from sglang.srt.mem_cache.replayssm_convreplay_factor import (
+    ReplaySSMConvReplayFactorDescriptor,
+    ReplaySSMConvReplayFactorRef,
+    ReplaySSMConvReplayPhysicalFactorPool,
+)
+
+
+def _gdn_gating(a_log, a, b, dt_bias):
+    """Use the production kernel on CUDA and the same formula on CPU tests."""
+    if a.is_cuda:
+        from sglang.kernels.ops.attention.fla.fused_gdn_gating import (
+            fused_gdn_gating,
+        )
+
+        return fused_gdn_gating(a_log, a, b, dt_bias)
+    return (
+        -torch.exp(a_log.float())
+        * torch.nn.functional.softplus(a.float() + dt_bias.float()),
+        torch.sigmoid(b.float()),
+    )
+
+
+class ReplaySSMConvReplayLiveCaptureSession:
+    """Collect per-layer live GDN outputs into one physical Arm C chain."""
+
+    def __init__(
+        self,
+        *,
+        pool: ReplaySSMConvReplayPhysicalFactorPool,
+        descriptor: ReplaySSMConvReplayFactorDescriptor,
+    ) -> None:
+        self.pool = pool
+        self.descriptor = descriptor
+        self.ref = pool.publish(descriptor)
+        self._captured_layers: set[int] = set()
+
+    def capture_layer(
+        self,
+        *,
+        layer_id: int,
+        mixed_qkv: torch.Tensor,
+        a: torch.Tensor,
+        b: torch.Tensor,
+        a_log: torch.Tensor,
+        dt_bias: torch.Tensor,
+        source_conv_window: torch.Tensor,
+    ) -> None:
+        if layer_id in self._captured_layers:
+            raise ValueError("ConvReplay layer captured twice")
+        token_length = self.descriptor.token_length
+        if tuple(mixed_qkv.shape) != (token_length, self.pool.spec.conv_dim):
+            raise ValueError(
+                f"live mixed_qkv shape {tuple(mixed_qkv.shape)} does not match "
+                f"({token_length}, {self.pool.spec.conv_dim})"
+            )
+        if tuple(a.shape) != (token_length, self.pool.spec.heads_v):
+            raise ValueError("live gating input a has the wrong shape")
+        if tuple(b.shape) != tuple(a.shape):
+            raise ValueError("live gating inputs a and b have different shapes")
+        if source_conv_window.ndim == 2:
+            source_conv_window = source_conv_window.unsqueeze(0)
+        if tuple(source_conv_window.shape) != (
+            1,
+            self.pool.spec.conv_dim,
+            self.pool.spec.conv_window,
+        ):
+            raise ValueError("live source convolution window has the wrong shape")
+        if mixed_qkv.device != self.pool.device:
+            raise ValueError("live capture device does not match the typed pool")
+
+        raw_inputs = mixed_qkv.t().contiguous()
+        factor_g, factor_beta = _gdn_gating(a_log, a, b, dt_bias)
+        # fused_gdn_gating returns [1, tokens, heads] on CUDA.
+        factor_g = factor_g.squeeze(0).t().contiguous().to(
+            self.pool.spec.gate_dtype
+        )
+        factor_beta = factor_beta.squeeze(0).t().contiguous().to(
+            self.pool.spec.beta_dtype
+        )
+        self.pool.write_layer(
+            self.ref,
+            layer_id=layer_id,
+            conv_inputs=raw_inputs,
+            base_conv=source_conv_window[0].contiguous(),
+            factor_g=factor_g,
+            factor_beta=factor_beta,
+        )
+        self._captured_layers.add(layer_id)
+
+    def finish(self) -> ReplaySSMConvReplayFactorRef:
+        expected = set(range(self.pool.spec.layers))
+        if self._captured_layers != expected:
+            missing = sorted(expected - self._captured_layers)
+            raise RuntimeError(
+                f"ConvReplay capture is incomplete; missing layers {missing}"
+            )
+        return self.ref
