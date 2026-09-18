@@ -1875,6 +1875,26 @@ class ServerArgs:
         "Capture planned Factor pages inside ordinary BS1 GDN prefill graphs.",
         NS("exec.features"),
     ] = False
+    enable_convreplay_install_graph: A[
+        bool,
+        "Preallocate TP4 Arm C staging and shared pages for graph-resident installation.",
+        NS("exec.mamba"),
+    ] = False
+    convreplay_factor_pool_pages: A[
+        int,
+        "Per-rank Arm C shared-pool page capacity for graph-resident installation.",
+        NS("exec.mamba"),
+    ] = 0
+    convreplay_install_max_tokens: A[
+        int,
+        "Maximum Arm C token span represented by one installation Graph.",
+        NS("exec.mamba"),
+    ] = 128
+    convreplay_install_fallback: A[
+        Literal["eager", "skip"],
+        "Fallback when graph-resident Arm C installation cannot reserve pages.",
+        NS("exec.mamba"),
+    ] = "eager"
     cuda_graph_tc_compiler: A[
         Optional[Literal["eager", "inductor"]],
         "Compiler used by the tc_piecewise backend (currently only the prefill phase consumes it).",
@@ -6620,6 +6640,43 @@ class ServerArgs:
             )
 
     def _handle_linear_attn_backend(self):
+        if self.enable_convreplay_install_graph:
+            if (
+                self.device != "cuda"
+                or self.tp_size != 4
+                or self.ep_size != 1
+                or self.dp_size != 1
+                or self.pp_size != 1
+                or self.enable_dp_attention
+                or not self.disable_overlap_schedule
+                or self.quantization is not None
+                or (self.linear_attn_prefill_backend or self.linear_attn_backend)
+                != "triton"
+                or self.cuda_graph_config.prefill.backend != Backend.BREAKABLE
+            ):
+                raise ValueError(
+                    "ConvReplay install Graph requires CUDA unquantized TP4, "
+                    "EP1/DP1/PP1, Triton GDN, non-overlap breakable prefill"
+                )
+            if not 0 < self.convreplay_install_max_tokens <= 128:
+                raise ValueError(
+                    "--convreplay-install-max-tokens must be within [1, 128]"
+                )
+            minimum_pages = (self.convreplay_install_max_tokens + 15) // 16
+            if self.convreplay_factor_pool_pages < minimum_pages:
+                raise ValueError(
+                    "--convreplay-factor-pool-pages must hold at least one "
+                    "maximum-length Arm C chain"
+                )
+        elif (
+            self.convreplay_factor_pool_pages != 0
+            or self.convreplay_install_max_tokens != 128
+            or self.convreplay_install_fallback != "eager"
+        ):
+            raise ValueError(
+                "A ConvReplay install option requires "
+                "--enable-convreplay-install-graph"
+            )
         if self.linear_replayssm_prefix_pool_layout == "buddy_slab" and (
             not self.enable_linear_replayssm_prefix_runtime
             or not self.enable_linear_replayssm_shared_prefix_pool

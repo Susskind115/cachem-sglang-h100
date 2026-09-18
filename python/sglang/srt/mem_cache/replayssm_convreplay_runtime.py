@@ -16,6 +16,9 @@ from sglang.srt.mem_cache.replayssm_convreplay_factor import (
     ReplaySSMConvReplayPhysicalFactorPool,
     ReplaySSMConvReplayTensorSpec,
 )
+from sglang.srt.mem_cache.replayssm_convreplay_install_graph import (
+    ReplaySSMConvReplayInstallGraphState,
+)
 from sglang.srt.mem_cache.replayssm_convreplay_staging import (
     broadcast_state_to_slots,
 )
@@ -35,6 +38,43 @@ class ReplaySSMConvReplayRuntimeManager:
         self.restore_count = 0
         self.restored_requests = 0
         self._staging_warmed = False
+        self.shared_factor_pool = None
+        self.install_graph_state = None
+        server_args = getattr(model_runner, "server_args", None)
+        if server_args is not None and getattr(
+            server_args, "enable_convreplay_install_graph", False
+        ):
+            cache = model_runner.req_to_token_pool.mamba_pool.mamba_cache
+            layers, _slots, heads, head_dim, _columns = cache.temporal.shape
+            conv_dim, conv_window = cache.conv[0].shape[-2:]
+            spec = ReplaySSMConvReplayTensorSpec(
+                layers=int(layers),
+                conv_dim=int(conv_dim),
+                heads_v=int(heads),
+                head_dim=int(head_dim),
+                conv_window=int(conv_window),
+                beta_dtype=torch.float32,
+            )
+            self.shared_factor_pool = ReplaySSMConvReplayPhysicalFactorPool(
+                page_capacity=int(server_args.convreplay_factor_pool_pages),
+                spec=spec,
+                device=cache.temporal.device,
+            )
+            self.install_graph_state = (
+                ReplaySSMConvReplayInstallGraphState.allocate(
+                    spec=spec,
+                    max_tokens=int(server_args.convreplay_install_max_tokens),
+                    device=cache.temporal.device,
+                )
+            )
+            logger.info(
+                "Initialized ConvReplay install Graph storage pages=%d "
+                "pool_bytes=%d staging_bytes=%d metadata_bytes=%d",
+                self.shared_factor_pool.page_capacity,
+                self.shared_factor_pool.capacity_bytes,
+                self.install_graph_state.staging_bytes,
+                self.install_graph_state.metadata_bytes,
+            )
 
     def _restore_slots(self, forward_batch):
         pool = self.model_runner.req_to_token_pool

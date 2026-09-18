@@ -10,6 +10,9 @@ from sglang.srt.mem_cache.replayssm_convreplay_factor import (
     ReplaySSMConvReplayPhysicalFactorPool,
     ReplaySSMConvReplayTensorSpec,
 )
+from sglang.srt.mem_cache.replayssm_convreplay_install_graph import (
+    ReplaySSMConvReplayInstallGraphState,
+)
 from sglang.srt.mem_cache.replayssm_convreplay_runtime import (
     ReplaySSMConvReplayRuntimeManager,
 )
@@ -64,6 +67,8 @@ def test_convreplay_runtime_separates_capture_and_restore_slots():
         mamba_track_indices = torch.tensor([23, 24, 25])
 
     manager = ReplaySSMConvReplayRuntimeManager(ModelRunner())
+    assert manager.shared_factor_pool is None
+    assert manager.install_graph_state is None
     assert manager._capture_slots(ForwardBatch()).tolist() == [23, 24, 25]
     assert manager._restore_slots(ForwardBatch()).tolist() == [100, 101, 102]
 
@@ -78,6 +83,75 @@ def test_convreplay_tensor_spec_allows_fp32_beta_for_correctness_probe():
     )
     expected_extra = 2 * 3 * ARM_C_PAGE_TOKENS * 2
     assert fp32_spec.bytes_per_page - bf16_spec.bytes_per_page == expected_extra
+
+
+def test_convreplay_install_graph_state_starts_disabled_and_resets_metadata():
+    spec = ReplaySSMConvReplayTensorSpec(
+        layers=2,
+        conv_dim=8,
+        heads_v=3,
+        head_dim=2,
+        beta_dtype=torch.float32,
+    )
+    state = ReplaySSMConvReplayInstallGraphState.allocate(
+        spec=spec,
+        max_tokens=32,
+        device="cpu",
+    )
+    assert state.capture_enabled.item() == 0
+    assert state.destination_slots.tolist() == [-1, -1]
+    assert state.conv_inputs.shape == (2, 8, 32)
+    assert state.factor_beta.dtype == torch.float32
+
+    state.prepare(
+        valid_tokens=17,
+        destination_slots=[4, 7],
+        generation=3,
+        source_state_slot=2,
+    )
+    assert state.capture_enabled.item() == 1
+    assert state.valid_tokens.item() == 17
+    assert state.page_count.item() == 2
+    assert state.destination_slots.tolist() == [4, 7]
+    assert state.generation.item() == 3
+    assert state.source_state_slot.item() == 2
+    with pytest.raises(RuntimeError, match="pending install"):
+        state.prepare(
+            valid_tokens=16,
+            destination_slots=[1],
+            generation=4,
+            source_state_slot=2,
+        )
+
+    state.reset()
+    assert state.capture_enabled.item() == 0
+    assert state.valid_tokens.item() == 0
+    assert state.page_count.item() == 0
+    assert state.destination_slots.tolist() == [-1, -1]
+    assert state.generation.item() == -1
+    assert state.source_state_slot.item() == -1
+
+
+def test_convreplay_runtime_preallocates_install_graph_storage():
+    temporal = torch.zeros((2, 3, 1, 2, 2), dtype=torch.float32)
+    conv = torch.zeros((2, 3, 8, 3), dtype=torch.bfloat16)
+    runner = SimpleNamespace(
+        server_args=SimpleNamespace(
+            enable_convreplay_install_graph=True,
+            convreplay_factor_pool_pages=4,
+            convreplay_install_max_tokens=32,
+        ),
+        req_to_token_pool=SimpleNamespace(
+            mamba_pool=SimpleNamespace(
+                mamba_cache=SimpleNamespace(temporal=temporal, conv=[conv])
+            )
+        ),
+    )
+    manager = ReplaySSMConvReplayRuntimeManager(runner)
+    assert manager.shared_factor_pool.page_capacity == 4
+    assert manager.install_graph_state.max_tokens == 32
+    assert manager.install_graph_state.capture_enabled.item() == 0
+    assert manager.install_graph_state.staging_bytes > 0
 
 
 def test_convreplay_runtime_batches_state_staging_by_endpoint():
