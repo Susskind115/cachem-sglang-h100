@@ -1162,6 +1162,27 @@ class GDNAttnBackend(MambaAttnBackendBase):
         else:
             has_initial_states = forward_batch.extend_prefix_lens > 0
 
+        convreplay_session = getattr(
+            forward_batch, "convreplay_capture_session", None
+        )
+        if convreplay_session is not None:
+            if forward_batch.batch_size != 1:
+                raise RuntimeError("ConvReplay live capture requires one request")
+            convreplay_session.capture_layer(
+                layer_id=self.req_to_token_pool.mamba2_layer_index(
+                    layer.layer_id
+                ),
+                mixed_qkv=raw_mixed_qkv,
+                a=a,
+                b=b,
+                a_log=layer.A_log,
+                dt_bias=layer.dt_bias,
+                source_conv_window=conv_states[state_cache_indices[0]],
+                source_state=ssm_states[state_cache_indices[0]],
+                conv_weights=layer.conv_weights,
+                conv_bias=layer.bias,
+            )
+
         factor_ready_event = getattr(
             forward_batch, "replayssm_factor_initial_ready_event", None
         )

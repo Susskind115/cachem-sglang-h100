@@ -170,6 +170,7 @@ class ReplaySSMConvReplayTensorSpec:
     layers: int
     conv_dim: int
     heads_v: int
+    head_dim: int = 128
     conv_window: int = 3
     page_tokens: int = ARM_C_PAGE_TOKENS
     conv_dtype: torch.dtype = torch.bfloat16

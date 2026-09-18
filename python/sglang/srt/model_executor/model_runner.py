@@ -91,6 +91,9 @@ from sglang.srt.mem_cache.kv_cache_configurator import (
     KVCacheConfigurator,
 )
 from sglang.srt.mem_cache.memory_pool import HybridReqToTokenPool, ReqToTokenPool
+from sglang.srt.mem_cache.replayssm_convreplay_runtime import (
+    ReplaySSMConvReplayRuntimeManager,
+)
 from sglang.srt.model_executor.cuda_graph_config import (
     cuda_graph_fully_disabled,
 )
@@ -1934,6 +1937,8 @@ class ModelRunner:
             if not forward_batch.forward_mode.is_decode():
                 self._maybe_execute_deferred_mamba_cow_and_clear(forward_batch)
                 self._maybe_execute_replayssm_prefix_restore(forward_batch)
+                self._get_convreplay_runtime_manager().begin_capture(forward_batch)
+                self._get_convreplay_runtime_manager().restore(forward_batch)
 
             dwdp_mgr = get_global_dwdp_manager()
             if dwdp_mgr is not None:
@@ -1990,6 +1995,7 @@ class ModelRunner:
 
             self._maybe_execute_replayssm_segmented_factor_capture(forward_batch)
             self._finalize_mamba_factor_continuation(forward_batch)
+            self._get_convreplay_runtime_manager().capture(forward_batch)
 
             if (
                 forward_batch.global_num_tokens_cpu is not None
@@ -2148,6 +2154,13 @@ class ModelRunner:
         finally:
             forward_batch.replayssm_prefix_restore_requests = None
             forward_batch.forward_metadata_ready = False
+
+    def _get_convreplay_runtime_manager(self) -> ReplaySSMConvReplayRuntimeManager:
+        manager = getattr(self, "_convreplay_runtime_manager", None)
+        if manager is None:
+            manager = ReplaySSMConvReplayRuntimeManager(self)
+            self._convreplay_runtime_manager = manager
+        return manager
 
     def _reap_replayssm_async_factor_restores(self) -> None:
         pending = getattr(self, "_replayssm_pending_factor_restores", None)

@@ -39,6 +39,39 @@ class ReplaySSMConvReplayLiveCaptureSession:
         self.descriptor = descriptor
         self.ref = pool.publish(descriptor)
         self._captured_layers: set[int] = set()
+        self.source_state = torch.empty(
+            (
+                pool.spec.layers,
+                pool.spec.heads_v,
+                pool.spec.head_dim,
+                pool.spec.head_dim,
+            ),
+            dtype=torch.float32,
+            device=pool.device,
+        )
+        self.source_conv = torch.empty(
+            (
+                pool.spec.layers,
+                pool.spec.conv_dim,
+                pool.spec.conv_window,
+            ),
+            dtype=pool.spec.conv_dtype,
+            device=pool.device,
+        )
+        self.conv_weights = torch.empty(
+            (
+                pool.spec.layers,
+                pool.spec.conv_dim,
+                pool.spec.conv_window + 1,
+            ),
+            dtype=pool.spec.conv_dtype,
+            device=pool.device,
+        )
+        self.conv_bias = torch.empty(
+            (pool.spec.layers, pool.spec.conv_dim),
+            dtype=pool.spec.conv_dtype,
+            device=pool.device,
+        )
 
     def capture_layer(
         self,
@@ -50,6 +83,9 @@ class ReplaySSMConvReplayLiveCaptureSession:
         a_log: torch.Tensor,
         dt_bias: torch.Tensor,
         source_conv_window: torch.Tensor,
+        source_state: torch.Tensor | None = None,
+        conv_weights: torch.Tensor | None = None,
+        conv_bias: torch.Tensor | None = None,
     ) -> None:
         if layer_id in self._captured_layers:
             raise ValueError("ConvReplay layer captured twice")
@@ -61,6 +97,9 @@ class ReplaySSMConvReplayLiveCaptureSession:
             a_log=a_log,
             dt_bias=dt_bias,
             source_conv_window=source_conv_window,
+            source_state=source_state,
+            conv_weights=conv_weights,
+            conv_bias=conv_bias,
         )
         self._captured_layers.add(layer_id)
 
@@ -89,6 +128,9 @@ class ReplaySSMConvReplayLiveCaptureSession:
         a_log: torch.Tensor,
         dt_bias: torch.Tensor,
         source_conv_window: torch.Tensor,
+        source_state: torch.Tensor | None = None,
+        conv_weights: torch.Tensor | None = None,
+        conv_bias: torch.Tensor | None = None,
     ) -> None:
         token_length = self.descriptor.token_length
         if tuple(mixed_qkv.shape) != (token_length, self.pool.spec.conv_dim):
@@ -108,10 +150,33 @@ class ReplaySSMConvReplayLiveCaptureSession:
             self.pool.spec.conv_window,
         ):
             raise ValueError("live source convolution window has the wrong shape")
+        if source_state is not None and tuple(source_state.shape) != (
+            self.pool.spec.heads_v,
+            self.source_state.shape[-2],
+            self.source_state.shape[-1],
+        ):
+            raise ValueError("live source recurrent State has the wrong shape")
+        if conv_weights is not None and tuple(conv_weights.shape) != (
+            self.pool.spec.conv_dim,
+            self.pool.spec.conv_window + 1,
+        ):
+            raise ValueError("live convolution weights have the wrong shape")
+        if conv_bias is not None and tuple(conv_bias.shape) != (
+            self.pool.spec.conv_dim,
+        ):
+            raise ValueError("live convolution bias has the wrong shape")
         if mixed_qkv.device != self.pool.device:
             raise ValueError("live capture device does not match the typed pool")
 
         raw_inputs = mixed_qkv.t().contiguous()
+        layer_id = int(layer_id)
+        if source_state is not None:
+            self.source_state[layer_id].copy_(source_state)
+        self.source_conv[layer_id].copy_(source_conv_window[0])
+        if conv_weights is not None:
+            self.conv_weights[layer_id].copy_(conv_weights)
+        if conv_bias is not None:
+            self.conv_bias[layer_id].copy_(conv_bias)
         factor_g, factor_beta = _gdn_gating(a_log, a, b, dt_bias)
         # fused_gdn_gating returns [1, tokens, heads] on CUDA.
         factor_g = factor_g.squeeze(0).t().contiguous().to(

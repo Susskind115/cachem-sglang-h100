@@ -484,6 +484,11 @@ class ForwardBatch(ForwardBatchDeepSeekMHAMixin):
     # overwrite it. This mode is eager-only and never enters a captured graph.
     replayssm_prefix_recompute: bool = False
     replayssm_prefix_restore_requests: Optional[List[Any]] = None
+    convreplay_capture_endpoint: Optional[int] = None
+    convreplay_restore_endpoints: Optional[List[int]] = None
+    convreplay_capture_source: Optional[int] = None
+    convreplay_capture_stop: Optional[int] = None
+    convreplay_capture_session: Optional[Any] = None
     replayssm_segmented_factor_capture_requests: Optional[List[Any]] = None
     replayssm_mixed_extend_start_length: Optional[int] = None
     replayssm_selected_graph_eligible: bool = False
@@ -970,6 +975,60 @@ class ForwardBatch(ForwardBatchDeepSeekMHAMixin):
                 None,
             )
             or replayssm_prefix_restore_requests,
+            convreplay_capture_endpoint=next(
+                (
+                    int(
+                        req.sampling_params.custom_params[
+                            "convreplay_capture_endpoint"
+                        ]
+                    )
+                    for req in batch.reqs
+                    if isinstance(req.sampling_params.custom_params, dict)
+                    and req.sampling_params.custom_params.get(
+                        "convreplay_capture_endpoint"
+                    )
+                    is not None
+                ),
+                None,
+            ),
+            convreplay_restore_endpoints=[
+                int(
+                    req.sampling_params.custom_params[
+                        "convreplay_restore_endpoint"
+                    ]
+                )
+                for req in batch.reqs
+                if isinstance(req.sampling_params.custom_params, dict)
+                and req.sampling_params.custom_params.get(
+                    "convreplay_restore_endpoint"
+                )
+                is not None
+            ]
+            or None,
+            convreplay_capture_source=next(
+                (
+                    int(req.sampling_params.custom_params["convreplay_capture_source"])
+                    for req in batch.reqs
+                    if isinstance(req.sampling_params.custom_params, dict)
+                    and req.sampling_params.custom_params.get(
+                        "convreplay_capture_source"
+                    )
+                    is not None
+                ),
+                None,
+            ),
+            convreplay_capture_stop=next(
+                (
+                    int(req.sampling_params.custom_params["convreplay_capture_stop"])
+                    for req in batch.reqs
+                    if isinstance(req.sampling_params.custom_params, dict)
+                    and req.sampling_params.custom_params.get(
+                        "convreplay_capture_stop"
+                    )
+                    is not None
+                ),
+                None,
+            ),
             replayssm_segmented_factor_capture_requests=(
                 replayssm_segmented_factor_capture_requests
             ),
