@@ -13,6 +13,8 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Protocol
 
+import torch
+
 from sglang.srt.mem_cache.replayssm_prefix_runtime import (
     ReplaySSMLogicalNodeId,
     ReplaySSMPrefixStateBinding,
@@ -161,6 +163,54 @@ class ReplaySSMConvReplayMemoryReport:
     retired_chains: int
 
 
+@dataclass(frozen=True)
+class ReplaySSMConvReplayTensorSpec:
+    """Physical shape and dtype contract for one Arm C page pool."""
+
+    layers: int
+    conv_dim: int
+    heads_v: int
+    conv_window: int = 3
+    page_tokens: int = ARM_C_PAGE_TOKENS
+    conv_dtype: torch.dtype = torch.bfloat16
+    gate_dtype: torch.dtype = torch.float32
+    beta_dtype: torch.dtype = torch.bfloat16
+
+    def __post_init__(self) -> None:
+        if min(self.layers, self.conv_dim, self.heads_v, self.conv_window) < 1:
+            raise ValueError("ConvReplay tensor dimensions must be positive")
+        if self.page_tokens != ARM_C_PAGE_TOKENS:
+            raise ValueError("Arm C physical pages must contain 16 tokens")
+        if self.conv_dtype != torch.bfloat16:
+            raise ValueError("ConvReplay conv payload must use BF16")
+        if self.gate_dtype != torch.float32:
+            raise ValueError("ConvReplay gate payload must use FP32")
+        if self.beta_dtype != torch.bfloat16:
+            raise ValueError("ConvReplay beta payload must use BF16")
+
+    @property
+    def component_shapes(self) -> dict[str, tuple[int, ...]]:
+        return {
+            "conv_inputs": (self.layers, self.conv_dim, self.page_tokens),
+            "base_conv": (self.layers, self.conv_dim, self.conv_window),
+            "factor_g": (self.layers, self.heads_v, self.page_tokens),
+            "factor_beta": (self.layers, self.heads_v, self.page_tokens),
+        }
+
+    @property
+    def bytes_per_page(self) -> int:
+        dtypes = (
+            self.conv_dtype,
+            self.conv_dtype,
+            self.gate_dtype,
+            self.beta_dtype,
+        )
+        return sum(
+            dimension_product(shape) * dtype.itemsize
+            for shape, dtype in zip(self.component_shapes.values(), dtypes)
+        )
+
+
 class ReplaySSMConvReplayFactorPool:
     """Own typed Arm C pages and enforce restore-once State materialization.
 
@@ -177,6 +227,9 @@ class ReplaySSMConvReplayFactorPool:
         self._available_pages = page_capacity
         self._cache_refs: dict[ReplaySSMConvReplayPageId, int] = {}
         self._reader_refs: dict[ReplaySSMConvReplayPageId, int] = {}
+        self._page_slots: dict[ReplaySSMConvReplayPageId, int] = {}
+        self._free_slots = list(range(page_capacity))
+        self._generation_counters: dict[tuple[str, int], int] = {}
         self._refs: dict[
             tuple[ReplaySSMLogicalNodeId, ReplaySSMLogicalNodeId],
             ReplaySSMConvReplayFactorRef,
@@ -190,26 +243,26 @@ class ReplaySSMConvReplayFactorPool:
     ) -> ReplaySSMConvReplayFactorRef:
         key = descriptor.source, descriptor.stop
         if key in self._refs:
-            raise ValueError("ConvReplay Factor already exists")
-        if descriptor.page_count > self._available_pages:
+            if self._refs[key].lifecycle != ReplaySSMConvReplayLifecycle.RETIRED:
+                raise ValueError("ConvReplay Factor already exists")
+            del self._refs[key]
+        if descriptor.page_count > len(self._free_slots):
             raise RuntimeError("ConvReplay page pool is exhausted")
         if payload_validator is not None:
             payload_validator(descriptor)
 
-        generation = 1 + max(
-            (
-                page.generation
-                for page in self._generations
-                if page.namespace == descriptor.source.namespace
-                and page.source_token_length == descriptor.source.token_length
-            ),
-            default=0,
+        counter_key = (
+            descriptor.source.namespace,
+            descriptor.source.token_length,
         )
+        generation = self._generation_counters.get(counter_key, 0) + 1
+        self._generation_counters[counter_key] = generation
         ref = descriptor.ref(generation)
         for page in ref.pages:
             self._generations[page] = generation
             self._cache_refs[page] = 1
             self._reader_refs[page] = 0
+            self._page_slots[page] = self._free_slots.pop(0)
         self._available_pages -= len(ref.pages)
         self._refs[key] = ref
         return ref
@@ -312,6 +365,11 @@ class ReplaySSMConvReplayFactorPool:
         retired = self._replace(ref, lifecycle=ReplaySSMConvReplayLifecycle.RETIRED)
         for page in ref.pages:
             self._cache_refs[page] = 0
+            self._free_slots.append(self._page_slots[page])
+            del self._page_slots[page]
+            del self._cache_refs[page]
+            del self._reader_refs[page]
+            del self._generations[page]
         self._available_pages += len(ref.pages)
         self._refs[key] = retired
         return retired
@@ -349,6 +407,12 @@ class ReplaySSMConvReplayFactorPool:
     def available_pages(self) -> int:
         return self._available_pages
 
+    def page_slot(self, page: ReplaySSMConvReplayPageId) -> int:
+        try:
+            return self._page_slots[page]
+        except KeyError as error:
+            raise ValueError("unknown or retired ConvReplay page") from error
+
     def _replace(
         self, ref: ReplaySSMConvReplayFactorRef, **changes
     ) -> ReplaySSMConvReplayFactorRef:
@@ -381,3 +445,170 @@ class ReplaySSMConvReplayFactorPool:
             if any(self._reader_refs[page] for page in ref.pages):
                 raise RuntimeError("orphan ConvReplay Factor still has a reader")
             self.retire(ref)
+
+
+def dimension_product(shape: tuple[int, ...]) -> int:
+    result = 1
+    for value in shape:
+        result *= value
+    return result
+
+
+@dataclass(frozen=True)
+class ReplaySSMConvReplayGatheredPayload:
+    """Contiguous typed payload consumed by the grouped ConvReplay executor."""
+
+    conv_inputs: torch.Tensor
+    base_conv: torch.Tensor
+    factor_g: torch.Tensor
+    factor_beta: torch.Tensor
+    token_length: int
+
+
+class ReplaySSMConvReplayPhysicalFactorPool(ReplaySSMConvReplayFactorPool):
+    """Own fixed-address Arm C tensors and the typed page control plane.
+
+    The pool intentionally has no Factor D/K storage. A restore first gathers
+    immutable typed pages into a contiguous payload, then the grouped GDN-local
+    executor reconstructs K/V/D from these inputs.
+    """
+
+    def __init__(
+        self,
+        *,
+        page_capacity: int,
+        spec: ReplaySSMConvReplayTensorSpec,
+        device: torch.device | str,
+    ) -> None:
+        super().__init__(page_capacity=page_capacity)
+        self.spec = spec
+        self.device = torch.device(device)
+        shapes = spec.component_shapes
+        self.conv_inputs = torch.zeros(
+            (page_capacity, *shapes["conv_inputs"]),
+            dtype=spec.conv_dtype,
+            device=self.device,
+        )
+        self.base_conv = torch.zeros(
+            (page_capacity, *shapes["base_conv"]),
+            dtype=spec.conv_dtype,
+            device=self.device,
+        )
+        self.factor_g = torch.zeros(
+            (page_capacity, *shapes["factor_g"]),
+            dtype=spec.gate_dtype,
+            device=self.device,
+        )
+        self.factor_beta = torch.zeros(
+            (page_capacity, *shapes["factor_beta"]),
+            dtype=spec.beta_dtype,
+            device=self.device,
+        )
+
+    @property
+    def capacity_bytes(self) -> int:
+        return self.page_capacity * self.spec.bytes_per_page
+
+    def publish_captured(
+        self,
+        descriptor: ReplaySSMConvReplayFactorDescriptor,
+        *,
+        conv_inputs: torch.Tensor,
+        base_conv: torch.Tensor,
+        factor_g: torch.Tensor,
+        factor_beta: torch.Tensor,
+    ) -> ReplaySSMConvReplayFactorRef:
+        ref = self.publish(descriptor)
+        token_length = descriptor.token_length
+        expected = {
+            "conv_inputs": (self.spec.layers, self.spec.conv_dim, token_length),
+            "base_conv": (
+                self.spec.layers,
+                self.spec.conv_dim,
+                self.spec.conv_window,
+            ),
+            "factor_g": (self.spec.layers, self.spec.heads_v, token_length),
+            "factor_beta": (self.spec.layers, self.spec.heads_v, token_length),
+        }
+        supplied = {
+            "conv_inputs": tuple(conv_inputs.shape),
+            "base_conv": tuple(base_conv.shape),
+            "factor_g": tuple(factor_g.shape),
+            "factor_beta": tuple(factor_beta.shape),
+        }
+        if supplied != expected:
+            raise ValueError(f"ConvReplay capture shape mismatch: {supplied} != {expected}")
+        if conv_inputs.dtype != self.spec.conv_dtype or base_conv.dtype != self.spec.conv_dtype:
+            raise ValueError("ConvReplay conv payload dtype mismatch")
+        if factor_g.dtype != self.spec.gate_dtype:
+            raise ValueError("ConvReplay gate dtype mismatch")
+        if factor_beta.dtype != self.spec.beta_dtype:
+            raise ValueError("ConvReplay beta dtype mismatch")
+        if (
+            conv_inputs.device != self.device
+            or base_conv.device != self.device
+            or factor_g.device != self.device
+            or factor_beta.device != self.device
+        ):
+            raise ValueError("ConvReplay capture device mismatch")
+
+        for page in ref.pages:
+            slot = self.page_slot(page)
+            start = page.page_index * self.spec.page_tokens
+            stop = min(start + self.spec.page_tokens, token_length)
+            width = stop - start
+            self.conv_inputs[slot, :, :, :width].copy_(
+                conv_inputs[:, :, start:stop]
+            )
+            self.factor_g[slot, :, :, :width].copy_(factor_g[:, :, start:stop])
+            self.factor_beta[slot, :, :, :width].copy_(
+                factor_beta[:, :, start:stop]
+            )
+            if page.page_index == 0:
+                self.base_conv[slot].copy_(base_conv)
+            else:
+                preceding_start = max(0, start - self.spec.conv_window)
+                preceding = conv_inputs[:, :, preceding_start:start]
+                if preceding.shape[-1] < self.spec.conv_window:
+                    padded = torch.zeros(
+                        self.base_conv[slot].shape,
+                        dtype=conv_inputs.dtype,
+                        device=conv_inputs.device,
+                    )
+                    padded[:, :, self.spec.conv_window - preceding.shape[-1] :].copy_(
+                        preceding
+                    )
+                    preceding = padded
+                self.base_conv[slot].copy_(preceding)
+        return ref
+
+    def gather(
+        self,
+        ref: ReplaySSMConvReplayFactorRef,
+        *,
+        token_length: int | None = None,
+    ) -> ReplaySSMConvReplayGatheredPayload:
+        self._validate(ref)
+        length = ref.token_length if token_length is None else int(token_length)
+        if length <= 0 or length > ref.token_length:
+            raise ValueError("ConvReplay gather length is outside the Factor span")
+        page_count = (length + self.spec.page_tokens - 1) // self.spec.page_tokens
+        slots = [self.page_slot(page) for page in ref.pages[:page_count]]
+
+        def gather_component(tensor: torch.Tensor, component: str) -> torch.Tensor:
+            gathered = tensor[slots].contiguous()
+            if component == "base_conv":
+                return gathered[0]
+            return gathered.permute(1, 2, 0, 3).reshape(
+                self.spec.layers,
+                gathered.shape[2],
+                page_count * self.spec.page_tokens,
+            )[:, :, :length].contiguous()
+
+        return ReplaySSMConvReplayGatheredPayload(
+            conv_inputs=gather_component(self.conv_inputs, "conv_inputs"),
+            base_conv=gather_component(self.base_conv, "base_conv"),
+            factor_g=gather_component(self.factor_g, "factor_g"),
+            factor_beta=gather_component(self.factor_beta, "factor_beta"),
+            token_length=length,
+        )
