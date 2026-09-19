@@ -490,6 +490,8 @@ class ForwardBatch(ForwardBatchDeepSeekMHAMixin):
     convreplay_capture_stop: Optional[int] = None
     convreplay_capture_endpoints: Optional[List[int]] = None
     convreplay_compare_endpoint: Optional[int] = None
+    convreplay_payload_audit: bool = False
+    convreplay_restore_native: bool = False
     convreplay_profile_capture: bool = False
     convreplay_profile_restore: bool = False
     convreplay_capture_session: Optional[Any] = None
@@ -1065,6 +1067,24 @@ class ForwardBatch(ForwardBatchDeepSeekMHAMixin):
                     is not None
                 ),
                 None,
+            ),
+            convreplay_payload_audit=any(
+                isinstance(req.sampling_params.custom_params, dict)
+                and bool(
+                    req.sampling_params.custom_params.get(
+                        "convreplay_payload_audit", False
+                    )
+                )
+                for req in batch.reqs
+            ),
+            convreplay_restore_native=any(
+                isinstance(req.sampling_params.custom_params, dict)
+                and bool(
+                    req.sampling_params.custom_params.get(
+                        "convreplay_restore_native", False
+                    )
+                )
+                for req in batch.reqs
             ),
             convreplay_profile_capture=any(
                 isinstance(req.sampling_params.custom_params, dict)

@@ -1900,6 +1900,16 @@ class ServerArgs:
         "Maximum Arm C token span represented by one installation Graph.",
         NS("exec.mamba"),
     ] = 128
+    convreplay_runtime_plan_path: A[
+        Optional[str],
+        "Versioned planner plan used for natural Arm C installation.",
+        NS("exec.mamba"),
+    ] = None
+    convreplay_materialized_state_capacity: A[
+        int,
+        "Number of planner-owned materialized endpoint States.",
+        NS("exec.mamba"),
+    ] = 16
     convreplay_install_fallback: A[
         Literal["eager", "skip"],
         "Fallback when graph-resident Arm C installation cannot reserve pages.",
@@ -6659,6 +6669,12 @@ class ServerArgs:
 
     def _handle_linear_attn_backend(self):
         if self.enable_convreplay_install_graph:
+            if self.convreplay_runtime_plan_path and not os.path.isfile(
+                self.convreplay_runtime_plan_path
+            ):
+                raise ValueError(
+                    "--convreplay-runtime-plan-path must point to an E60 plan file"
+                )
             if (
                 self.device != "cuda"
                 or self.tp_size != 4
@@ -6680,6 +6696,10 @@ class ServerArgs:
                 raise ValueError(
                     "--convreplay-install-max-tokens must be within [1, 128]"
                 )
+            if self.convreplay_materialized_state_capacity < 1:
+                raise ValueError(
+                    "--convreplay-materialized-state-capacity must be positive"
+                )
             minimum_pages = (self.convreplay_install_max_tokens + 15) // 16
             if self.convreplay_factor_pool_pages < minimum_pages:
                 raise ValueError(
@@ -6689,6 +6709,8 @@ class ServerArgs:
         elif (
             self.convreplay_factor_pool_pages != 0
             or self.convreplay_install_max_tokens != 128
+            or self.convreplay_runtime_plan_path is not None
+            or self.convreplay_materialized_state_capacity != 16
             or self.convreplay_install_fallback != "eager"
         ):
             raise ValueError(

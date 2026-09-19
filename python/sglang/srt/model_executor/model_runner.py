@@ -854,6 +854,9 @@ class ModelRunner:
         self.graph_shared_output = None
         if self.server_args.enable_convreplay_install_graph:
             self._convreplay_runtime_manager = ReplaySSMConvReplayRuntimeManager(self)
+            self.req_to_token_pool._convreplay_runtime_manager = (
+                self._convreplay_runtime_manager
+            )
 
     def maybe_init_hisparse_coordinator(self):
         if not self.enable_hisparse:

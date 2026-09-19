@@ -1409,6 +1409,15 @@ class Req(ReqDllmMixin):
             self.replayssm_planner_lexical_matched_tokens = max(
                 len(self.prefix_indices), match_result.full_kv_hit_length
             )
+            convreplay_runtime = getattr(
+                getattr(tree_cache, "req_to_token_pool", None),
+                "_convreplay_runtime_manager",
+                None,
+            )
+            if convreplay_runtime is not None:
+                convreplay_runtime.maybe_route_request(
+                    self, len(self.prefix_indices)
+                )
 
             if self.is_dllm():
                 self._update_block_offset_for_dllm()

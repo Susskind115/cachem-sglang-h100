@@ -484,6 +484,7 @@ class GDNAttnBackend(MambaAttnBackendBase):
 
     def __init__(self, model_runner: ModelRunner):
         super().__init__(model_runner)
+        self.model_runner = model_runner
         self.conv_states_shape = (
             model_runner.req_to_token_pool.mamba_pool.mamba_cache.conv[0].shape
         )
@@ -1196,6 +1197,25 @@ class GDNAttnBackend(MambaAttnBackendBase):
                 layer_index=layer_index,
                 conv_weights=layer.conv_weights,
                 conv_bias=layer.bias,
+            )
+
+        if forward_batch.convreplay_payload_audit:
+            audit_manager = getattr(
+                self.model_runner, "_convreplay_runtime_manager", None
+            )
+            if audit_manager is None:
+                raise RuntimeError(
+                    "ConvReplay payload audit requires a live runtime manager"
+                )
+            audit_manager.record_native_payload_layer(
+                layer_id=self.req_to_token_pool.mamba2_layer_index(
+                    layer.layer_id
+                ),
+                raw_mixed_qkv=raw_mixed_qkv,
+                a=a,
+                b=b,
+                a_log=layer.A_log,
+                dt_bias=layer.dt_bias,
             )
 
         convreplay_session = getattr(
