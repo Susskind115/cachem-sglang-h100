@@ -369,6 +369,51 @@ class ReplaySSMConvReplayRuntimeManager:
                     self.natural_route_count,
                 )
                 return True
+
+        return False
+
+    def prepare_natural_route(self, request) -> bool:
+        """Bind a planned endpoint before prefix matching.
+
+        Matching first and deriving the endpoint from the visible prefix can
+        silently shorten a deeper endpoint during concurrent shallow inserts.
+        The request length is the planner-side boundary in the natural route
+        contract, so bind it before UnifiedTreeCore enforces Full-KV coverage.
+        """
+        custom = getattr(request.sampling_params, "custom_params", None)
+        if not isinstance(custom, dict):
+            return False
+        if custom.get("convreplay_restore_endpoint") is not None:
+            return False
+        input_ids = getattr(request, "origin_input_ids", None)
+        request_length = len(input_ids) if input_ids is not None else 0
+        if request_length <= 0:
+            return False
+
+        for plan in self._runtime_plan_catalog.plans.values():
+            for view in plan.endpoint_views:
+                if (
+                    view.route_method.value
+                    != "CONVREPLAY_THEN_RECOMPUTE"
+                    or view.endpoint + view.suffix_tokens
+                    != request_length
+                ):
+                    continue
+                if view.endpoint not in self._factors:
+                    continue
+                custom["convreplay_restore_endpoint"] = view.endpoint
+                self.natural_route_count += 1
+                logger.info(
+                    "ConvReplay natural route plan=%s group=%s endpoint=%d "
+                    "factor_stop=%s total_routes=%d request_length=%d",
+                    plan.plan_id,
+                    plan.group_id,
+                    view.endpoint,
+                    view.factor_stop,
+                    self.natural_route_count,
+                    request_length,
+                )
+                return True
         return False
 
     def _compatibility(self) -> ReplaySSMCompatibilityKey:

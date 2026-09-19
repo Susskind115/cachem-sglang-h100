@@ -1352,6 +1352,13 @@ class Req(ReqDllmMixin):
             custom = getattr(
                 getattr(self, "sampling_params", None), "custom_params", None
             )
+            convreplay_runtime = getattr(
+                getattr(tree_cache, "req_to_token_pool", None),
+                "_convreplay_runtime_manager",
+                None,
+            )
+            if convreplay_runtime is not None:
+                convreplay_runtime.prepare_natural_route(self)
             convreplay_restore_endpoint = (
                 int(custom["convreplay_restore_endpoint"])
                 if isinstance(custom, dict)
@@ -1408,11 +1415,6 @@ class Req(ReqDllmMixin):
 
             self.replayssm_planner_lexical_matched_tokens = max(
                 len(self.prefix_indices), match_result.full_kv_hit_length
-            )
-            convreplay_runtime = getattr(
-                getattr(tree_cache, "req_to_token_pool", None),
-                "_convreplay_runtime_manager",
-                None,
             )
             if convreplay_runtime is not None:
                 convreplay_runtime.maybe_route_request(

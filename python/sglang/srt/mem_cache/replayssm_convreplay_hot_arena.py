@@ -131,17 +131,46 @@ class ReplaySSMConvReplayHotArena:
     def reserve_factor_pages(self, count: int) -> tuple[int, ...]:
         if count <= 0:
             raise ValueError("HotArena Factor page count must be positive")
-        free = tuple(
-            frame
-            for frame in range(self.frame_capacity)
-            if frame not in self._frame_owners
-        )
-        if count > len(free):
+        free_by_group: dict[int, list[int]] = {}
+        for frame in range(self.frame_capacity):
+            if frame not in self._frame_owners:
+                free_by_group.setdefault(frame // STATE_HOT_FRAMES, []).append(frame)
+        # Fill fragmented State groups before consuming another aligned group.
+        # This preserves as many complete eight-frame State slots as possible.
+        free_count = sum(len(frames) for frames in free_by_group.values())
+        if count > free_count:
             raise RuntimeError("HotArena has insufficient free Factor frames")
-        selected = free[:count]
+
+        selected: list[int] = []
+        partial_groups = sorted(
+            (
+                frames
+                for group, frames in free_by_group.items()
+                if len(frames) != STATE_HOT_FRAMES
+            ),
+            key=lambda frames: (len(frames), frames[0]),
+        )
+        for frames in partial_groups:
+            take = min(count - len(selected), len(frames))
+            selected.extend(frames[:take])
+            if len(selected) == count:
+                break
+
+        if len(selected) < count:
+            for group in sorted(free_by_group):
+                frames = free_by_group[group]
+                if len(frames) != STATE_HOT_FRAMES:
+                    continue
+                take = min(count - len(selected), len(frames))
+                selected.extend(frames[:take])
+                if len(selected) == count:
+                    break
+
+        if len(selected) != count:
+            raise RuntimeError("HotArena Factor page selection failed")
         for frame in selected:
             self._frame_owners[frame] = ("factor", frame)
-        return selected
+        return tuple(selected)
 
     def release_factor_pages(self, frames) -> None:
         for frame in frames:
