@@ -25,6 +25,7 @@ class ReplaySSMConvReplayInstallGraphState:
     valid_tokens: torch.Tensor
     page_count: torch.Tensor
     destination_slots: torch.Tensor
+    gate_destination_slots: torch.Tensor
     generation: torch.Tensor
     source_state_slot: torch.Tensor
     conv_inputs: torch.Tensor
@@ -53,6 +54,9 @@ class ReplaySSMConvReplayInstallGraphState:
             valid_tokens=torch.zeros(1, dtype=torch.int32, device=device),
             page_count=torch.zeros(1, dtype=torch.int32, device=device),
             destination_slots=torch.full(
+                (max_pages,), -1, dtype=torch.int64, device=device
+            ),
+            gate_destination_slots=torch.full(
                 (max_pages,), -1, dtype=torch.int64, device=device
             ),
             generation=torch.full((1,), -1, dtype=torch.int64, device=device),
@@ -102,6 +106,7 @@ class ReplaySSMConvReplayInstallGraphState:
                 self.valid_tokens,
                 self.page_count,
                 self.destination_slots,
+                self.gate_destination_slots,
                 self.generation,
                 self.source_state_slot,
             )
@@ -112,6 +117,7 @@ class ReplaySSMConvReplayInstallGraphState:
         *,
         valid_tokens: int,
         destination_slots: list[int] | tuple[int, ...] | torch.Tensor,
+        gate_destination_slots: list[int] | tuple[int, ...] | torch.Tensor | None = None,
         generation: int,
         source_state_slot: int,
     ) -> None:
@@ -131,13 +137,26 @@ class ReplaySSMConvReplayInstallGraphState:
             raise ValueError("ConvReplay destination page count does not match span")
         if bool((slots < 0).any()):
             raise ValueError("ConvReplay destination slots must be non-negative")
+        gate_slots = (
+            slots
+            if gate_destination_slots is None
+            else torch.as_tensor(
+                gate_destination_slots,
+                dtype=torch.int64,
+                device=self.destination_slots.device,
+            ).flatten()
+        )
+        if gate_slots.shape != slots.shape or bool((gate_slots < 0).any()):
+            raise ValueError("ConvReplay gate destination slots are invalid")
 
         self.conv_inputs.zero_()
         self.base_conv.zero_()
         self.factor_g.zero_()
         self.factor_beta.zero_()
         self.destination_slots.fill_(-1)
+        self.gate_destination_slots.fill_(-1)
         self.destination_slots[:expected_pages].copy_(slots)
+        self.gate_destination_slots[:expected_pages].copy_(gate_slots)
         self.valid_tokens.fill_(valid_tokens)
         self.page_count.fill_(expected_pages)
         self.generation.fill_(generation)
@@ -150,6 +169,7 @@ class ReplaySSMConvReplayInstallGraphState:
         self.valid_tokens.zero_()
         self.page_count.zero_()
         self.destination_slots.fill_(-1)
+        self.gate_destination_slots.fill_(-1)
         self.generation.fill_(-1)
         self.source_state_slot.fill_(-1)
         self.prepared = False
@@ -397,7 +417,7 @@ def scatter_staging_to_pool(
         state.capture_enabled,
         state.valid_tokens,
         state.page_count,
-        state.destination_slots,
+        state.gate_destination_slots,
         *state.factor_g.stride(),
         *state.factor_beta.stride(),
         *pool.factor_g.stride(),
@@ -408,33 +428,34 @@ def scatter_staging_to_pool(
         spec.page_tokens,
         256,
     )
-    _scatter_base_pages[
-        (
-            triton.cdiv(
-                state.max_pages
-                * spec.layers
-                * spec.conv_dim
-                * spec.conv_window,
-                256,
-            ),
+    if not pool.uses_shared_conv_windows:
+        _scatter_base_pages[
+            (
+                triton.cdiv(
+                    state.max_pages
+                    * spec.layers
+                    * spec.conv_dim
+                    * spec.conv_window,
+                    256,
+                ),
+            )
+        ](
+            state.conv_inputs,
+            state.base_conv,
+            pool.base_conv,
+            state.capture_enabled,
+            state.page_count,
+            state.destination_slots,
+            *state.conv_inputs.stride(),
+            *state.base_conv.stride(),
+            *pool.base_conv.stride(),
+            state.max_pages,
+            spec.layers,
+            spec.conv_dim,
+            spec.conv_window,
+            spec.page_tokens,
+            256,
         )
-    ](
-        state.conv_inputs,
-        state.base_conv,
-        pool.base_conv,
-        state.capture_enabled,
-        state.page_count,
-        state.destination_slots,
-        *state.conv_inputs.stride(),
-        *state.base_conv.stride(),
-        *pool.base_conv.stride(),
-        state.max_pages,
-        spec.layers,
-        spec.conv_dim,
-        spec.conv_window,
-        spec.page_tokens,
-        256,
-    )
 
 
 def capture_staging_scatter_graph(
@@ -470,6 +491,7 @@ def install_staging_to_pool(
         raise ValueError("ConvReplay Factor span exceeds staging capacity")
 
     slots = state.destination_slots[:page_count]
+    gate_slots = state.gate_destination_slots[:page_count]
     padded_tokens = page_count * state.spec.page_tokens
     conv_pages = (
         state.conv_inputs[:, :, :padded_tokens]
@@ -505,16 +527,17 @@ def install_staging_to_pool(
         .contiguous()
     )
     pool.conv_inputs.index_copy_(0, slots, conv_pages)
-    pool.factor_g.index_copy_(0, slots, g_pages)
-    pool.factor_beta.index_copy_(0, slots, beta_pages)
+    pool.factor_g.index_copy_(0, gate_slots, g_pages)
+    pool.factor_beta.index_copy_(0, gate_slots, beta_pages)
 
-    pool.base_conv.index_copy_(0, slots[:1], state.base_conv.unsqueeze(0))
-    for page_index in range(1, page_count):
-        start = page_index * state.spec.page_tokens
-        pool.base_conv.index_copy_(
-            0,
-            slots[page_index : page_index + 1],
-            state.conv_inputs[
-                :, :, start - state.spec.conv_window : start
-            ].unsqueeze(0),
-        )
+    if not pool.uses_shared_conv_windows:
+        pool.base_conv.index_copy_(0, slots[:1], state.base_conv.unsqueeze(0))
+        for page_index in range(1, page_count):
+            start = page_index * state.spec.page_tokens
+            pool.base_conv.index_copy_(
+                0,
+                slots[page_index : page_index + 1],
+                state.conv_inputs[
+                    :, :, start - state.spec.conv_window : start
+                ].unsqueeze(0),
+            )

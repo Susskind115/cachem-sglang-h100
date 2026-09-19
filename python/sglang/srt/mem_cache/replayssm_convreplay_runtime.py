@@ -17,6 +17,16 @@ from sglang.srt.mem_cache.convreplay_runtime_plan import (
     ConvReplayPlanCatalog,
     envelope_from_dict,
 )
+from sglang.srt.mem_cache.replayssm_convreplay_conv_window import (
+    ReplaySSMConvReplayConvWindowPool,
+)
+from sglang.srt.mem_cache.replayssm_convreplay_hot_arena import (
+    STATE_HOT_FRAMES,
+    ReplaySSMConvReplayHotArena,
+)
+from sglang.srt.mem_cache.replayssm_convreplay_hot_state_store import (
+    ReplaySSMConvReplayHotStateStore,
+)
 from sglang.srt.mem_cache.replayssm_convreplay_factor import (
     ReplaySSMConvReplayFactorDescriptor,
     ReplaySSMConvReplayFactorRef,
@@ -82,12 +92,16 @@ class ReplaySSMConvReplayRuntimeManager:
         self.restored_requests = 0
         self._staging_warmed = False
         self.shared_factor_pool = None
+        self.hot_arena = None
+        self.conv_window_pool = None
         self.install_graph_state = None
         self._pending_graph_install = None
         self._native_payload_audit_endpoint = None
         self._native_payload_prefix_len = 0
         self._native_payload_rows = {}
         self.materialized_state_pool = None
+        self.hot_state_store = None
+        self._state_replica_refs = {}
         self.endpoint_catalog = None
         self._materialized_entries_by_endpoint = {}
         self._runtime_plan_catalog = ConvReplayPlanCatalog()
@@ -117,17 +131,42 @@ class ReplaySSMConvReplayRuntimeManager:
                 conv_window=int(conv_window),
                 beta_dtype=torch.float32,
             )
+            self.conv_window_pool = ReplaySSMConvReplayConvWindowPool(
+                capacity=int(
+                    server_args.convreplay_materialized_state_capacity
+                ),
+                layers=int(layers),
+                conv_dim=int(conv_dim),
+                conv_window=int(conv_window),
+                dtype=cache.conv[0].dtype,
+                device=cache.temporal.device,
+            )
+            hot_frame_capacity = (
+                int(server_args.convreplay_factor_pool_pages)
+                + STATE_HOT_FRAMES
+                * int(server_args.convreplay_materialized_state_capacity)
+            )
+            self.hot_arena = ReplaySSMConvReplayHotArena(
+                frame_capacity=hot_frame_capacity,
+                spec=spec,
+                device=cache.temporal.device,
+            )
             self.shared_factor_pool = ReplaySSMConvReplayPhysicalFactorPool(
                 page_capacity=int(server_args.convreplay_factor_pool_pages),
                 spec=spec,
                 device=cache.temporal.device,
+                conv_window_pool=self.conv_window_pool,
+                hot_arena=self.hot_arena,
+            )
+            self.hot_state_store = ReplaySSMConvReplayHotStateStore(
+                arena=self.hot_arena,
+                windows=self.conv_window_pool,
             )
             self.materialized_state_pool = ReplaySSMStateReplicaPool(
-                capacity=int(
-                    server_args.convreplay_materialized_state_capacity
-                ),
+                capacity=self.hot_state_store.state_capacity,
                 active_temporal=cache.temporal,
                 active_conv=cache.conv,
+                shared_store=self.hot_state_store,
             )
             self.endpoint_catalog = ReplaySSMConvReplayEndpointCatalog(
                 pool=self.shared_factor_pool,
@@ -148,10 +187,17 @@ class ReplaySSMConvReplayRuntimeManager:
                 )
             logger.info(
                 "Initialized ConvReplay install Graph storage pages=%d "
-                "pool_bytes=%d staging_bytes=%d metadata_bytes=%d "
+                "pool_bytes=%d hot_frames=%d hot_bytes=%d "
+                "conv_window_slots=%d conv_window_bytes=%d "
+                "staging_bytes=%d metadata_bytes=%d "
                 "scatter_graph_build_ms=%.3f",
                 self.shared_factor_pool.page_capacity,
                 self.shared_factor_pool.capacity_bytes,
+                self.hot_arena.frame_capacity,
+                self.hot_arena.backing.numel(),
+                self.conv_window_pool.capacity,
+                self.conv_window_pool.windows.numel()
+                * self.conv_window_pool.windows.element_size(),
                 self.install_graph_state.staging_bytes,
                 self.install_graph_state.metadata_bytes,
                 (
@@ -338,6 +384,32 @@ class ReplaySSMConvReplayRuntimeManager:
             tp_size=int(getattr(self.model_runner.server_args, "tp_size", 1)),
             dtype=str(getattr(self.model_runner, "dtype", "bf16")),
             layer_group="all-gdn",
+        )
+
+    def _convreplay_namespace(self) -> str:
+        return (
+            f"convreplay-runtime-tp{self.model_runner.server_args.tp_size}"
+        )
+
+    def _log_pool_usage(self, event: str) -> None:
+        if self.hot_arena is None or self.conv_window_pool is None:
+            return
+        hot = self.hot_arena.report()
+        window = self.conv_window_pool.report()
+        logger.info(
+            "ConvReplay pool usage event=%s hot_frames=%d/%d hot_free=%d "
+            "state_slots=%d/%d largest_state_group=%d windows=%d/%d "
+            "borrowers=%d",
+            event,
+            hot.reserved_hot_frames,
+            hot.frame_capacity,
+            hot.free_hot_frames,
+            hot.reserved_state_slots,
+            hot.state_capacity,
+            hot.largest_state_aligned_free_group,
+            window.live_windows,
+            window.capacity,
+            window.borrowers,
         )
 
     def begin_native_payload_audit(
@@ -721,7 +793,6 @@ class ReplaySSMConvReplayRuntimeManager:
             if materialize:
                 persistent_state = destination.clone()
                 persistent_conv = endpoint_conv.clone()
-                self._states[endpoint] = (persistent_state, persistent_conv)
                 binding = ReplaySSMPrefixStateBinding(
                     node=restoring.stop,
                     compatibility=self._compatibility(),
@@ -746,9 +817,27 @@ class ReplaySSMConvReplayRuntimeManager:
                         state_ref = self.materialized_state_pool.publish_reserved(
                             reserved
                         )
+                        if self.conv_window_pool is not None:
+                            self.conv_window_pool.publish_state_window_at_state_slot(
+                                namespace=restoring.stop.namespace,
+                                token_length=endpoint,
+                                state_slot_id=reserved.slot_id,
+                                window=persistent_conv,
+                            )
+                        self._states[endpoint] = (
+                            self.materialized_state_pool.temporal[
+                                :, storage_slot
+                            ].detach(),
+                            self.materialized_state_pool.conv[0][
+                                :, storage_slot
+                            ].detach(),
+                        )
+                        self._state_replica_refs[endpoint] = state_ref
                     except Exception:
                         self.materialized_state_pool.discard_reserved(reserved)
                         raise
+                else:
+                    self._states[endpoint] = (persistent_state, persistent_conv)
                 if persistent_state.is_cuda:
                     ready_event = torch.cuda.Event()
                     ready_event.record()
@@ -1029,9 +1118,13 @@ class ReplaySSMConvReplayRuntimeManager:
                 slots = [
                     self.shared_factor_pool.page_slot(page) for page in ref.pages
                 ]
+                gate_slots = [
+                    self.shared_factor_pool.gate_slot(page) for page in ref.pages
+                ]
                 self.install_graph_state.prepare(
                     valid_tokens=span,
                     destination_slots=slots,
+                    gate_destination_slots=gate_slots,
                     generation=ref.pages[0].generation,
                     source_state_slot=0,
                 )
@@ -1161,6 +1254,7 @@ class ReplaySSMConvReplayRuntimeManager:
                 endpoints,
                 requested_endpoints,
             )
+            self._log_pool_usage("factor_published")
         if (
             self._planned_install_inflight
             and forward_batch.convreplay_capture_source is not None
@@ -1216,10 +1310,25 @@ class ReplaySSMConvReplayRuntimeManager:
         slots = self._capture_slots(forward_batch)
         cache = self.model_runner.req_to_token_pool.mamba_pool.mamba_cache
         endpoint = int(endpoint)
-        self._states[endpoint] = (
-            cache.temporal[:, slots[0]].detach().clone(),
-            cache.conv[0][:, slots[0]].detach().clone(),
-        )
+        if endpoint not in self._states or endpoint not in self._state_replica_refs:
+            state_ref = self.materialized_state_pool.capture(
+                active_slot=int(slots[0])
+            )
+            if state_ref is None:
+                raise RuntimeError("ConvReplay hot State pool is exhausted")
+            storage_slot = self.materialized_state_pool.storage_index(state_ref)
+            self._states[endpoint] = (
+                self.materialized_state_pool.temporal[:, storage_slot].detach(),
+                self.materialized_state_pool.conv[0][:, storage_slot].detach(),
+            )
+            self._state_replica_refs[endpoint] = state_ref
+            if self.conv_window_pool is not None:
+                self.conv_window_pool.publish_state_window_at_state_slot(
+                    namespace=self._convreplay_namespace(),
+                    token_length=endpoint,
+                    state_slot_id=state_ref.slot_id,
+                    window=self._states[endpoint][1],
+                )
         if cache.temporal.is_cuda:
             ready_event = torch.cuda.Event()
             ready_event.record()
@@ -1232,6 +1341,7 @@ class ReplaySSMConvReplayRuntimeManager:
             int(slots[0]),
             len(self._states),
         )
+        self._log_pool_usage("state_captured")
 
     def _finish_graph_install(
         self,
@@ -1319,6 +1429,7 @@ class ReplaySSMConvReplayRuntimeManager:
                 pending.endpoints,
                 pending.materialize_endpoints,
             )
+            self._log_pool_usage("factor_published")
         finally:
             if not installed and pool.is_live(pending.ref):
                 pool.release_cache(pending.ref)

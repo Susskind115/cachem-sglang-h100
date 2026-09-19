@@ -15,6 +15,14 @@ from typing import Protocol
 
 import torch
 
+from sglang.srt.mem_cache.replayssm_convreplay_conv_window import (
+    ReplaySSMConvReplayConvWindowPool,
+    ReplaySSMConvReplayWindowId,
+)
+from sglang.srt.mem_cache.replayssm_convreplay_hot_arena import (
+    ReplaySSMConvReplayHotArena,
+)
+
 from sglang.srt.mem_cache.replayssm_prefix_runtime import (
     ReplaySSMLogicalNodeId,
     ReplaySSMPrefixStateBinding,
@@ -71,6 +79,7 @@ class ReplaySSMConvReplayFactorRef:
     restore_count: int = 0
     materialized_state: ReplaySSMPrefixStateBinding | None = None
     materialized_state_ref: Hashable | None = None
+    source_window: ReplaySSMConvReplayWindowId | None = None
 
     def __post_init__(self) -> None:
         if not self.pages:
@@ -231,12 +240,66 @@ class ReplaySSMConvReplayFactorPool:
         self._cache_refs: dict[ReplaySSMConvReplayPageId, int] = {}
         self._reader_refs: dict[ReplaySSMConvReplayPageId, int] = {}
         self._page_slots: dict[ReplaySSMConvReplayPageId, int] = {}
+        self._gate_slots: dict[ReplaySSMConvReplayPageId, int] = {}
         self._free_slots = list(range(page_capacity))
         self._generation_counters: dict[tuple[str, int], int] = {}
         self._refs: dict[
             tuple[ReplaySSMLogicalNodeId, ReplaySSMLogicalNodeId],
             ReplaySSMConvReplayFactorRef,
         ] = {}
+        self._conv_windows: ReplaySSMConvReplayConvWindowPool | None = None
+        self._hot_arena: ReplaySSMConvReplayHotArena | None = None
+
+    def attach_conv_window_pool(
+        self, pool: ReplaySSMConvReplayConvWindowPool
+    ) -> None:
+        if self._conv_windows is not None and self._conv_windows is not pool:
+            raise RuntimeError("ConvReplay ConvWindow pool is already attached")
+        self._conv_windows = pool
+
+    def attach_hot_arena(self, arena: ReplaySSMConvReplayHotArena) -> None:
+        if self._hot_arena is not None and self._hot_arena is not arena:
+            raise RuntimeError("ConvReplay HotArena is already attached")
+        self._hot_arena = arena
+
+    def _allocate_page_slots(
+        self, count: int
+    ) -> tuple[int, ...] | tuple[tuple[int, ...], tuple[int, ...]]:
+        if count > len(self._free_slots):
+            raise RuntimeError("ConvReplay page pool is exhausted")
+        if self._hot_arena is None:
+            slots = tuple(self._free_slots[:count])
+            del self._free_slots[:count]
+            return slots
+        gate_slots = tuple(self._free_slots[:count])
+        hot_slots = self._hot_arena.reserve_factor_pages(count)
+        del self._free_slots[:count]
+        return hot_slots, gate_slots
+
+    def _release_page_slot(self, page: ReplaySSMConvReplayPageId) -> None:
+        gate_slot = self._gate_slots.pop(page)
+        hot_slot = self._page_slots[page]
+        if self._hot_arena is None:
+            self._free_slots.append(hot_slot)
+        else:
+            self._hot_arena.release_factor_pages((hot_slot,))
+            self._free_slots.append(gate_slot)
+
+    def _rollback_allocated_pages(
+        self, pages: tuple[ReplaySSMConvReplayPageId, ...]
+    ) -> None:
+        for page in pages:
+            if page not in self._page_slots:
+                continue
+            self._release_page_slot(page)
+            self._cache_refs.pop(page, None)
+            self._reader_refs.pop(page, None)
+            self._generations.pop(page, None)
+            del self._page_slots[page]
+
+    @property
+    def uses_shared_conv_windows(self) -> bool:
+        return self._conv_windows is not None
 
     def publish(
         self,
@@ -280,18 +343,46 @@ class ReplaySSMConvReplayFactorPool:
         if payload_validator is not None:
             payload_validator(descriptor)
 
+        source_window = None
+        if self._conv_windows is not None:
+            source_window = self._conv_windows.borrow_source_window(
+                namespace=descriptor.source.namespace,
+                token_length=descriptor.source.token_length,
+            )
+
         counter_key = (
             descriptor.source.namespace,
             descriptor.source.token_length,
         )
         generation = self._generation_counters.get(counter_key, 0) + 1
         self._generation_counters[counter_key] = generation
-        ref = descriptor.ref(generation, lifecycle=lifecycle)
-        for page in ref.pages:
-            self._generations[page] = generation
-            self._cache_refs[page] = 1
-            self._reader_refs[page] = 0
-            self._page_slots[page] = self._free_slots.pop(0)
+        try:
+            ref = ReplaySSMConvReplayFactorRef(
+                pages=descriptor.ref(generation, lifecycle=lifecycle).pages,
+                source=descriptor.source,
+                stop=descriptor.stop,
+                lifecycle=lifecycle,
+                source_window=source_window,
+            )
+            allocation = self._allocate_page_slots(len(ref.pages))
+            if self._hot_arena is None:
+                page_slots = allocation
+                gate_slots = allocation
+            else:
+                page_slots, gate_slots = allocation
+            for page, slot, gate_slot in zip(
+                ref.pages, page_slots, gate_slots, strict=True
+            ):
+                self._generations[page] = generation
+                self._cache_refs[page] = 1
+                self._reader_refs[page] = 0
+                self._page_slots[page] = slot
+                self._gate_slots[page] = gate_slot
+        except Exception:
+            self._rollback_allocated_pages(ref.pages)
+            if source_window is not None:
+                self._conv_windows.release_borrower(source_window)
+            raise
         self._available_pages -= len(ref.pages)
         self._refs[key] = ref
         return ref
@@ -331,11 +422,20 @@ class ReplaySSMConvReplayFactorPool:
         token_length = stop.token_length - parent.source.token_length
         page_count = (token_length + ARM_C_PAGE_TOKENS - 1) // ARM_C_PAGE_TOKENS
         pages = parent.pages[:page_count]
+        source_window = parent.source_window
+        if self._conv_windows is not None:
+            if source_window is None:
+                raise RuntimeError("ConvReplay parent lost its source ConvWindow")
+            source_window = self._conv_windows.borrow_source_window(
+                namespace=parent.source.namespace,
+                token_length=parent.source.token_length,
+            )
         view = ReplaySSMConvReplayFactorRef(
             pages=pages,
             source=parent.source,
             stop=stop,
             lifecycle=self._lifecycle(parent),
+            source_window=source_window,
         )
         for page in pages:
             self._cache_refs[page] += 1
@@ -485,14 +585,23 @@ class ReplaySSMConvReplayFactorPool:
                 self._cache_refs[page] -= 1
                 continue
             self._cache_refs[page] = 0
-            self._free_slots.append(self._page_slots[page])
+            if self._hot_arena is None:
+                self._free_slots.append(self._page_slots[page])
+            else:
+                self._hot_arena.release_factor_pages(
+                    (self._page_slots[page],)
+                )
+                self._free_slots.append(self._gate_slots[page])
             del self._page_slots[page]
+            del self._gate_slots[page]
             del self._cache_refs[page]
             del self._reader_refs[page]
             del self._generations[page]
             freed_pages += 1
         self._available_pages += freed_pages
         self._refs[key] = retired
+        if self._conv_windows is not None and ref.source_window is not None:
+            self._conv_windows.release_borrower(ref.source_window)
         return retired
 
     def state_binding(
@@ -536,6 +645,12 @@ class ReplaySSMConvReplayFactorPool:
             return self._page_slots[page]
         except KeyError as error:
             raise ValueError("unknown or retired ConvReplay page") from error
+
+    def gate_slot(self, page: ReplaySSMConvReplayPageId) -> int:
+        try:
+            return self._gate_slots[page]
+        except KeyError as error:
+            raise ValueError("unknown or retired ConvReplay gate page") from error
 
     def _replace(
         self, ref: ReplaySSMConvReplayFactorRef, **changes
@@ -603,18 +718,41 @@ class ReplaySSMConvReplayPhysicalFactorPool(ReplaySSMConvReplayFactorPool):
         page_capacity: int,
         spec: ReplaySSMConvReplayTensorSpec,
         device: torch.device | str,
+        conv_window_pool: ReplaySSMConvReplayConvWindowPool | None = None,
+        hot_arena: ReplaySSMConvReplayHotArena | None = None,
     ) -> None:
         super().__init__(page_capacity=page_capacity)
         self.spec = spec
         self.device = torch.device(device)
+        if hot_arena is not None:
+            if hot_arena.spec != spec:
+                raise ValueError("ConvReplay HotArena tensor spec mismatch")
+            if hot_arena.backing.device != self.device:
+                raise ValueError("ConvReplay HotArena device mismatch")
+            self.attach_hot_arena(hot_arena)
+        if conv_window_pool is not None:
+            if conv_window_pool.windows.shape[1:] != spec.component_shapes["base_conv"]:
+                raise ValueError("ConvReplay ConvWindow geometry mismatch")
+            if conv_window_pool.windows.dtype != spec.conv_dtype:
+                raise ValueError("ConvReplay ConvWindow dtype mismatch")
+            if conv_window_pool.windows.device != self.device:
+                raise ValueError("ConvReplay ConvWindow device mismatch")
+            self.attach_conv_window_pool(conv_window_pool)
         shapes = spec.component_shapes
-        self.conv_inputs = torch.zeros(
-            (page_capacity, *shapes["conv_inputs"]),
-            dtype=spec.conv_dtype,
-            device=self.device,
+        self.conv_inputs = (
+            hot_arena.factor_conv_inputs
+            if hot_arena is not None
+            else torch.zeros(
+                (page_capacity, *shapes["conv_inputs"]),
+                dtype=spec.conv_dtype,
+                device=self.device,
+            )
         )
         self.base_conv = torch.zeros(
-            (page_capacity, *shapes["base_conv"]),
+            (
+                page_capacity if conv_window_pool is None else 0,
+                *shapes["base_conv"],
+            ),
             dtype=spec.conv_dtype,
             device=self.device,
         )
@@ -631,7 +769,27 @@ class ReplaySSMConvReplayPhysicalFactorPool(ReplaySSMConvReplayFactorPool):
 
     @property
     def capacity_bytes(self) -> int:
-        return self.page_capacity * self.spec.bytes_per_page
+        return self.page_capacity * self.stored_bytes_per_page
+
+    @property
+    def stored_bytes_per_page(self) -> int:
+        legacy = self.spec.bytes_per_page
+        if self._hot_arena is not None:
+            return (
+                self.spec.layers
+                * self.spec.heads_v
+                * self.spec.page_tokens
+                * (self.spec.gate_dtype.itemsize + self.spec.beta_dtype.itemsize)
+            )
+        if self._conv_windows is None:
+            return legacy
+        base = (
+            self.spec.layers
+            * self.spec.conv_dim
+            * self.spec.conv_window
+            * self.spec.conv_dtype.itemsize
+        )
+        return legacy - base
 
     def publish_captured(
         self,
@@ -676,16 +834,39 @@ class ReplaySSMConvReplayPhysicalFactorPool(ReplaySSMConvReplayFactorPool):
         ):
             raise ValueError("ConvReplay capture device mismatch")
 
+        if self._conv_windows is not None:
+            if ref.source_window is None:
+                raise RuntimeError("ConvReplay Factor lost its source ConvWindow")
+            if not torch.equal(
+                self._conv_windows.window(ref.source_window), base_conv
+            ):
+                raise ValueError("ConvReplay source ConvWindow content mismatch")
+            for page in ref.pages:
+                slot = self.page_slot(page)
+                gate_slot = self.gate_slot(page)
+                start = page.page_index * self.spec.page_tokens
+                stop = min(start + self.spec.page_tokens, token_length)
+                width = stop - start
+                self.conv_inputs[slot, :, :, :width].copy_(
+                    conv_inputs[:, :, start:stop]
+                )
+                self.factor_g[gate_slot, :, :, :width].copy_(factor_g[:, :, start:stop])
+                self.factor_beta[gate_slot, :, :, :width].copy_(
+                    factor_beta[:, :, start:stop]
+                )
+            return ref
+
         for page in ref.pages:
             slot = self.page_slot(page)
+            gate_slot = self.gate_slot(page)
             start = page.page_index * self.spec.page_tokens
             stop = min(start + self.spec.page_tokens, token_length)
             width = stop - start
             self.conv_inputs[slot, :, :, :width].copy_(
                 conv_inputs[:, :, start:stop]
             )
-            self.factor_g[slot, :, :, :width].copy_(factor_g[:, :, start:stop])
-            self.factor_beta[slot, :, :, :width].copy_(
+            self.factor_g[gate_slot, :, :, :width].copy_(factor_g[:, :, start:stop])
+            self.factor_beta[gate_slot, :, :, :width].copy_(
                 factor_beta[:, :, start:stop]
             )
             if page.page_index == 0:
@@ -744,18 +925,44 @@ class ReplaySSMConvReplayPhysicalFactorPool(ReplaySSMConvReplayFactorPool):
         if factor_beta.dtype != self.spec.beta_dtype:
             raise ValueError("ConvReplay beta layer dtype mismatch")
 
+        if self._conv_windows is not None:
+            if ref.source_window is None:
+                raise RuntimeError("ConvReplay Factor lost its source ConvWindow")
+            if not torch.equal(
+                self._conv_windows.window(ref.source_window)[layer_id],
+                base_conv,
+            ):
+                raise ValueError("ConvReplay source ConvWindow layer mismatch")
+            for page in ref.pages:
+                slot = self.page_slot(page)
+                gate_slot = self.gate_slot(page)
+                start = page.page_index * self.spec.page_tokens
+                stop = min(start + self.spec.page_tokens, token_length)
+                width = stop - start
+                self.conv_inputs[slot, layer_id, :, :width].copy_(
+                    conv_inputs[:, start:stop]
+                )
+                self.factor_g[gate_slot, layer_id, :, :width].copy_(
+                    factor_g[:, start:stop]
+                )
+                self.factor_beta[gate_slot, layer_id, :, :width].copy_(
+                    factor_beta[:, start:stop]
+                )
+            return
+
         for page in ref.pages:
             slot = self.page_slot(page)
+            gate_slot = self.gate_slot(page)
             start = page.page_index * self.spec.page_tokens
             stop = min(start + self.spec.page_tokens, token_length)
             width = stop - start
             self.conv_inputs[slot, layer_id, :, :width].copy_(
                 conv_inputs[:, start:stop]
             )
-            self.factor_g[slot, layer_id, :, :width].copy_(
+            self.factor_g[gate_slot, layer_id, :, :width].copy_(
                 factor_g[:, start:stop]
             )
-            self.factor_beta[slot, layer_id, :, :width].copy_(
+            self.factor_beta[gate_slot, layer_id, :, :width].copy_(
                 factor_beta[:, start:stop]
             )
             if page.page_index == 0:
@@ -787,9 +994,12 @@ class ReplaySSMConvReplayPhysicalFactorPool(ReplaySSMConvReplayFactorPool):
             raise ValueError("ConvReplay gather length is outside the Factor span")
         page_count = (length + self.spec.page_tokens - 1) // self.spec.page_tokens
         slots = [self.page_slot(page) for page in ref.pages[:page_count]]
+        gate_slots = [self.gate_slot(page) for page in ref.pages[:page_count]]
 
         def gather_component(tensor: torch.Tensor, component: str) -> torch.Tensor:
-            gathered = tensor[slots].contiguous()
+            gathered = tensor[
+                slots if component == "conv_inputs" else gate_slots
+            ].contiguous()
             if component == "base_conv":
                 return gathered[0]
             return gathered.permute(1, 2, 0, 3).reshape(
@@ -798,9 +1008,15 @@ class ReplaySSMConvReplayPhysicalFactorPool(ReplaySSMConvReplayFactorPool):
                 page_count * self.spec.page_tokens,
             )[:, :, :length].contiguous()
 
+        base_conv = (
+            self._conv_windows.window(ref.source_window)
+            if self._conv_windows is not None and ref.source_window is not None
+            else gather_component(self.base_conv, "base_conv")
+        )
+
         return ReplaySSMConvReplayGatheredPayload(
             conv_inputs=gather_component(self.conv_inputs, "conv_inputs"),
-            base_conv=gather_component(self.base_conv, "base_conv"),
+            base_conv=base_conv,
             factor_g=gather_component(self.factor_g, "factor_g"),
             factor_beta=gather_component(self.factor_beta, "factor_beta"),
             token_length=length,
