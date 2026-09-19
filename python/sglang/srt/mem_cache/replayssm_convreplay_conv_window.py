@@ -143,6 +143,15 @@ class ReplaySSMConvReplayConvWindowPool:
             raise RuntimeError("cannot release a State ConvWindow with borrowers")
         self.retire_window(ref)
 
+    def clear_state_windows(self) -> None:
+        """Clear State windows after all Factor borrowers have been retired."""
+        if any(self._borrowers.values()):
+            raise RuntimeError("cannot clear ConvWindows with borrowers")
+        self._live.clear()
+        self._by_logical_key.clear()
+        self._borrowers.clear()
+        self._free_slots = list(range(self.capacity))
+
     def borrow_source_window(
         self,
         *,

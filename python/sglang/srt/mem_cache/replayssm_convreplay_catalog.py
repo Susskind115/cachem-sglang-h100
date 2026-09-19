@@ -133,3 +133,7 @@ class ReplaySSMConvReplayEndpointCatalog:
 
     def snapshot(self) -> tuple[ReplaySSMConvReplayCatalogEntry, ...]:
         return tuple(self._entries.values())
+
+    def clear(self) -> None:
+        """Drop all lookup entries while the caller retires their owners."""
+        self._entries.clear()

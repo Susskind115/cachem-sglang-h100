@@ -4578,6 +4578,11 @@ class Scheduler(
         if self.is_fully_idle():
             self.cur_batch_for_debug = None
             self.last_batch = None
+            convreplay_runtime = getattr(
+                self.req_to_token_pool, "_convreplay_runtime_manager", None
+            )
+            if convreplay_runtime is not None:
+                convreplay_runtime.reset_runtime_state()
             self.tree_cache.reset()
             self.req_to_token_pool.clear()
             self.token_to_kv_pool_allocator.clear()

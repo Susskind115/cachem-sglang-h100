@@ -1189,7 +1189,7 @@ class UnifiedRadixCacheSuite:
         self.assertGreaterEqual(cache.full_evictable_size(), 0)
         cache.sanity_check()
 
-    def test_mamba_evict_breaks_match(self):
+    def test_mamba_evict_preserves_full_kv_path(self):
         if not self.cfg.has_mamba:
             self.skipTest("requires Mamba component")
         cache, allocator, req_to_token_pool = build_fixture(self.cfg)
@@ -1201,8 +1201,43 @@ class UnifiedRadixCacheSuite:
         cache.evict(EvictParams(num_tokens=0, mamba_num=10))
         self.assertEqual(cache.mamba_evictable_size(), 0)
 
+        full_evictable_before = cache.full_evictable_size()
         m = cache.match_prefix(MatchPrefixParams(key=RadixKey(array("q", seq_long))))
-        self.assertEqual(len(m.device_indices), 0)
+        self.assertEqual(
+            len(m.device_indices), 0, "normal hybrid match still needs Mamba"
+        )
+
+        m = cache.match_prefix(
+            MatchPrefixParams(
+                key=RadixKey(array("q", seq_long)),
+                convreplay_restore_endpoint=len(seq_long),
+            )
+        )
+        self.assertEqual(m.full_kv_hit_length, len(seq_long))
+        self.assertEqual(len(m.device_indices), len(seq_long))
+
+        endpoint_node = cache.tree_core.node_by_id(m.last_device_node)
+        endpoint_prefix_len = 0
+        node = endpoint_node
+        while node.parent is not None:
+            endpoint_prefix_len += len(node.key)
+            node = node.parent
+        self.assertEqual(endpoint_prefix_len, len(seq_long))
+
+        lock_result = cache.inc_lock_ref(m.last_device_node)
+        self.assertEqual(cache.full_evictable_size(), 0)
+        cache.evict(EvictParams(num_tokens=len(seq_long) * 2))
+        m = cache.match_prefix(
+            MatchPrefixParams(
+                key=RadixKey(array("q", seq_long)),
+                convreplay_restore_endpoint=len(seq_long),
+            )
+        )
+        self.assertEqual(m.full_kv_hit_length, len(seq_long))
+        cache.dec_lock_ref(m.last_device_node, lock_result.to_dec_params())
+        self.assertEqual(cache.full_evictable_size(), full_evictable_before)
+        cache.evict(EvictParams(num_tokens=len(seq_long) * 2))
+        self.assertEqual(cache.full_evictable_size(), 0)
         cache.sanity_check()
 
     def test_mamba_evict_cascades_on_full_leaf(self):

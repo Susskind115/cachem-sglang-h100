@@ -715,6 +715,44 @@ class ReplaySSMConvReplayRuntimeManager:
         )
         return True
 
+    def reset_runtime_state(self) -> None:
+        """Drop idle ConvReplay objects when the backing prefix cache is flushed.
+
+        A cache flush removes radix-owned Full-KV dependencies.  Leaving READY
+        Factor or materialized-State views alive would let natural routing bind a
+        producer request to an endpoint whose Full-KV coverage no longer exists.
+        """
+        if self._pending_graph_install is not None:
+            raise RuntimeError("cannot flush during a pending ConvReplay install")
+
+        retired = 0
+        for endpoint in sorted(
+             self._factors,
+             key=lambda item: len(self._factors[item].ref.pages),
+        ):
+            record = self._factors.pop(endpoint)
+            if record.ready_event is not None:
+                torch.cuda.current_stream(device=record.pool.device).wait_event(
+                    record.ready_event
+                )
+            if record.pool.is_live(record.ref):
+                record.pool.retire(record.ref)
+                retired += 1
+
+        self._states.clear()
+        self._state_ready_events.clear()
+        self._state_replica_refs.clear()
+        self._materialized_entries_by_endpoint.clear()
+        if self.materialized_state_pool is not None:
+            self.materialized_state_pool.clear()
+        if self.endpoint_catalog is not None:
+            self.endpoint_catalog.clear()
+        self._staging_warmed = False
+        logger.info(
+            "Cleared idle ConvReplay runtime objects retired_factors=%d",
+            retired,
+        )
+
     def _register_factor_endpoints(
         self,
         *,

@@ -128,6 +128,16 @@ class ReplaySSMConvReplayHotArena:
         for frame in frames:
             del self._frame_owners[frame]
 
+    def clear_states(self) -> None:
+        """Release State-owned frames after their ConvWindow borrowers drain."""
+        state_frames = [
+            frame
+            for frame, owner in self._frame_owners.items()
+            if owner[0] == "state"
+        ]
+        for frame in state_frames:
+            del self._frame_owners[frame]
+
     def reserve_factor_pages(self, count: int) -> tuple[int, ...]:
         if count <= 0:
             raise ValueError("HotArena Factor page count must be positive")

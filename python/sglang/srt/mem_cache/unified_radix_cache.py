@@ -529,6 +529,17 @@ class UnifiedRadixCache(BasePrefixCache):
         self._accumulate_tracker(tracker, result.tracker)
         return result.backup_kv
 
+    def _evict_component_device_leaf(
+        self,
+        node_id: NodeId,
+        component_type: ComponentType,
+        tracker: dict[ComponentType, int],
+    ) -> None:
+        """Evict an auxiliary leaf component without deleting its Full node."""
+        result = self.tree_core.evict_component_device_leaf(node_id, component_type)
+        self._free_values(result.device_frees, result.host_frees)
+        self._accumulate_tracker(tracker, result.tracker)
+
     def _demote(self, node_id: NodeId, tracker: dict[ComponentType, int]) -> None:
         """Demote a backed-up node, consuming its step result."""
         result = self.tree_core.demote(node_id)
@@ -559,6 +570,13 @@ class UnifiedRadixCache(BasePrefixCache):
                 while (
                     node_id := self._evict_device_next_node(ct, tracker)
                 ) is not None:
+                    if (
+                        ct == ComponentType.MAMBA
+                        and request_by_type.get(ComponentType.FULL, 0) == 0
+                        and request_by_type.get(ComponentType.SWA, 0) == 0
+                    ):
+                        self._evict_component_device_leaf(node_id, ct, tracker)
+                        continue
                     backup_kv = self._evict_device_leaf(node_id, tracker)
                     if backup_kv is not None:
                         # Deferred demote: run the D->H backup, demote only on success.

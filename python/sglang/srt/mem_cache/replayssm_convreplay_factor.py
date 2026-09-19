@@ -418,7 +418,11 @@ class ReplaySSMConvReplayFactorPool:
             raise ValueError("ConvReplay view stop is outside the parent chain")
         key = parent.source, stop
         if key in self._refs:
-            raise ValueError("ConvReplay view already exists")
+            if self._refs[key].lifecycle != ReplaySSMConvReplayLifecycle.RETIRED:
+                raise ValueError("ConvReplay view already exists")
+            # A retired view owns no cache or reader references and may be
+            # recreated over a newly published parent after a cache flush.
+            del self._refs[key]
         token_length = stop.token_length - parent.source.token_length
         page_count = (token_length + ARM_C_PAGE_TOKENS - 1) // ARM_C_PAGE_TOKENS
         pages = parent.pages[:page_count]

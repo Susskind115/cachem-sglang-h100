@@ -628,7 +628,9 @@ class UnifiedTreeCore(UnifiedTreeCoreInterface):
             best_match_device_value_len,
             full_kv_hit_length,
             action,
-        ) = self._match_prefix_helper(key)
+        ) = self._match_prefix_helper(
+            key, full_kv_only=params.convreplay_restore_endpoint is not None
+        )
         return self._match_post_processor(
             params,
             value,
@@ -640,7 +642,7 @@ class UnifiedTreeCore(UnifiedTreeCoreInterface):
         )
 
     def _match_prefix_helper(
-        self, key: RadixKey
+        self, key: RadixKey, *, full_kv_only: bool = False
     ) -> tuple[
         list[torch.Tensor],
         UnifiedTreeNode,
@@ -662,7 +664,17 @@ class UnifiedTreeCore(UnifiedTreeCoreInterface):
         full_kv_hit_length = 0
         action: Optional[CacheAction | ComponentAction] = None
         separate_device_match = self.enable_hicache
-        if separate_device_match:
+        if full_kv_only:
+            # ConvReplay supplies its recurrent state separately.  Validation here
+            # must protect and lock the Full-KV endpoint leaf, not the shallower
+            # hybrid boundary where Mamba happens to remain resident.
+            validators = (
+                self.components_by_type[BASE_COMPONENT_TYPE].create_match_validator(
+                    match_device_only=True
+                ),
+            )
+            device_validators = validators
+        elif separate_device_match:
             validators = tuple(
                 comp.create_match_validator() for comp in self.components
             )
@@ -1233,6 +1245,32 @@ class UnifiedTreeCore(UnifiedTreeCoreInterface):
             device_frees=result.device_frees,
             host_frees=result.host_frees,
         )
+        return result
+
+    def evict_component_device_leaf(
+        self, node_id: NodeId, component_type: ComponentType
+    ) -> EvictDeviceLeafResult:
+        """Release one auxiliary component while retaining the Full-owned node.
+
+        Mamba slot pressure must not imply that Full K/V is reclaimable.  A
+        Full-owned leaf can therefore become a Mamba tombstone and remain in
+        the radix tree for later Full-KV traversal or ordinary Full eviction.
+        """
+        result = EvictDeviceLeafResult()
+        node = self.node_by_id(node_id)
+        assert node in self.evictable_device_leaves, (
+            f"node {node.id} is not an evictable device leaf"
+        )
+        component = self.components_by_type[component_type]
+        self._evict_component_and_detach_lru(
+            node,
+            component,
+            target=EvictLayer.DEVICE,
+            tracker=result.tracker,
+            device_frees=result.device_frees,
+            host_frees=result.host_frees,
+        )
+        self._update_evictable_leaf_sets(node)
         return result
 
     def drop_subtree_no_host(self, node_id: NodeId) -> DropSubtreeNoHostResult:

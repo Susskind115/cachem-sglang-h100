@@ -51,6 +51,5 @@ class ReplaySSMConvReplayHotStateStore:
         self.arena.release_state(hot_slot)
 
     def clear_state(self) -> None:
-        # Runtime startup constructs a clean store. Destructive global clearing
-        # is unsafe once natural Factors borrow source windows.
-        return
+        self.windows.clear_state_windows()
+        self.arena.clear_states()
