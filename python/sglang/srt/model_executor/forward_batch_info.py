@@ -485,7 +485,9 @@ class ForwardBatch(ForwardBatchDeepSeekMHAMixin):
     replayssm_prefix_recompute: bool = False
     replayssm_prefix_restore_requests: Optional[List[Any]] = None
     convreplay_capture_endpoint: Optional[int] = None
-    convreplay_restore_endpoints: Optional[List[int]] = None
+    convreplay_capture_group: Optional[str] = None
+    convreplay_restore_endpoints: Optional[List[Optional[int]]] = None
+    convreplay_restore_groups: Optional[List[Optional[str]]] = None
     convreplay_capture_source: Optional[int] = None
     convreplay_capture_stop: Optional[int] = None
     convreplay_capture_endpoints: Optional[List[int]] = None
@@ -928,6 +930,23 @@ class ForwardBatch(ForwardBatchDeepSeekMHAMixin):
         if batch.seq_lens_sum is None and seq_lens_cpu is not None:
             batch.seq_lens_sum = int(seq_lens_cpu.sum())
 
+        convreplay_restore_endpoints: list[Optional[int]] = []
+        convreplay_restore_groups: list[Optional[str]] = []
+        for req in batch.reqs:
+            custom = req.sampling_params.custom_params
+            if not isinstance(custom, dict):
+                convreplay_restore_endpoints.append(None)
+                convreplay_restore_groups.append(None)
+                continue
+            endpoint = custom.get("convreplay_restore_endpoint")
+            convreplay_restore_endpoints.append(
+                int(endpoint) if endpoint is not None else None
+            )
+            group = custom.get("convreplay_restore_group")
+            convreplay_restore_groups.append(
+                str(group) if group is not None else None
+            )
+
         ret = cls(
             # Required core inputs
             forward_mode=batch.forward_mode,
@@ -997,20 +1016,28 @@ class ForwardBatch(ForwardBatchDeepSeekMHAMixin):
                 ),
                 None,
             ),
-            convreplay_restore_endpoints=[
-                int(
-                    req.sampling_params.custom_params[
-                        "convreplay_restore_endpoint"
-                    ]
-                )
-                for req in batch.reqs
-                if isinstance(req.sampling_params.custom_params, dict)
-                and req.sampling_params.custom_params.get(
-                    "convreplay_restore_endpoint"
-                )
-                is not None
-            ]
-            or None,
+            convreplay_capture_group=next(
+                (
+                    str(req.sampling_params.custom_params["convreplay_capture_group"])
+                    for req in batch.reqs
+                    if isinstance(req.sampling_params.custom_params, dict)
+                    and req.sampling_params.custom_params.get(
+                        "convreplay_capture_group"
+                    )
+                    is not None
+                ),
+                None,
+            ),
+            convreplay_restore_endpoints=(
+                convreplay_restore_endpoints
+                if any(endpoint is not None for endpoint in convreplay_restore_endpoints)
+                else None
+            ),
+            convreplay_restore_groups=(
+                convreplay_restore_groups
+                if any(group is not None for group in convreplay_restore_groups)
+                else None
+            ),
             convreplay_capture_source=next(
                 (
                     int(req.sampling_params.custom_params["convreplay_capture_source"])

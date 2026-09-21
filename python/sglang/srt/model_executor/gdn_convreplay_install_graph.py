@@ -16,6 +16,7 @@ def _capture_conv_and_base(
     source_conv,
     capture_enabled,
     valid_tokens,
+    capture_offset,
     source_state_slot,
     staging_conv,
     staging_base,
@@ -42,14 +43,16 @@ def _capture_conv_and_base(
     token = index % MAX_TOKENS
     enabled = tl.load(capture_enabled) != 0
     valid = tl.load(valid_tokens)
+    offset = tl.load(capture_offset)
     token_mask = (
         enabled
         & (channel < WIDTH)
         & (token < valid)
-        & (token < raw_tokens)
+        & (offset + token < raw_tokens)
     )
+    raw_token = offset + token
     raw_value = tl.load(
-        raw + token * raw_s0 + channel * raw_s1,
+        raw + raw_token * raw_s0 + channel * raw_s1,
         mask=token_mask,
         other=0,
     )
@@ -90,6 +93,7 @@ def _capture_gates(
     dt_bias,
     capture_enabled,
     valid_tokens,
+    capture_offset,
     staging_g,
     staging_beta,
     a_s0: tl.constexpr,
@@ -113,9 +117,16 @@ def _capture_gates(
     token = index % MAX_TOKENS
     enabled = tl.load(capture_enabled) != 0
     valid = tl.load(valid_tokens)
-    mask = enabled & (head < HEADS) & (token < valid) & (token < raw_tokens)
-    a_value = tl.load(a + token * a_s0 + head * a_s1, mask=mask, other=0)
-    b_value = tl.load(b + token * b_s0 + head * b_s1, mask=mask, other=0)
+    offset = tl.load(capture_offset)
+    mask = (
+        enabled
+        & (head < HEADS)
+        & (token < valid)
+        & (offset + token < raw_tokens)
+    )
+    raw_token = offset + token
+    a_value = tl.load(a + raw_token * a_s0 + head * a_s1, mask=mask, other=0)
+    b_value = tl.load(b + raw_token * b_s0 + head * b_s1, mask=mask, other=0)
     a_log_value = tl.load(a_log + head, mask=mask, other=0)
     bias_value = tl.load(dt_bias + head, mask=mask, other=0)
     x = a_value.to(tl.float32) + bias_value.to(tl.float32)
@@ -164,7 +175,7 @@ def capture_convreplay_staging(
         raise ValueError("ConvReplay staging source Conv pool has the wrong shape")
     source_index = (
         state.source_state_slot
-        if source_state_indices is None
+        if state.prepared or source_state_indices is None
         else source_state_indices
     )
     if source_index.numel() < 1:
@@ -177,6 +188,7 @@ def capture_convreplay_staging(
         source_conv,
         state.capture_enabled,
         state.valid_tokens,
+        state.capture_offset,
         source_index,
         state.conv_inputs,
         state.base_conv,
@@ -205,6 +217,7 @@ def capture_convreplay_staging(
         dt_bias,
         state.capture_enabled,
         state.valid_tokens,
+        state.capture_offset,
         state.factor_g,
         state.factor_beta,
         a.stride(0),

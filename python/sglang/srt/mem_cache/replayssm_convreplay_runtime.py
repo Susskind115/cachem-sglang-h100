@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import json
 import time
+import hashlib
 from collections import defaultdict
 from dataclasses import dataclass
 
@@ -62,8 +63,16 @@ from sglang.srt.utils.nvtx_utils import profile_range
 logger = logging.getLogger(__name__)
 
 
+def _token_prefix_identity(token_ids) -> str:
+    digest = hashlib.sha256()
+    for token in token_ids:
+        digest.update(int(token).to_bytes(8, "little", signed=False))
+    return "sha256:" + digest.hexdigest()
+
+
 @dataclass
 class _PendingConvReplayGraphInstall:
+    group: str
     source: int
     stop: int
     endpoints: tuple[int, ...]
@@ -83,11 +92,33 @@ class _ReadyConvReplayFactor:
 class ReplaySSMConvReplayRuntimeManager:
     """Stage materialized endpoint States into active per-request slots."""
 
+    RouteKey = tuple[str, int]
+
+    @staticmethod
+    def _route_key(group: str | None, endpoint: int) -> tuple[str, int]:
+        return (group or f"endpoint:{int(endpoint)}", int(endpoint))
+
+    @staticmethod
+    def _capture_namespace(base: str, group: str | None) -> str:
+        return base if group is None else f"{base}:group={group}"
+
+    def _touch_group(self, group: str | None) -> None:
+        key = group or "endpoint:legacy"
+        self._group_access_tick += 1
+        self._group_access[key] = self._group_access_tick
+
     def __init__(self, model_runner) -> None:
         self.model_runner = model_runner
-        self._states: dict[int, tuple[torch.Tensor, torch.Tensor]] = {}
-        self._state_ready_events: dict[int, torch.cuda.Event] = {}
-        self._factors: dict[int, _ReadyConvReplayFactor] = {}
+        self._states: dict[
+            ReplaySSMConvReplayRuntimeManager.RouteKey,
+            tuple[torch.Tensor, torch.Tensor],
+        ] = {}
+        self._state_ready_events: dict[
+            ReplaySSMConvReplayRuntimeManager.RouteKey, torch.cuda.Event
+        ] = {}
+        self._factors: dict[
+            ReplaySSMConvReplayRuntimeManager.RouteKey, _ReadyConvReplayFactor
+        ] = {}
         self.capture_count = 0
         self.restore_count = 0
         self.restored_requests = 0
@@ -104,8 +135,10 @@ class ReplaySSMConvReplayRuntimeManager:
         self.hot_state_store = None
         self._state_replica_refs = {}
         self.endpoint_catalog = None
-        self._materialized_entries_by_endpoint = {}
+        self._materialized_entries_by_route = {}
         self._runtime_plan_catalog = ConvReplayPlanCatalog()
+        self._group_access = {}
+        self._group_access_tick = 0
         self._planned_install_attempts = 0
         self._planned_install_successes = 0
         self._planned_install_inflight = False
@@ -151,6 +184,9 @@ class ReplaySSMConvReplayRuntimeManager:
                 frame_capacity=hot_frame_capacity,
                 spec=spec,
                 device=cache.temporal.device,
+                protected_state_slots=int(
+                    server_args.convreplay_materialized_state_capacity
+                ),
             )
             self.shared_factor_pool = ReplaySSMConvReplayPhysicalFactorPool(
                 page_capacity=int(server_args.convreplay_factor_pool_pages),
@@ -285,13 +321,17 @@ class ReplaySSMConvReplayRuntimeManager:
         if lengths is None:
             return
         prefix, extend = lengths
+        token_length = prefix + extend
         for plan in self._runtime_plan_catalog.plans.values():
             for factor in plan.factors:
-                if factor.stop in self._factors:
+                factor_route = self._route_key(plan.group_id, factor.stop)
+                if factor_route in self._factors:
                     continue
-                if factor.source not in self._states or prefix != factor.source:
+                if self._route_key(plan.group_id, factor.source) not in self._states:
                     continue
-                if extend != factor.length:
+                if token_length < factor.stop or prefix > factor.source:
+                    continue
+                if extend < factor.length:
                     continue
                 endpoints = tuple(
                     dict.fromkeys(
@@ -303,6 +343,7 @@ class ReplaySSMConvReplayRuntimeManager:
                         )
                     )
                 ) or (factor.stop,)
+                forward_batch.convreplay_capture_group = plan.group_id
                 forward_batch.convreplay_capture_source = factor.source
                 forward_batch.convreplay_capture_stop = factor.stop
                 forward_batch.convreplay_capture_endpoints = list(endpoints)
@@ -326,13 +367,17 @@ class ReplaySSMConvReplayRuntimeManager:
         prefix, extend = lengths
         token_length = prefix + extend
         for plan in self._runtime_plan_catalog.plans.values():
-            needed = {
+            route = self._route_key(plan.group_id, token_length)
+            needed = set(plan.selected_lattice_states)
+            needed.update(
                 factor.source
                 for factor in plan.factors
-                if factor.stop not in self._factors
-            }
-            if token_length not in needed or token_length in self._states:
+                if self._route_key(plan.group_id, factor.stop)
+                not in self._factors
+            )
+            if token_length not in needed or route in self._states:
                 continue
+            forward_batch.convreplay_capture_group = plan.group_id
             forward_batch.convreplay_capture_endpoint = token_length
             logger.info(
                 "ConvReplay planned natural State capture plan=%s group=%s endpoint=%d",
@@ -346,19 +391,38 @@ class ReplaySSMConvReplayRuntimeManager:
         custom = getattr(request.sampling_params, "custom_params", None)
         if not isinstance(custom, dict):
             return False
+        if custom.get("convreplay_disable_natural_route"):
+            return False
         if custom.get("convreplay_restore_endpoint") is not None:
             return False
+        input_ids = getattr(request, "origin_input_ids", None)
         for plan in self._runtime_plan_catalog.plans.values():
             for view in plan.endpoint_views:
                 if (
                     view.route_method.value
-                    != "CONVREPLAY_THEN_RECOMPUTE"
+                    not in ("CONVREPLAY_THEN_RECOMPUTE", "MATERIALIZED_STATE")
                     or view.endpoint != prefix_len
                 ):
                     continue
-                if view.endpoint not in self._factors:
+                if (
+                    view.route_method.value == "CONVREPLAY_THEN_RECOMPUTE"
+                    and self._route_key(plan.group_id, view.endpoint)
+                    not in self._factors
+                ):
+                    continue
+                if (
+                    view.route_method.value == "MATERIALIZED_STATE"
+                    and self._route_key(plan.group_id, view.endpoint)
+                    not in self._states
+                ):
+                    continue
+                if plan.prefix_identity != _token_prefix_identity(
+                    input_ids[: view.endpoint]
+                ):
                     continue
                 custom["convreplay_restore_endpoint"] = view.endpoint
+                custom["convreplay_restore_group"] = plan.group_id
+                self._touch_group(plan.group_id)
                 self.natural_route_count += 1
                 logger.info(
                     "ConvReplay natural route plan=%s group=%s endpoint=%d "
@@ -376,13 +440,15 @@ class ReplaySSMConvReplayRuntimeManager:
     def prepare_natural_route(self, request) -> bool:
         """Bind a planned endpoint before prefix matching.
 
-        Matching first and deriving the endpoint from the visible prefix can
-        silently shorten a deeper endpoint during concurrent shallow inserts.
-        The request length is the planner-side boundary in the natural route
-        contract, so bind it before UnifiedTreeCore enforces Full-KV coverage.
+        The request length selects the planner's endpoint/suffix view.  Binding
+        before UnifiedTree matching prevents a shallow Mamba boundary from
+        hiding a deeper Full-KV endpoint.  The prefix identity check keeps
+        equal-length requests from different prefix groups from crossing.
         """
         custom = getattr(request.sampling_params, "custom_params", None)
         if not isinstance(custom, dict):
+            return False
+        if custom.get("convreplay_disable_natural_route"):
             return False
         if custom.get("convreplay_restore_endpoint") is not None:
             return False
@@ -395,14 +461,30 @@ class ReplaySSMConvReplayRuntimeManager:
             for view in plan.endpoint_views:
                 if (
                     view.route_method.value
-                    != "CONVREPLAY_THEN_RECOMPUTE"
+                    not in ("CONVREPLAY_THEN_RECOMPUTE", "MATERIALIZED_STATE")
                     or view.endpoint + view.suffix_tokens
                     != request_length
                 ):
                     continue
-                if view.endpoint not in self._factors:
+                if (
+                    view.route_method.value == "CONVREPLAY_THEN_RECOMPUTE"
+                    and self._route_key(plan.group_id, view.endpoint)
+                    not in self._factors
+                ):
+                    continue
+                if (
+                    view.route_method.value == "MATERIALIZED_STATE"
+                    and self._route_key(plan.group_id, view.endpoint)
+                    not in self._states
+                ):
+                    continue
+                if plan.prefix_identity != _token_prefix_identity(
+                    input_ids[: view.endpoint]
+                ):
                     continue
                 custom["convreplay_restore_endpoint"] = view.endpoint
+                custom["convreplay_restore_group"] = plan.group_id
+                self._touch_group(plan.group_id)
                 self.natural_route_count += 1
                 logger.info(
                     "ConvReplay natural route plan=%s group=%s endpoint=%d "
@@ -499,8 +581,9 @@ class ReplaySSMConvReplayRuntimeManager:
             "finite": bool(torch.isfinite(actual).all()),
         }
 
-    def _audit_factor_payload(self, endpoint: int) -> None:
-        record = self._factors.get(endpoint)
+    def _audit_factor_payload(self, group: str | None, endpoint: int) -> None:
+        route = self._route_key(group, endpoint)
+        record = self._factors.get(route)
         if record is None:
             logger.error(
                 "ConvReplay payload audit endpoint=%d missing_factor=true", endpoint
@@ -518,7 +601,7 @@ class ReplaySSMConvReplayRuntimeManager:
                 source,
             )
             return
-        source_state = self._states.get(source)
+        source_state = self._states.get(self._route_key(group, source))
         if source_state is None:
             logger.error(
                 "ConvReplay payload audit endpoint=%d missing_source_state=%d",
@@ -589,17 +672,18 @@ class ReplaySSMConvReplayRuntimeManager:
                 "ConvReplay payload audit endpoint=%d native_layers=0", endpoint
             )
 
-    def _wait_state_ready(self, endpoint: int) -> None:
-        event = self._state_ready_events.get(endpoint)
+    def _wait_state_ready(self, group: str | None, endpoint: int) -> None:
+        route = self._route_key(group, endpoint)
+        event = self._state_ready_events.get(route)
         if event is None:
             return
-        state = self._states.get(endpoint)
+        state = self._states.get(route)
         if state is None:
-            raise KeyError(f"ConvReplay State {endpoint} disappeared before READY")
+            raise KeyError(f"ConvReplay State {route} disappeared before READY")
         torch.cuda.current_stream(device=state[0].device).wait_event(event)
         if event.query():
-            del self._state_ready_events[endpoint]
-            record = self._factors.get(endpoint)
+            del self._state_ready_events[route]
+            record = self._factors.get(route)
             if (
                 record is not None
                 and record.ref.lifecycle
@@ -625,24 +709,29 @@ class ReplaySSMConvReplayRuntimeManager:
                         updated,
                         state_ref=state_ref,
                     )
-                    self._materialized_entries_by_endpoint[endpoint] = entry
+                    self._materialized_entries_by_route[route] = entry
                     logger.info(
                         "ConvReplay State catalog published endpoint=%d "
-                        "state_slot=%d generation=%d",
+                        "group=%s state_slot=%d generation=%d",
                         endpoint,
+                        route[0],
                         entry.state_ref.slot_id,
                         entry.state_ref.generation,
                     )
-                self._factors[endpoint] = _ReadyConvReplayFactor(
+                self._factors[route] = _ReadyConvReplayFactor(
                     pool=record.pool,
                     ref=updated,
                     ready_event=None,
                 )
-                logger.info("ConvReplay State READY endpoint=%d", endpoint)
+                logger.info(
+                    "ConvReplay State READY endpoint=%d group=%s",
+                    endpoint,
+                    route[0],
+                )
 
     def _ensure_factor_ready(
         self,
-        endpoint: int,
+        route: tuple[str, int],
         record: _ReadyConvReplayFactor,
     ) -> _ReadyConvReplayFactor:
         event = record.ready_event
@@ -652,8 +741,9 @@ class ReplaySSMConvReplayRuntimeManager:
         if ref.lifecycle == ReplaySSMConvReplayLifecycle.CAPTURED:
             ref = record.pool.mark_ready(ref)
             logger.info(
-                "ConvReplay Factor READY endpoint=%d generation=%d",
-                endpoint,
+                "ConvReplay Factor READY endpoint=%d group=%s generation=%d",
+                route[1],
+                route[0],
                 ref.pages[0].generation,
             )
         if ref.lifecycle not in (
@@ -661,7 +751,7 @@ class ReplaySSMConvReplayRuntimeManager:
             ReplaySSMConvReplayLifecycle.STATE_READY,
         ):
             raise RuntimeError(
-                f"ConvReplay endpoint {endpoint} is not consumable from "
+                f"ConvReplay endpoint {route} is not consumable from "
                 f"{ref.lifecycle.value}"
             )
         retained_event = None if event is None or event.query() else event
@@ -670,17 +760,19 @@ class ReplaySSMConvReplayRuntimeManager:
             ref=ref,
             ready_event=retained_event,
         )
-        self._factors[endpoint] = ready
+        self._factors[route] = ready
         return ready
 
     def _retire_factor_family(
         self,
         *,
         pool: ReplaySSMConvReplayPhysicalFactorPool,
+        group: str | None,
         source: int,
         stop: int,
     ) -> bool:
-        parent = self._factors.get(stop)
+        parent_route = self._route_key(group, stop)
+        parent = self._factors.get(parent_route)
         if (
             parent is None
             or parent.pool is not pool
@@ -689,18 +781,18 @@ class ReplaySSMConvReplayRuntimeManager:
         ):
             return False
         family_pages = set(parent.ref.pages)
-        endpoints = [
-            endpoint
-            for endpoint, record in self._factors.items()
+        routes = [
+            route
+            for route, record in self._factors.items()
             if record.pool is pool
             and record.ref.source == parent.ref.source
             and set(record.ref.pages).issubset(family_pages)
         ]
-        for endpoint in sorted(
-            endpoints,
+        for route in sorted(
+            routes,
             key=lambda item: len(self._factors[item].ref.pages),
         ):
-            record = self._factors.pop(endpoint)
+            record = self._factors.pop(route)
             if record.ready_event is not None:
                 torch.cuda.current_stream(device=pool.device).wait_event(
                     record.ready_event
@@ -709,10 +801,86 @@ class ReplaySSMConvReplayRuntimeManager:
                 pool.retire(record.ref)
         logger.info(
             "Retired replaceable ConvReplay Factor family source=%d stop=%d "
-            "endpoints=%s",
+            "group=%s endpoints=%s",
             source,
             stop,
-            tuple(sorted(endpoints)),
+            parent_route[0],
+            tuple(endpoint for _group, endpoint in sorted(routes)),
+        )
+        return True
+
+    def _evict_coldest_group(self, *, exclude: str | None = None) -> bool:
+        """Retire one complete group family and all of its hot ownership."""
+        groups = {route[0] for route in self._factors}
+        groups.update(route[0] for route in self._states)
+        groups.update(route[0] for route in self._materialized_entries_by_route)
+        groups.discard(exclude)
+        if not groups:
+            return False
+        group = min(
+            groups,
+            key=lambda item: (self._group_access.get(item, 0), item),
+        )
+
+        factor_routes = sorted(
+            route for route in self._factors if route[0] == group
+        )
+        state_routes = sorted(route for route in self._states if route[0] == group)
+        for route in factor_routes:
+            record = self._factors[route]
+            if record.pool.memory_report().reader_refs:
+                logger.info(
+                    "ConvReplay hot eviction skipped group=%s reason=active_factor_readers",
+                    group,
+                )
+                return False
+        for route in state_routes:
+            state_ref = self._state_replica_refs.get(route)
+            if (
+                state_ref is not None
+                and self.materialized_state_pool is not None
+                and self.materialized_state_pool.ref_counts(state_ref)[1]
+            ):
+                logger.info(
+                    "ConvReplay hot eviction skipped group=%s reason=active_state_readers",
+                    group,
+                )
+                return False
+
+        for route in list(self._materialized_entries_by_route):
+            if route[0] != group:
+                continue
+            entry = self._materialized_entries_by_route.pop(route)
+            if self.endpoint_catalog is not None:
+                self.endpoint_catalog.invalidate(entry.binding)
+
+        retired_factors = 0
+        for route in factor_routes:
+            record = self._factors.pop(route)
+            if record.ready_event is not None:
+                torch.cuda.current_stream(
+                    device=record.pool.device
+                ).wait_event(record.ready_event)
+            if record.pool.is_live(record.ref):
+                record.pool.retire(record.ref)
+                retired_factors += 1
+
+        released_states = 0
+        for route in state_routes:
+            self._states.pop(route, None)
+            self._state_ready_events.pop(route, None)
+            state_ref = self._state_replica_refs.pop(route, None)
+            if state_ref is None or self.materialized_state_pool is None:
+                continue
+            if self.materialized_state_pool.is_live(state_ref):
+                self.materialized_state_pool.release_cache(state_ref)
+            released_states += 1
+        self._group_access.pop(group, None)
+        logger.info(
+            "ConvReplay hot eviction group=%s retired_factors=%d released_states=%d",
+            group,
+            retired_factors,
+            released_states,
         )
         return True
 
@@ -743,7 +911,8 @@ class ReplaySSMConvReplayRuntimeManager:
         self._states.clear()
         self._state_ready_events.clear()
         self._state_replica_refs.clear()
-        self._materialized_entries_by_endpoint.clear()
+        self._materialized_entries_by_route.clear()
+        self._group_access.clear()
         if self.materialized_state_pool is not None:
             self.materialized_state_pool.clear()
         if self.endpoint_catalog is not None:
@@ -759,6 +928,7 @@ class ReplaySSMConvReplayRuntimeManager:
         *,
         pool: ReplaySSMConvReplayPhysicalFactorPool,
         parent: ReplaySSMConvReplayFactorRef,
+        group: str | None,
         endpoints: tuple[int, ...],
         ready_event: torch.cuda.Event | None,
     ) -> None:
@@ -772,15 +942,21 @@ class ReplaySSMConvReplayRuntimeManager:
                     parent,
                     ReplaySSMLogicalNodeId(
                         parent.source.namespace,
-                        f"state-{endpoint}",
+                        (
+                            f"state-{endpoint}"
+                            if group is None
+                            else f"group-{group}:state-{endpoint}"
+                        ),
                         endpoint,
                     ),
                 )
             )
-            old = self._factors.get(endpoint)
+            route = self._route_key(group, endpoint)
+            self._touch_group(group)
+            old = self._factors.get(route)
             if old is not None and old.pool.is_live(old.ref):
                 old.pool.retire(old.ref)
-            self._factors[endpoint] = _ReadyConvReplayFactor(
+            self._factors[route] = _ReadyConvReplayFactor(
                 pool=pool,
                 ref=ref,
                 ready_event=ready_event,
@@ -833,19 +1009,24 @@ class ReplaySSMConvReplayRuntimeManager:
 
     def _restore_factor_state(
         self,
+        group: str | None,
         endpoint: int,
         *,
         materialize: bool,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        record = self._factors.get(endpoint)
+        route = self._route_key(group, endpoint)
+        record = self._factors.get(route)
         if record is None:
-            raise KeyError(f"ConvReplay endpoint {endpoint} is not READY")
-        record = self._ensure_factor_ready(endpoint, record)
+            raise KeyError(f"ConvReplay endpoint {route} is not READY")
+        record = self._ensure_factor_ready(route, record)
         source = record.ref.source.token_length
-        self._wait_state_ready(source)
-        source_state = self._states.get(source)
+        source_route = self._route_key(group, source)
+        self._wait_state_ready(group, source)
+        source_state = self._states.get(source_route)
         if source_state is None:
-            raise KeyError(f"ConvReplay source State {source} is not captured")
+            raise KeyError(
+                f"ConvReplay source State {source_route} is not captured"
+            )
 
         pool = record.pool
         pool.acquire(record.ref)
@@ -884,6 +1065,8 @@ class ReplaySSMConvReplayRuntimeManager:
                 state_ref = None
                 if self.materialized_state_pool is not None:
                     reserved = self.materialized_state_pool.reserve()
+                    if reserved is None and self._evict_coldest_group(exclude=group):
+                        reserved = self.materialized_state_pool.reserve()
                     if reserved is None:
                         raise RuntimeError(
                             "ConvReplay materialized State pool is exhausted"
@@ -908,7 +1091,7 @@ class ReplaySSMConvReplayRuntimeManager:
                                 state_slot_id=reserved.slot_id,
                                 window=persistent_conv,
                             )
-                        self._states[endpoint] = (
+                        self._states[route] = (
                             self.materialized_state_pool.temporal[
                                 :, storage_slot
                             ].detach(),
@@ -916,16 +1099,16 @@ class ReplaySSMConvReplayRuntimeManager:
                                 :, storage_slot
                             ].detach(),
                         )
-                        self._state_replica_refs[endpoint] = state_ref
+                        self._state_replica_refs[route] = state_ref
                     except Exception:
                         self.materialized_state_pool.discard_reserved(reserved)
                         raise
                 else:
-                    self._states[endpoint] = (persistent_state, persistent_conv)
+                    self._states[route] = (persistent_state, persistent_conv)
                 if persistent_state.is_cuda:
                     ready_event = torch.cuda.Event()
                     ready_event.record()
-                    self._state_ready_events[endpoint] = ready_event
+                    self._state_ready_events[route] = ready_event
                     updated = pool.begin_materialization(
                         restoring,
                         state_binding=binding,
@@ -944,10 +1127,10 @@ class ReplaySSMConvReplayRuntimeManager:
                             updated,
                             state_ref=state_ref,
                         )
-                        self._materialized_entries_by_endpoint[endpoint] = entry
+                        self._materialized_entries_by_route[route] = entry
             else:
                 updated = pool.finish_restore(restoring)
-            self._factors[endpoint] = _ReadyConvReplayFactor(
+            self._factors[route] = _ReadyConvReplayFactor(
                 pool=pool,
                 ref=updated,
                 ready_event=record.ready_event if not materialize else None,
@@ -1004,9 +1187,10 @@ class ReplaySSMConvReplayRuntimeManager:
         if not endpoints:
             return
         if len(endpoints) != forward_batch.batch_size:
-            raise RuntimeError(
-                "ConvReplay restore endpoints must match the forward batch"
-            )
+            raise RuntimeError("ConvReplay restore endpoints are not row-aligned")
+        groups = forward_batch.convreplay_restore_groups
+        if groups is not None and len(groups) != forward_batch.batch_size:
+            raise RuntimeError("ConvReplay restore groups are not row-aligned")
         slots = self._restore_slots(forward_batch)
         cache = self.model_runner.req_to_token_pool.mamba_pool.mamba_cache
         logger.info(
@@ -1027,17 +1211,24 @@ class ReplaySSMConvReplayRuntimeManager:
             if forward_batch.mamba_cow_dst_indices is None
             else forward_batch.mamba_cow_dst_indices.tolist(),
         )
-        rows_by_endpoint = defaultdict(list)
-        for row, endpoint in enumerate(endpoints):
-            rows_by_endpoint[int(endpoint)].append(row)
+        rows_by_route = defaultdict(list)
+        for row, endpoint_value in enumerate(endpoints):
+            if endpoint_value is None:
+                continue
+            endpoint = int(endpoint_value)
+            group = groups[row] if groups is not None else None
+            route_key = (group or f"endpoint:{endpoint}", endpoint)
+            rows_by_route[route_key].append(row)
+        if not rows_by_route:
+            return
         slot_values = slots.tolist()
-        targets_by_endpoint = {
-            endpoint: torch.tensor(
+        targets_by_route = {
+            route_key: torch.tensor(
                 [slot_values[row] for row in rows],
                 dtype=torch.long,
                 device=slots.device,
             )
-            for endpoint, rows in rows_by_endpoint.items()
+            for route_key, rows in rows_by_route.items()
         }
 
         profile = getattr(forward_batch, "convreplay_profile_restore", False)
@@ -1047,8 +1238,10 @@ class ReplaySSMConvReplayRuntimeManager:
         if gpu_started is not None:
             gpu_started.record()
 
-        for endpoint, rows in rows_by_endpoint.items():
-            catalog_entry = self._materialized_entries_by_endpoint.get(endpoint)
+        for route, rows in rows_by_route.items():
+            group, endpoint = route
+            self._touch_group(group)
+            catalog_entry = self._materialized_entries_by_route.get(route)
             if (
                 catalog_entry is not None
                 and self.endpoint_catalog is not None
@@ -1069,26 +1262,27 @@ class ReplaySSMConvReplayRuntimeManager:
                 self.restored_requests += len(rows)
                 logger.info(
                     "ConvReplay State catalog hit endpoint=%d state_slot=%d "
-                    "requests=%d",
+                    "group=%s requests=%d",
                     endpoint,
                     state_ref.slot_id,
+                    group,
                     len(rows),
                 )
                 continue
-            state = self._states.get(int(endpoint))
+            state = self._states.get(route)
             if state is None and not forward_batch.convreplay_restore_native:
                 with profile_range("deferix.factor_restore"):
                     state = self._restore_factor_state(
-                        int(endpoint), materialize=False
+                        group, int(endpoint), materialize=False
                     )
             elif state is not None:
-                self._wait_state_ready(int(endpoint))
+                self._wait_state_ready(group, int(endpoint))
             if state is None:
                 raise KeyError(
-                    f"ConvReplay native State {endpoint} is not captured"
+                    f"ConvReplay native State {route} is not captured"
                 )
             temporal, conv = state
-            target_slots = targets_by_endpoint[endpoint]
+            target_slots = targets_by_route[route]
             count = len(rows)
             with profile_range("deferix.state_broadcast"):
                 broadcast_state_to_slots(cache.temporal, temporal, target_slots)
@@ -1098,17 +1292,24 @@ class ReplaySSMConvReplayRuntimeManager:
         if gpu_finished is not None:
             gpu_finished.record()
             gpu_finished.synchronize()
-            for endpoint, rows in rows_by_endpoint.items():
+            for route, rows in rows_by_route.items():
+                group, endpoint = route
                 for row in rows:
                     slot = slot_values[row]
-                    temporal_delta = (
-                        cache.temporal[:, slot].float()
-                        - self._states[endpoint][0].float()
-                    ).abs()
-                    conv_delta = (
-                        cache.conv[0][:, slot].float()
-                        - self._states[endpoint][1].float()
-                    ).abs()
+                    expected = self._states.get(route)
+                    if expected is not None:
+                        temporal_delta = (
+                            cache.temporal[:, slot].float()
+                            - expected[0].float()
+                        ).abs()
+                        conv_delta = (
+                            cache.conv[0][:, slot].float()
+                            - expected[1].float()
+                        ).abs()
+                    else:
+                        temporal_delta = conv_delta = torch.zeros(
+                            1, device=cache.temporal.device
+                        )
                     logger.info(
                         "ConvReplay restore slot audit endpoint=%d slot=%d "
                         "state_max=%.6g state_mean=%.6g conv_max=%.6g",
@@ -1122,7 +1323,7 @@ class ReplaySSMConvReplayRuntimeManager:
                 "ConvReplay restore profile batch=%d endpoints=%d gpu_ms=%.6f "
                 "cpu_wall_ms=%.6f temporal_stride=%s conv_stride=%s",
                 forward_batch.batch_size,
-                len(rows_by_endpoint),
+                len(rows_by_route),
                 gpu_started.elapsed_time(gpu_finished),
                 (time.perf_counter() - cpu_started) * 1000,
                 tuple(cache.temporal.stride()),
@@ -1145,6 +1346,7 @@ class ReplaySSMConvReplayRuntimeManager:
         self._maybe_begin_planned_capture(forward_batch)
         source = forward_batch.convreplay_capture_source
         stop = forward_batch.convreplay_capture_stop
+        group = getattr(forward_batch, "convreplay_capture_group", None)
         audit_endpoint = None
         audit_prefix_len = 0
         if forward_batch.convreplay_payload_audit:
@@ -1162,6 +1364,10 @@ class ReplaySSMConvReplayRuntimeManager:
             return
         if forward_batch.batch_size != 1:
             raise RuntimeError("ConvReplay span capture requires one request")
+        lengths = self._single_request_lengths(forward_batch)
+        if lengths is None:
+            raise RuntimeError("ConvReplay span capture requires request lengths")
+        capture_offset = max(0, lengths[0] + lengths[1] - (int(stop) - int(source)))
         profile = getattr(forward_batch, "convreplay_profile_capture", False)
         profile_cpu_started = time.perf_counter() if profile else None
         profile_gpu_started = (
@@ -1188,26 +1394,40 @@ class ReplaySSMConvReplayRuntimeManager:
             spec=spec,
             device=cache.temporal.device,
         )
-        namespace = f"convreplay-runtime-tp{self.model_runner.server_args.tp_size}"
+        base_namespace = (
+            f"convreplay-runtime-tp{self.model_runner.server_args.tp_size}"
+        )
+        namespace = self._capture_namespace(base_namespace, group)
+        source_node_id = (
+            f"state-{source}" if group is None else f"group-{group}:state-{source}"
+        )
+        stop_node_id = f"state-{stop}" if group is None else f"group-{group}:state-{stop}"
         descriptor = ReplaySSMConvReplayFactorDescriptor(
-            source=ReplaySSMLogicalNodeId(namespace, f"state-{source}", int(source)),
-            stop=ReplaySSMLogicalNodeId(namespace, f"state-{stop}", int(stop)),
+            source=ReplaySSMLogicalNodeId(namespace, source_node_id, int(source)),
+            stop=ReplaySSMLogicalNodeId(namespace, stop_node_id, int(stop)),
         )
         if (
             self.install_graph_state is not None
             and span <= self.install_graph_state.max_tokens
-            and source in self._states
+            and self._route_key(group, int(source)) in self._states
             and self._pending_graph_install is None
         ):
             self._retire_factor_family(
                 pool=self.shared_factor_pool,
+                group=group,
                 source=int(source),
                 stop=int(stop),
             )
-            try:
-                ref = self.shared_factor_pool.reserve(descriptor)
-            except (RuntimeError, ValueError):
-                ref = None
+            ref = None
+            while True:
+                try:
+                    ref = self.shared_factor_pool.reserve(descriptor)
+                    break
+                except ValueError:
+                    break
+                except RuntimeError:
+                    if not self._evict_coldest_group(exclude=group):
+                        break
             if ref is not None:
                 slots = [
                     self.shared_factor_pool.page_slot(page) for page in ref.pages
@@ -1221,6 +1441,7 @@ class ReplaySSMConvReplayRuntimeManager:
                     gate_destination_slots=gate_slots,
                     generation=ref.pages[0].generation,
                     source_state_slot=0,
+                    capture_offset=capture_offset,
                 )
                 requested_endpoints = tuple(
                     int(endpoint)
@@ -1230,6 +1451,7 @@ class ReplaySSMConvReplayRuntimeManager:
                 )
                 endpoints = tuple(dict.fromkeys((*requested_endpoints, int(stop))))
                 self._pending_graph_install = _PendingConvReplayGraphInstall(
+                    group=group,
                     source=int(source),
                     stop=int(stop),
                     endpoints=endpoints,
@@ -1281,9 +1503,13 @@ class ReplaySSMConvReplayRuntimeManager:
             cache = self.model_runner.req_to_token_pool.mamba_pool.mamba_cache
             source = int(forward_batch.convreplay_capture_source)
             stop = int(forward_batch.convreplay_capture_stop)
+            group = getattr(forward_batch, "convreplay_capture_group", None)
             ref = session.finish()
-            if source not in self._states:
-                raise KeyError(f"ConvReplay source State {source} is not captured")
+            source_route = self._route_key(group, source)
+            if source_route not in self._states:
+                raise KeyError(
+                    f"ConvReplay source State {source_route} is not captured"
+                )
             self._grouped_conv_weights = session.conv_weights
             self._grouped_conv_bias = session.conv_bias
             requested_endpoints = tuple(
@@ -1303,6 +1529,7 @@ class ReplaySSMConvReplayRuntimeManager:
             self._register_factor_endpoints(
                 pool=session.pool,
                 parent=ref,
+                group=group,
                 endpoints=endpoints,
                 ready_event=ready_event,
             )
@@ -1319,7 +1546,7 @@ class ReplaySSMConvReplayRuntimeManager:
             if profile_gpu_materialize_started is not None:
                 profile_gpu_materialize_started.record()
             for endpoint in requested_endpoints:
-                self._restore_factor_state(endpoint, materialize=True)
+                self._restore_factor_state(group, endpoint, materialize=True)
                 logger.info(
                     "ConvReplay materialized planned endpoint=%d from source=%d",
                     endpoint,
@@ -1354,7 +1581,11 @@ class ReplaySSMConvReplayRuntimeManager:
         if (
             self._planned_install_inflight
             and forward_batch.convreplay_capture_source is not None
-            and int(forward_batch.convreplay_capture_stop) in self._factors
+            and self._route_key(
+                getattr(forward_batch, "convreplay_capture_group", None),
+                int(forward_batch.convreplay_capture_stop),
+            )
+            in self._factors
         ):
             self._planned_install_inflight = False
             self._planned_install_successes += 1
@@ -1369,13 +1600,17 @@ class ReplaySSMConvReplayRuntimeManager:
             if forward_batch.batch_size != 1:
                 raise RuntimeError("ConvReplay comparison requires one request")
             compare_endpoint = int(compare_endpoint)
-            materialized = self._states.get(compare_endpoint)
+            compare_group = getattr(
+                forward_batch, "convreplay_capture_group", None
+            )
+            compare_route = self._route_key(compare_group, compare_endpoint)
+            materialized = self._states.get(compare_route)
             if materialized is None:
                 raise KeyError(
-                    f"ConvReplay endpoint {compare_endpoint} is not materialized"
+                    f"ConvReplay endpoint {compare_route} is not materialized"
                 )
-            self._wait_state_ready(compare_endpoint)
-            self._audit_factor_payload(compare_endpoint)
+            self._wait_state_ready(compare_group, compare_endpoint)
+            self._audit_factor_payload(compare_group, compare_endpoint)
             cache = self.model_runner.req_to_token_pool.mamba_pool.mamba_cache
             slot = int(self._forward_slots(forward_batch)[0])
             state_delta = (
@@ -1406,34 +1641,44 @@ class ReplaySSMConvReplayRuntimeManager:
         slots = self._capture_slots(forward_batch)
         cache = self.model_runner.req_to_token_pool.mamba_pool.mamba_cache
         endpoint = int(endpoint)
-        if endpoint not in self._states or endpoint not in self._state_replica_refs:
+        group = getattr(forward_batch, "convreplay_capture_group", None)
+        route = self._route_key(group, endpoint)
+        self._touch_group(group)
+        if route not in self._states or route not in self._state_replica_refs:
             state_ref = self.materialized_state_pool.capture(
                 active_slot=int(slots[0])
             )
+            if state_ref is None and self._evict_coldest_group(exclude=group):
+                state_ref = self.materialized_state_pool.capture(
+                    active_slot=int(slots[0])
+                )
             if state_ref is None:
                 raise RuntimeError("ConvReplay hot State pool is exhausted")
             storage_slot = self.materialized_state_pool.storage_index(state_ref)
-            self._states[endpoint] = (
+            self._states[route] = (
                 self.materialized_state_pool.temporal[:, storage_slot].detach(),
                 self.materialized_state_pool.conv[0][:, storage_slot].detach(),
             )
-            self._state_replica_refs[endpoint] = state_ref
+            self._state_replica_refs[route] = state_ref
             if self.conv_window_pool is not None:
                 self.conv_window_pool.publish_state_window_at_state_slot(
-                    namespace=self._convreplay_namespace(),
+                    namespace=self._capture_namespace(
+                        self._convreplay_namespace(), group
+                    ),
                     token_length=endpoint,
                     state_slot_id=state_ref.slot_id,
-                    window=self._states[endpoint][1],
+                    window=self._states[route][1],
                 )
         if cache.temporal.is_cuda:
             ready_event = torch.cuda.Event()
             ready_event.record()
-            self._state_ready_events[endpoint] = ready_event
-        self._warm_staging(slots[0], self._states[endpoint])
+            self._state_ready_events[route] = ready_event
+        self._warm_staging(slots[0], self._states[route])
         self.capture_count += 1
         logger.info(
-            "ConvReplay captured endpoint=%d slot=%d states=%d",
+            "ConvReplay captured endpoint=%d group=%s slot=%d states=%d",
             endpoint,
+            route[0],
             int(slots[0]),
             len(self._states),
         )
@@ -1489,11 +1734,14 @@ class ReplaySSMConvReplayRuntimeManager:
             self._register_factor_endpoints(
                 pool=pool,
                 parent=pending.ref,
+                group=pending.group,
                 endpoints=pending.endpoints,
                 ready_event=ready_event,
             )
             for endpoint in pending.materialize_endpoints:
-                self._restore_factor_state(endpoint, materialize=True)
+                self._restore_factor_state(
+                    pending.group, endpoint, materialize=True
+                )
                 logger.info(
                     "ConvReplay materialized planned endpoint=%d from source=%d "
                     "install_path=bcg_eager_seam",

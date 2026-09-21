@@ -188,12 +188,13 @@ class ConvReplayRuntimePlan:
                 raise ValueError("duplicate Factor id")
             factor_ids.add(factor.factor_id)
             factors[factor.factor_id] = factor
-        endpoints: set[int] = set()
+        endpoint_views: set[tuple[int, int]] = set()
         for view in self.endpoint_views:
             view.validate(factors)
-            if view.endpoint in endpoints:
-                raise ValueError("duplicate endpoint view")
-            endpoints.add(view.endpoint)
+            view_key = (view.endpoint, view.suffix_tokens)
+            if view_key in endpoint_views:
+                raise ValueError("duplicate endpoint/suffix view")
+            endpoint_views.add(view_key)
         retained = set(self.rollback.retained_factor_ids)
         if not retained.issubset(factor_ids):
             raise ValueError("rollback references an unknown Factor")

@@ -23,6 +23,7 @@ class ReplaySSMConvReplayInstallGraphState:
     max_pages: int
     capture_enabled: torch.Tensor
     valid_tokens: torch.Tensor
+    capture_offset: torch.Tensor
     page_count: torch.Tensor
     destination_slots: torch.Tensor
     gate_destination_slots: torch.Tensor
@@ -52,6 +53,7 @@ class ReplaySSMConvReplayInstallGraphState:
             max_pages=max_pages,
             capture_enabled=torch.zeros(1, dtype=torch.int32, device=device),
             valid_tokens=torch.zeros(1, dtype=torch.int32, device=device),
+            capture_offset=torch.zeros(1, dtype=torch.int32, device=device),
             page_count=torch.zeros(1, dtype=torch.int32, device=device),
             destination_slots=torch.full(
                 (max_pages,), -1, dtype=torch.int64, device=device
@@ -104,6 +106,7 @@ class ReplaySSMConvReplayInstallGraphState:
             for tensor in (
                 self.capture_enabled,
                 self.valid_tokens,
+                self.capture_offset,
                 self.page_count,
                 self.destination_slots,
                 self.gate_destination_slots,
@@ -120,11 +123,14 @@ class ReplaySSMConvReplayInstallGraphState:
         gate_destination_slots: list[int] | tuple[int, ...] | torch.Tensor | None = None,
         generation: int,
         source_state_slot: int,
+        capture_offset: int = 0,
     ) -> None:
         if self.prepared:
             raise RuntimeError("ConvReplay install Graph already has a pending install")
         if not 0 < valid_tokens <= self.max_tokens:
             raise ValueError("ConvReplay install length exceeds Graph capacity")
+        if capture_offset < 0:
+            raise ValueError("ConvReplay capture offset must be non-negative")
         slots = torch.as_tensor(
             destination_slots,
             dtype=torch.int64,
@@ -158,6 +164,7 @@ class ReplaySSMConvReplayInstallGraphState:
         self.destination_slots[:expected_pages].copy_(slots)
         self.gate_destination_slots[:expected_pages].copy_(gate_slots)
         self.valid_tokens.fill_(valid_tokens)
+        self.capture_offset.fill_(capture_offset)
         self.page_count.fill_(expected_pages)
         self.generation.fill_(generation)
         self.source_state_slot.fill_(source_state_slot)
@@ -167,6 +174,7 @@ class ReplaySSMConvReplayInstallGraphState:
     def reset(self) -> None:
         self.capture_enabled.zero_()
         self.valid_tokens.zero_()
+        self.capture_offset.zero_()
         self.page_count.zero_()
         self.destination_slots.fill_(-1)
         self.gate_destination_slots.fill_(-1)

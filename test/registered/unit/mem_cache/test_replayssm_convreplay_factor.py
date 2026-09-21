@@ -85,6 +85,42 @@ def test_convreplay_runtime_separates_capture_and_restore_slots():
     assert manager._restore_slots(ForwardBatch()).tolist() == [100, 101, 102]
 
 
+def test_convreplay_prepare_natural_route_binds_ready_factor():
+    manager = ReplaySSMConvReplayRuntimeManager(SimpleNamespace())
+    input_ids = list(range(330))
+    endpoint = 320
+    view = SimpleNamespace(
+        endpoint=endpoint,
+        suffix_tokens=10,
+        route_method=SimpleNamespace(value="CONVREPLAY_THEN_RECOMPUTE"),
+        factor_stop=endpoint,
+    )
+    manager._runtime_plan_catalog.plans = {
+        "group-a": SimpleNamespace(
+            plan_id="plan-a",
+            group_id="group-a",
+            prefix_identity=convreplay_runtime._token_prefix_identity(
+                input_ids[:endpoint]
+            ),
+            endpoint_views=(view,),
+        )
+    }
+    request = SimpleNamespace(
+        origin_input_ids=input_ids,
+        sampling_params=SimpleNamespace(custom_params={}),
+    )
+
+    assert not manager.prepare_natural_route(request)
+    assert request.sampling_params.custom_params == {}
+
+    manager._factors[("group-a", endpoint)] = object()
+    assert manager.prepare_natural_route(request)
+    assert request.sampling_params.custom_params == {
+        "convreplay_restore_endpoint": endpoint,
+        "convreplay_restore_group": "group-a",
+    }
+
+
 def test_convreplay_tensor_spec_allows_fp32_beta_for_correctness_probe():
     bf16_spec = ReplaySSMConvReplayTensorSpec(layers=2, conv_dim=8, heads_v=3)
     fp32_spec = ReplaySSMConvReplayTensorSpec(
@@ -127,6 +163,7 @@ def test_convreplay_install_graph_state_starts_disabled_and_resets_metadata():
     assert state.destination_slots.tolist() == [4, 7]
     assert state.generation.item() == 3
     assert state.source_state_slot.item() == 2
+    assert state.capture_offset.item() == 0
     with pytest.raises(RuntimeError, match="pending install"):
         state.prepare(
             valid_tokens=16,
@@ -145,13 +182,14 @@ def test_convreplay_install_graph_state_starts_disabled_and_resets_metadata():
 
 
 def test_convreplay_runtime_preallocates_install_graph_storage():
-    temporal = torch.zeros((2, 3, 1, 2, 2), dtype=torch.float32)
+    temporal = torch.zeros((2, 3, 8, 8, 8), dtype=torch.float32)
     conv = torch.zeros((2, 3, 8, 3), dtype=torch.bfloat16)
     runner = SimpleNamespace(
         server_args=SimpleNamespace(
             enable_convreplay_install_graph=True,
-            convreplay_factor_pool_pages=4,
+            convreplay_factor_pool_pages=8,
             convreplay_install_max_tokens=32,
+            convreplay_materialized_state_capacity=16,
         ),
         req_to_token_pool=SimpleNamespace(
             mamba_pool=SimpleNamespace(
@@ -160,7 +198,7 @@ def test_convreplay_runtime_preallocates_install_graph_storage():
         ),
     )
     manager = ReplaySSMConvReplayRuntimeManager(runner)
-    assert manager.shared_factor_pool.page_capacity == 4
+    assert manager.shared_factor_pool.page_capacity == 8
     assert manager.install_graph_state.max_tokens == 32
     assert manager.install_graph_state.capture_enabled.item() == 0
     assert manager.install_graph_state.staging_bytes > 0
@@ -216,13 +254,14 @@ def test_convreplay_install_staging_packs_reserved_shared_pages():
 
 
 def test_convreplay_runtime_prepares_graph_install_without_live_session():
-    temporal = torch.zeros((2, 3, 1, 2, 2), dtype=torch.float32)
+    temporal = torch.zeros((2, 3, 8, 8, 8), dtype=torch.float32)
     conv = torch.zeros((2, 3, 8, 3), dtype=torch.bfloat16)
     runner = SimpleNamespace(
         server_args=SimpleNamespace(
             enable_convreplay_install_graph=True,
-            convreplay_factor_pool_pages=2,
+            convreplay_factor_pool_pages=8,
             convreplay_install_max_tokens=32,
+            convreplay_materialized_state_capacity=16,
             tp_size=1,
         ),
         req_to_token_pool=SimpleNamespace(
@@ -232,17 +271,27 @@ def test_convreplay_runtime_prepares_graph_install_without_live_session():
         ),
     )
     manager = ReplaySSMConvReplayRuntimeManager(runner)
-    manager._states[320] = (
-        torch.zeros((2, 1, 2, 2), dtype=torch.float32),
+    manager._states[("group-a", 320)] = (
+        torch.zeros((2, 1, 8, 8), dtype=torch.float32),
         torch.zeros((2, 8, 3), dtype=torch.bfloat16),
     )
+    manager.conv_window_pool.publish_state_window_at_state_slot(
+        namespace="convreplay-runtime-tp1:group=group-a",
+        token_length=320,
+        state_slot_id=1,
+        window=manager._states[("group-a", 320)][1],
+    )
     batch = SimpleNamespace(
+        convreplay_capture_group="group-a",
         convreplay_capture_source=320,
         convreplay_capture_stop=337,
         convreplay_capture_endpoints=None,
         convreplay_capture_session=None,
         convreplay_profile_capture=False,
+        convreplay_payload_audit=False,
         batch_size=1,
+        extend_prefix_lens_cpu=torch.tensor([320]),
+        extend_seq_lens=torch.tensor([17]),
     )
     manager.begin_capture(batch)
     assert batch.convreplay_capture_session is None
@@ -269,17 +318,19 @@ def test_convreplay_runtime_batches_state_staging_by_endpoint():
     runner = SimpleNamespace(req_to_token_pool=Pool())
     manager = ReplaySSMConvReplayRuntimeManager(runner)
     manager._states = {
-        10: (
+        ("g10", 10): (
             torch.full((2, 1, 2, 2), 1.0),
             torch.full((2, 3, 1), 2.0, dtype=torch.bfloat16),
         ),
-        20: (
+        ("g20", 20): (
             torch.full((2, 1, 2, 2), 3.0),
             torch.full((2, 3, 1), 4.0, dtype=torch.bfloat16),
         ),
     }
     batch = SimpleNamespace(
         convreplay_restore_endpoints=[10, 20, 10],
+        convreplay_restore_groups=["g10", "g20", "g10"],
+        convreplay_restore_native=False,
         batch_size=3,
         req_pool_indices=torch.tensor([0, 1, 2]),
         mamba_track_indices=None,
@@ -288,12 +339,18 @@ def test_convreplay_runtime_batches_state_staging_by_endpoint():
         mamba_cow_dst_indices=None,
     )
     manager.restore(batch)
-    assert torch.equal(temporal_cache[:, 1], manager._states[10][0])
-    assert torch.equal(temporal_cache[:, 2], manager._states[20][0])
-    assert torch.equal(temporal_cache[:, 3], manager._states[10][0])
-    assert torch.equal(conv_cache[:, 1], manager._states[10][1])
-    assert torch.equal(conv_cache[:, 2], manager._states[20][1])
-    assert torch.equal(conv_cache[:, 3], manager._states[10][1])
+    assert torch.equal(
+        temporal_cache[:, 1], manager._states[("g10", 10)][0]
+    )
+    assert torch.equal(
+        temporal_cache[:, 2], manager._states[("g20", 20)][0]
+    )
+    assert torch.equal(
+        temporal_cache[:, 3], manager._states[("g10", 10)][0]
+    )
+    assert torch.equal(conv_cache[:, 1], manager._states[("g10", 10)][1])
+    assert torch.equal(conv_cache[:, 2], manager._states[("g20", 20)][1])
+    assert torch.equal(conv_cache[:, 3], manager._states[("g10", 10)][1])
     assert manager.restore_count == 3
     assert manager.restored_requests == 3
 
@@ -327,7 +384,7 @@ def test_convreplay_runtime_restores_ready_factor_then_optionally_materializes(
         req_to_token_pool=Pool(),
     )
     manager = ReplaySSMConvReplayRuntimeManager(runner)
-    manager._states[320] = (
+    manager._states[("g336", 320)] = (
         torch.ones((2, 4, 2, 2), dtype=torch.float32),
         torch.ones((2, 8, 3), dtype=torch.bfloat16),
     )
@@ -355,6 +412,7 @@ def test_convreplay_runtime_restores_ready_factor_then_optionally_materializes(
     manager._register_factor_endpoints(
         pool=factor_pool,
         parent=ref,
+        group="g336",
         endpoints=(336,),
         ready_event=None,
     )
@@ -369,6 +427,8 @@ def test_convreplay_runtime_restores_ready_factor_then_optionally_materializes(
     )
     batch = SimpleNamespace(
         convreplay_restore_endpoints=[336, 336],
+        convreplay_restore_groups=["g336", "g336"],
+        convreplay_restore_native=False,
         batch_size=2,
         req_pool_indices=torch.tensor([0, 1]),
         mamba_track_indices=None,
@@ -379,16 +439,20 @@ def test_convreplay_runtime_restores_ready_factor_then_optionally_materializes(
     )
     manager.restore(batch)
 
-    assert torch.equal(temporal_cache[:, 1], manager._states[320][0] + 1)
-    assert torch.equal(temporal_cache[:, 2], manager._states[320][0] + 1)
-    assert 336 not in manager._states
-    transient = manager._factors[336].ref
+    assert torch.equal(
+        temporal_cache[:, 1], manager._states[("g336", 320)][0] + 1
+    )
+    assert torch.equal(
+        temporal_cache[:, 2], manager._states[("g336", 320)][0] + 1
+    )
+    assert ("g336", 336) not in manager._states
+    transient = manager._factors[("g336", 336)].ref
     assert transient.lifecycle == ReplaySSMConvReplayLifecycle.READY
     assert transient.restore_count == 1
 
-    manager._restore_factor_state(336, materialize=True)
-    assert 336 in manager._states
-    materialized = manager._factors[336].ref
+    manager._restore_factor_state("g336", 336, materialize=True)
+    assert ("g336", 336) in manager._states
+    materialized = manager._factors[("g336", 336)].ref
     assert materialized.lifecycle == ReplaySSMConvReplayLifecycle.STATE_READY
     assert materialized.restore_count == 2
 
@@ -491,12 +555,18 @@ def test_convreplay_runtime_retires_a_replaceable_factor_family():
     manager._register_factor_endpoints(
         pool=pool,
         parent=parent,
+        group="replaceable-family",
         endpoints=(336, 352),
         ready_event=None,
     )
 
     assert pool.available_pages == 0
-    assert manager._retire_factor_family(pool=pool, source=320, stop=352)
+    assert manager._retire_factor_family(
+        pool=pool,
+        group="replaceable-family",
+        source=320,
+        stop=352,
+    )
     assert pool.available_pages == 2
     assert manager._factors == {}
 
@@ -504,6 +574,126 @@ def test_convreplay_runtime_retires_a_replaceable_factor_family():
         ReplaySSMConvReplayFactorDescriptor(source=_node(320), stop=_node(352))
     )
     assert replacement.pages[0].generation > parent.pages[0].generation
+
+
+def test_convreplay_same_endpoint_families_must_not_replace_each_other():
+    """Full native ToolBench has many prefixes at the same endpoint length."""
+
+    manager = ReplaySSMConvReplayRuntimeManager(SimpleNamespace())
+    shared_pool = _physical_pool(capacity=2)
+    first_descriptor = ReplaySSMConvReplayFactorDescriptor(
+        source=ReplaySSMLogicalNodeId("native", "group-a/state-320", 320),
+        stop=ReplaySSMLogicalNodeId("native", "group-a/state-336", 336),
+    )
+    second_descriptor = ReplaySSMConvReplayFactorDescriptor(
+        source=ReplaySSMLogicalNodeId("native", "group-b/state-320", 320),
+        stop=ReplaySSMLogicalNodeId("native", "group-b/state-336", 336),
+    )
+    first = shared_pool.publish(first_descriptor)
+    second = shared_pool.publish(second_descriptor)
+
+    manager._register_factor_endpoints(
+        pool=shared_pool,
+        parent=first,
+        group="group-a",
+        endpoints=(336,),
+        ready_event=None,
+    )
+    manager._register_factor_endpoints(
+        pool=shared_pool,
+        parent=second,
+        group="group-b",
+        endpoints=(336,),
+        ready_event=None,
+    )
+
+    assert shared_pool.is_live(first)
+    assert shared_pool.is_live(second)
+    assert set(manager._factors) == {("group-a", 336), ("group-b", 336)}
+    assert manager._factors[("group-a", 336)].ref is first
+    assert manager._factors[("group-b", 336)].ref is second
+
+
+def test_convreplay_hot_eviction_uses_lru_group_families():
+    class FactorPool:
+        def __init__(self):
+            self.retired = []
+
+        def memory_report(self):
+            return SimpleNamespace(reader_refs=0)
+
+        def is_live(self, ref):
+            return ref not in self.retired
+
+        def retire(self, ref):
+            self.retired.append(ref)
+
+    class StatePool:
+        def __init__(self):
+            self.released = []
+
+        def ref_counts(self, ref):
+            return 1, 0
+
+        def is_live(self, ref):
+            return ref not in self.released
+
+        def release_cache(self, ref):
+            self.released.append(ref)
+
+    manager = ReplaySSMConvReplayRuntimeManager(SimpleNamespace())
+    old_factor_pool = FactorPool()
+    new_factor_pool = FactorPool()
+    state_pool = StatePool()
+    manager.materialized_state_pool = state_pool
+    old_ref = object()
+    new_ref = object()
+    manager._factors[("old", 336)] = SimpleNamespace(
+        pool=old_factor_pool,
+        ref=old_ref,
+        ready_event=None,
+    )
+    manager._factors[("new", 336)] = SimpleNamespace(
+        pool=new_factor_pool,
+        ref=new_ref,
+        ready_event=None,
+    )
+    state = (
+        torch.zeros(1, dtype=torch.float32),
+        torch.zeros(1, dtype=torch.bfloat16),
+    )
+    manager._states[("old", 320)] = state
+    manager._states[("new", 320)] = state
+    manager._state_replica_refs[("old", 320)] = old_ref
+    manager._state_replica_refs[("new", 320)] = new_ref
+    manager._touch_group("old")
+    manager._touch_group("new")
+
+    assert manager._evict_coldest_group(exclude="new")
+
+    assert ("old", 336) not in manager._factors
+    assert ("old", 320) not in manager._states
+    assert old_factor_pool.retired == [old_ref]
+    assert state_pool.released == [old_ref]
+    assert ("new", 336) in manager._factors
+    assert ("new", 320) in manager._states
+
+
+def test_convreplay_hot_eviction_skips_active_factor_readers():
+    class FactorPool:
+        def memory_report(self):
+            return SimpleNamespace(reader_refs=1)
+
+    manager = ReplaySSMConvReplayRuntimeManager(SimpleNamespace())
+    manager._factors[("busy", 336)] = SimpleNamespace(
+        pool=FactorPool(),
+        ref=object(),
+        ready_event=None,
+    )
+    manager._touch_group("busy")
+
+    assert not manager._evict_coldest_group()
+    assert ("busy", 336) in manager._factors
 
 
 def test_convreplay_restore_graph_segments_full_chunks_and_exact_tail():

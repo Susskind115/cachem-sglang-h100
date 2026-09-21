@@ -37,6 +37,7 @@ class ReplaySSMConvReplayHotArena:
         frame_capacity: int,
         spec,
         device: torch.device | str,
+        protected_state_slots: int | None = None,
     ) -> None:
         if frame_capacity % STATE_HOT_FRAMES or frame_capacity < STATE_HOT_FRAMES:
             raise ValueError(
@@ -45,6 +46,15 @@ class ReplaySSMConvReplayHotArena:
         self.spec = spec
         self.frame_capacity = frame_capacity
         self.state_capacity = frame_capacity // STATE_HOT_FRAMES
+        self.protected_state_slots = (
+            self.state_capacity
+            if protected_state_slots is None
+            else int(protected_state_slots)
+        )
+        if not 0 <= self.protected_state_slots <= self.state_capacity:
+            raise ValueError(
+                "HotArena protected State capacity is out of range"
+            )
         self.frame_bytes = (
             spec.layers
             * spec.conv_dim
@@ -171,13 +181,19 @@ class ReplaySSMConvReplayHotArena:
                 frames = free_by_group[group]
                 if len(frames) != STATE_HOT_FRAMES:
                     continue
+                if group < self.protected_state_slots:
+                    # A complete protected group is still addressable as a
+                    # State slot. Never spend it on a Factor page.
+                    continue
                 take = min(count - len(selected), len(frames))
                 selected.extend(frames[:take])
                 if len(selected) == count:
                     break
 
         if len(selected) != count:
-            raise RuntimeError("HotArena Factor page selection failed")
+            raise RuntimeError(
+                "HotArena Factor allocation would consume an eligible State slot"
+            )
         for frame in selected:
             self._frame_owners[frame] = ("factor", frame)
         return tuple(selected)
