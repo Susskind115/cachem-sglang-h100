@@ -1240,6 +1240,47 @@ class UnifiedRadixCacheSuite:
         self.assertEqual(cache.full_evictable_size(), 0)
         cache.sanity_check()
 
+    def test_mamba_prefix_boundary_preserves_full_only_tail(self):
+        if not self.cfg.has_mamba or self.cfg.has_swa:
+            self.skipTest("requires Full+Mamba without SWA")
+        cache, allocator, req_to_token_pool = build_fixture(self.cfg)
+        seq_short = self._make_seq(1, 2)
+        seq_long = seq_short + self._make_seq(500, 2)
+        self._insert(cache, allocator, req_to_token_pool, seq_short)
+
+        long_value = self._alloc(allocator, len(seq_long))
+        long_req = self._make_req(req_to_token_pool)
+        params = InsertParams(
+            key=RadixKey(array("q", seq_long)),
+            value=long_value[: len(seq_long)],
+            mamba_value=long_req.mamba_pool_idx.unsqueeze(0),
+            mamba_prefix_len=len(seq_short),
+        )
+        cache.insert(params)
+
+        hybrid_match = cache.match_prefix(
+            MatchPrefixParams(key=RadixKey(array("q", seq_long)))
+        )
+        self.assertEqual(len(hybrid_match.device_indices), len(seq_short))
+
+        full_match = cache.match_prefix(
+            MatchPrefixParams(
+                key=RadixKey(array("q", seq_long)),
+                convreplay_restore_endpoint=len(seq_long),
+            )
+        )
+        self.assertEqual(full_match.full_kv_hit_length, len(seq_long))
+        self.assertEqual(len(full_match.device_indices), len(seq_long))
+
+        boundary_node = cache.resolve_node_handle(hybrid_match.best_match_node)
+        endpoint_node = cache.resolve_node_handle(full_match.last_device_node)
+        self.assertIsNotNone(
+            boundary_node.component_data[ComponentType.MAMBA].value
+        )
+        self.assertIsNone(endpoint_node.component_data[ComponentType.MAMBA].value)
+        self.assertIs(endpoint_node.parent, boundary_node)
+        cache.sanity_check()
+
     def test_mamba_evict_cascades_on_full_leaf(self):
         if not self.cfg.has_mamba:
             self.skipTest("requires Mamba component")
@@ -5177,6 +5218,48 @@ class TestUnifiedMambaLRUMatchRefresh(CustomTestCase):
         order = self._mamba_lru_mru_to_lru(cache)
         self.assertIs(order[0], b1)
         self.assertGreater(order.index(a1), order.index(a2))
+
+
+class TestUnifiedMambaPreserveFullKv(CustomTestCase):
+    cfg = CacheConfig(
+        page_size=1,
+        components=(ComponentType.FULL, ComponentType.MAMBA),
+        enable_mamba_extra_buffer=True,
+    )
+
+    _rid = 0
+
+    @staticmethod
+    def _make_req(req_to_token_pool):
+        sp = SamplingParams(temperature=0, max_new_tokens=1)
+        req = Req(
+            rid=TestUnifiedMambaPreserveFullKv._rid,
+            origin_input_text="",
+            origin_input_ids=array("q"),
+            sampling_params=sp,
+        )
+        TestUnifiedMambaPreserveFullKv._rid += 1
+        req_to_token_pool.alloc([req])
+        req.kv = ReqKvInfo(kv_allocated_len=0, swa_evicted_seqlen=0)
+        return req
+
+    def test_prepare_returns_full_length_and_mamba_value(self):
+        cache, _, req_to_token_pool = build_fixture(self.cfg)
+        req = self._make_req(req_to_token_pool)
+        req.sampling_params.custom_params = {"convreplay_preserve_full_kv": True}
+        req.mamba_last_track_seqlen = 3
+        insert_params = InsertParams(key=RadixKey(array("q", range(8))))
+
+        returned_len = cache.components[ComponentType.MAMBA].prepare_for_caching_req(
+            req=req,
+            insert_params=insert_params,
+            token_ids_len=8,
+            is_finished=True,
+        )
+
+        self.assertEqual(returned_len, 8)
+        self.assertEqual(insert_params.mamba_prefix_len, 3)
+        self.assertIsNotNone(insert_params.mamba_value)
 
 
 class TestUnifiedRadixCacheInt8MambaCheckpoint(CustomTestCase):

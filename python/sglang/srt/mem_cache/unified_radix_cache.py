@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import threading
 import time
 from queue import Empty, Queue
@@ -101,6 +102,26 @@ COMPONENT_REGISTRY: dict[ComponentType, type[TreeComponent]] = {
 
 
 logger = logging.getLogger(__name__)
+_CONVREPLAY_TREE_TRACE = os.environ.get("SGLANG_CONVREPLAY_TREE_TRACE") == "1"
+
+
+def _convreplay_trace_context(request: Req) -> tuple[str, str]:
+    custom = getattr(getattr(request, "sampling_params", None), "custom_params", None)
+    if not isinstance(custom, dict):
+        return "", ""
+    return (
+        str(custom.get("convreplay_trace_role", "")),
+        str(custom.get("convreplay_trace_group", "")),
+    )
+
+
+def _node_prefix_length(node: UnifiedTreeNode) -> int:
+    length = 0
+    current = node
+    while current is not None and current.parent is not None:
+        length += len(current.key)
+        current = current.parent
+    return length
 
 
 class _OngoingWriteThrough(NamedTuple):
@@ -470,11 +491,23 @@ class UnifiedRadixCache(BasePrefixCache):
 
         # Report full-layer tokens only
         self.update_eviction_metrics(tracker[BASE_COMPONENT_TYPE], start_time)
-        return EvictResult(
+        result = EvictResult(
             num_tokens_evicted=tracker[BASE_COMPONENT_TYPE],
             swa_num_tokens_evicted=tracker.get(ComponentType.SWA, 0),
             mamba_num_evicted=tracker.get(ComponentType.MAMBA, 0),
         )
+        if _CONVREPLAY_TREE_TRACE:
+            logger.info(
+                "ConvReplayTreeTrace event=evict request_full=%d request_swa=%d "
+                "request_mamba=%d result_full=%d result_swa=%d result_mamba=%d",
+                params.num_tokens,
+                params.swa_num_tokens,
+                params.mamba_num,
+                result.num_tokens_evicted,
+                result.swa_num_tokens_evicted,
+                result.mamba_num_evicted,
+            )
+        return result
 
     def evict_replayssm_factor_pages(self, num_pages: int) -> int:
         """Evict factor-owning Mamba nodes without conflating them with states."""
@@ -570,6 +603,23 @@ class UnifiedRadixCache(BasePrefixCache):
                 while (
                     node_id := self._evict_device_next_node(ct, tracker)
                 ) is not None:
+                    if _CONVREPLAY_TREE_TRACE:
+                        node = self.tree_core.node_by_id(node_id)
+                        logger.info(
+                            "ConvReplayTreeTrace event=evict_target component=%s "
+                            "node=%d node_prefix=%d key_len=%d children=%d "
+                            "full_value=%s mamba_value=%s full_lock=%d "
+                            "mamba_lock=%d",
+                            ct,
+                            node_id,
+                            _node_prefix_length(node),
+                            len(node.key),
+                            len(node.children),
+                            node.component_data[ComponentType.FULL].value is not None,
+                            node.component_data[ComponentType.MAMBA].value is not None,
+                            node.component_data[ComponentType.FULL].lock_ref,
+                            node.component_data[ComponentType.MAMBA].lock_ref,
+                        )
                     if (
                         ct == ComponentType.MAMBA
                         and request_by_type.get(ComponentType.FULL, 0) == 0
@@ -741,6 +791,31 @@ class UnifiedRadixCache(BasePrefixCache):
             insert_params.key = radix_key
             insert_params.value = values
             result = self.insert(insert_params)
+
+            trace_role, trace_group = _convreplay_trace_context(req)
+            if _CONVREPLAY_TREE_TRACE and trace_role:
+                logger.info(
+                    "ConvReplayTreeTrace event=insert role=%s group=%s "
+                    "token_ids_len=%d effective_cache_len=%d radix_len=%d "
+                    "insert_prefix_len=%d insert_total_len=%d last_node=%s "
+                    "last_node_prefix=%d cache_protected=%d",
+                    trace_role,
+                    trace_group,
+                    len(token_ids),
+                    effective_cache_len,
+                    page_aligned_len,
+                    result.prefix_len,
+                    result.total_len,
+                    result.last_device_node,
+                    (
+                        _node_prefix_length(
+                            self.tree_core.node_by_id(result.last_device_node)
+                        )
+                        if result.last_device_node is not None
+                        else -1
+                    ),
+                    req.cache_protected_len,
+                )
 
             # Free unaligned tail (+ deferred truncation tail)
             segments = [(kv_indices[page_aligned_len:], page_aligned_len)]

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import logging
+import os
 from collections import defaultdict
 from typing import TYPE_CHECKING, Callable, Optional, Sequence
 
@@ -40,6 +42,9 @@ from sglang.srt.mem_cache.unified_cache.components.tree_component import (
 )
 from sglang.srt.runtime_context import get_exec, get_server_args
 
+logger = logging.getLogger(__name__)
+_CONVREPLAY_TREE_TRACE = os.environ.get("SGLANG_CONVREPLAY_TREE_TRACE") == "1"
+
 if TYPE_CHECKING:
     from sglang.srt.managers.schedule_batch import Req
     from sglang.srt.mem_cache.cache_init_params import CacheInitParams
@@ -59,6 +64,16 @@ _REPLAYSSM_RECOVERY_BUNDLE_KEY = "replayssm_recovery_bundle"
 _REPLAYSSM_VIRTUAL_STATE_KEY = "replayssm_virtual_state"
 _REPLAYSSM_PREFIX_STATE_BINDING_KEY = "replayssm_prefix_state_binding"
 _REPLAYSSM_DEFERRED_PREFIX_BINDING_KEY = "replayssm_deferred_prefix_binding"
+
+
+def _convreplay_trace_context(req: Req) -> tuple[str, str]:
+    custom = getattr(getattr(req, "sampling_params", None), "custom_params", None)
+    if not isinstance(custom, dict):
+        return "", ""
+    return (
+        str(custom.get("convreplay_trace_role", "")),
+        str(custom.get("convreplay_trace_group", "")),
+    )
 
 
 class MambaComponent(TreeComponent):
@@ -1122,6 +1137,7 @@ class MambaComponent(TreeComponent):
         # factor suffix under either scheduler strategy. extra_buffer's tracked
         # ping-pong state remains the deterministic fallback when no bundle can
         # be committed.
+        pending_len = 0
         if is_finished:
             write_pos_buf = self.cache.req_to_token_pool.mamba_pool.replayssm_write_pos
             if write_pos_buf is not None:
@@ -1185,10 +1201,37 @@ class MambaComponent(TreeComponent):
                 )
             else:
                 active_value = req.mamba_pool_idx.unsqueeze(-1).clone()
+            custom = getattr(getattr(req, "sampling_params", None), "custom_params", None)
+            preserve_full_kv = isinstance(custom, dict) and bool(
+                custom.get("convreplay_preserve_full_kv")
+            )
+            if (
+                preserve_full_kv
+                and cache_len < token_ids_len
+                and insert_params.mamba_prefix_len is None
+            ):
+                insert_params.mamba_prefix_len = cache_len
+            trace_role, trace_group = _convreplay_trace_context(req)
+            if _CONVREPLAY_TREE_TRACE and trace_role:
+                logger.info(
+                    "ConvReplayTreeTrace event=mamba_prepare role=%s group=%s "
+                    "token_ids_len=%d pending_len=%d last_track=%s cache_len=%d "
+                    "factor_span=%s extra_buffer=%s",
+                    trace_role,
+                    trace_group,
+                    token_ids_len,
+                    pending_len,
+                    req.mamba_last_track_seqlen,
+                    cache_len,
+                    insert_params.mamba_factor_span is not None,
+                    self.cache.enable_mamba_extra_buffer,
+                )
             if self.int8_ckpt_pool is not None:
                 insert_params.mamba_value = self._commit_int8_checkpoint(active_value)
             else:
                 insert_params.mamba_value = active_value
+            if preserve_full_kv:
+                return token_ids_len
             return cache_len
         else:
             if cache_len is None:

@@ -17,6 +17,7 @@ cache for cache-level logic, but the TreeCore itself never touches it.
 from __future__ import annotations
 
 import logging
+import os
 import sys
 from array import array
 from collections import defaultdict
@@ -83,6 +84,30 @@ if TYPE_CHECKING:
     from sglang.srt.mem_cache.cache_init_params import CacheInitParams
 
 logger = logging.getLogger(__name__)
+_CONVREPLAY_TREE_TRACE = os.environ.get("SGLANG_CONVREPLAY_TREE_TRACE") == "1"
+
+
+def _convreplay_trace_context(params: MatchPrefixParams) -> tuple[str, str]:
+    custom = getattr(
+        getattr(getattr(params, "req", None), "sampling_params", None),
+        "custom_params",
+        None,
+    )
+    if not isinstance(custom, dict):
+        return "", ""
+    return (
+        str(custom.get("convreplay_trace_role", "")),
+        str(custom.get("convreplay_trace_group", "")),
+    )
+
+
+def _node_prefix_length(node: UnifiedTreeNode) -> int:
+    length = 0
+    current = node
+    while current is not None and current.parent is not None:
+        length += len(current.key)
+        current = current.parent
+    return length
 
 # 42 bits: digest * 1000003 (< 2^20) stays under 2^62, so the update never
 # overflows int64 with plain (non-wrapping) arithmetic in the Rust port, and
@@ -750,6 +775,20 @@ class UnifiedTreeCore(UnifiedTreeCoreInterface):
         full_kv_hit_length: int,
         action: Optional[CacheAction | ComponentAction],
     ) -> MatchResult:
+        trace_role, trace_group = _convreplay_trace_context(params)
+        if _CONVREPLAY_TREE_TRACE and trace_role:
+            logger.info(
+                "ConvReplayTreeTrace event=match role=%s group=%s endpoint=%s "
+                "full_kv_hit_length=%d device_indices=%d "
+                "best_node=%s best_node_prefix=%d",
+                trace_role,
+                trace_group,
+                params.convreplay_restore_endpoint,
+                full_kv_hit_length,
+                best_match_device_value_len,
+                best_match_node.id,
+                _node_prefix_length(best_match_node),
+            )
         node_update = best_match_node
         for comp in self.components:
             if comp.component_type == BASE_COMPONENT_TYPE:
@@ -952,6 +991,21 @@ class UnifiedTreeCore(UnifiedTreeCoreInterface):
         node = state.node.children[child_key]
         self._touch_node(node)
         prefix_len = node.key.match(key, page_size=self.page_size)
+        mamba_prefix_len = state.params.mamba_prefix_len
+        if (
+            mamba_prefix_len is not None
+            and not state.params.mamba_value_attached
+            and state.total_prefix_length <= mamba_prefix_len
+            < state.total_prefix_length + len(key)
+        ):
+            boundary_remaining = mamba_prefix_len - state.total_prefix_length
+            if boundary_remaining < prefix_len:
+                node, action = self._split_node(
+                    node.key, node, boundary_remaining
+                )
+                if action is not None:
+                    step_actions.append(action)
+                prefix_len = boundary_remaining
         if prefix_len < len(node.key):
             node, action = self._split_node(node.key, node, prefix_len)
             if action is not None:
@@ -1000,9 +1054,59 @@ class UnifiedTreeCore(UnifiedTreeCoreInterface):
         state.total_prefix_length += prefix_len
         state.key = key[prefix_len:]
         state.value = state.value[prefix_len:]
+        if (
+            mamba_prefix_len is not None
+            and not state.params.mamba_value_attached
+            and state.total_prefix_length == mamba_prefix_len
+        ):
+            mamba = self.components_by_type.get(ComponentType.MAMBA)
+            if mamba is not None:
+                mamba.commit_insert_component_data(
+                    node=node,
+                    is_new_leaf=False,
+                    params=state.params,
+                    result=InsertResult(
+                        prefix_len=state.total_prefix_length,
+                        last_device_node=node.id,
+                    ),
+                    cache_actions=step_actions,
+                )
+                state.params.mamba_value_attached = True
 
     def _insert_commit_step(self, state: _InsertWalkState) -> None:
         """Create the tail leaf and run the component commit hooks."""
+        mamba_prefix_len = state.params.mamba_prefix_len
+        if (
+            mamba_prefix_len is not None
+            and not state.params.mamba_value_attached
+            and state.total_prefix_length < mamba_prefix_len
+            < state.total_prefix_length + len(state.key)
+        ):
+            boundary_remaining = mamba_prefix_len - state.total_prefix_length
+            boundary_node = self._add_new_node(
+                state.node,
+                state.key[:boundary_remaining],
+                state.value[:boundary_remaining],
+                priority=state.priority,
+            )
+            mamba = self.components_by_type.get(ComponentType.MAMBA)
+            if mamba is not None:
+                mamba.commit_insert_component_data(
+                    node=boundary_node,
+                    is_new_leaf=True,
+                    params=state.params,
+                    result=InsertResult(
+                        prefix_len=mamba_prefix_len,
+                        last_device_node=boundary_node.id,
+                    ),
+                    cache_actions=state.pending_actions,
+                )
+                state.params.mamba_value_attached = True
+            state.node = boundary_node
+            state.total_prefix_length += boundary_remaining
+            state.key = state.key[boundary_remaining:]
+            state.value = state.value[boundary_remaining:]
+
         # Create new leaf for remaining suffix. A leaf survives on its Full
         # value alone; auxiliary components (SWA, Mamba) may legitimately hold
         # only a tombstone for this span (e.g. the whole leaf is outside the SWA
@@ -1024,6 +1128,11 @@ class UnifiedTreeCore(UnifiedTreeCoreInterface):
             last_device_node=state.target_node.id,
         )
         for component in self.components:
+            if (
+                component.component_type == ComponentType.MAMBA
+                and state.params.mamba_value_attached
+            ):
+                continue
             component.commit_insert_component_data(
                 node=state.target_node,
                 is_new_leaf=state.is_new_leaf,

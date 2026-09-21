@@ -72,6 +72,8 @@ class InsertParams:
     mamba_prefix_state_binding: Optional[Any] = None
     mamba_deferred_prefix_binding: Optional[Any] = None
     mamba_planner_managed: bool = False
+    mamba_prefix_len: Optional[int] = None
+    mamba_value_attached: bool = False
 
     # SWA specific
     prev_prefix_len: int = 0
