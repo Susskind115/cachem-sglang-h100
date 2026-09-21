@@ -57,6 +57,7 @@ from sglang.srt.model_executor.gdn_convreplay_restore_graph import (
     ReplaySSMConvReplayRestoreGraphLibrary,
     run_grouped_convreplay_restore,
 )
+from sglang.srt.utils.nvtx_utils import profile_range
 
 logger = logging.getLogger(__name__)
 
@@ -993,6 +994,12 @@ class ReplaySSMConvReplayRuntimeManager:
         self._staging_warmed = True
 
     def restore(self, forward_batch) -> None:
+        if not getattr(forward_batch, "convreplay_restore_endpoints", None):
+            return
+        with profile_range("deferix.restore"):
+            self._restore_impl(forward_batch)
+
+    def _restore_impl(self, forward_batch) -> None:
         endpoints = forward_batch.convreplay_restore_endpoints
         if not endpoints:
             return
@@ -1070,7 +1077,10 @@ class ReplaySSMConvReplayRuntimeManager:
                 continue
             state = self._states.get(int(endpoint))
             if state is None and not forward_batch.convreplay_restore_native:
-                state = self._restore_factor_state(int(endpoint), materialize=False)
+                with profile_range("deferix.factor_restore"):
+                    state = self._restore_factor_state(
+                        int(endpoint), materialize=False
+                    )
             elif state is not None:
                 self._wait_state_ready(int(endpoint))
             if state is None:
@@ -1080,8 +1090,9 @@ class ReplaySSMConvReplayRuntimeManager:
             temporal, conv = state
             target_slots = targets_by_endpoint[endpoint]
             count = len(rows)
-            broadcast_state_to_slots(cache.temporal, temporal, target_slots)
-            broadcast_state_to_slots(cache.conv[0], conv, target_slots)
+            with profile_range("deferix.state_broadcast"):
+                broadcast_state_to_slots(cache.temporal, temporal, target_slots)
+                broadcast_state_to_slots(cache.conv[0], conv, target_slots)
             self.restore_count += count
             self.restored_requests += count
         if gpu_finished is not None:
