@@ -6677,7 +6677,7 @@ class ServerArgs:
                 )
             if (
                 self.device != "cuda"
-                or self.tp_size != 4
+                or self.tp_size not in (4, 8)
                 or self.ep_size != 1
                 or self.dp_size != 1
                 or self.pp_size != 1
@@ -6689,7 +6689,7 @@ class ServerArgs:
                 or self.cuda_graph_config.prefill.backend != Backend.BREAKABLE
             ):
                 raise ValueError(
-                    "ConvReplay install Graph requires CUDA unquantized TP4, "
+                    "ConvReplay install Graph requires CUDA unquantized TP4/TP8, "
                     "EP1/DP1/PP1, Triton GDN, non-overlap breakable prefill"
                 )
             if not 0 < self.convreplay_install_max_tokens <= 128:
