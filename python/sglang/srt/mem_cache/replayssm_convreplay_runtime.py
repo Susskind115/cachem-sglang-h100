@@ -1287,6 +1287,8 @@ class ReplaySSMConvReplayRuntimeManager:
             )
             ready_event = torch.cuda.Event()
             ready_event.record()
+            if self.endpoint_catalog is not None:
+                self.endpoint_catalog.attach_pool(session.pool)
             self._register_factor_endpoints(
                 pool=session.pool,
                 parent=ref,

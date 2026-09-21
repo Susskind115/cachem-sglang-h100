@@ -26,6 +26,7 @@ class ReplaySSMConvReplayCatalogEntry:
     factor_ref: ReplaySSMConvReplayFactorRef
     state_ref: object
     catalog_generation: int
+    pool: ReplaySSMConvReplayFactorPool
 
 
 class ReplaySSMConvReplayEndpointCatalog:
@@ -39,6 +40,7 @@ class ReplaySSMConvReplayEndpointCatalog:
     ) -> None:
         self.pool = pool
         self.state_pool = state_pool
+        self._extra_pools: dict[int, ReplaySSMConvReplayFactorPool] = {}
         self._entries: dict[
             ReplaySSMPrefixStateBinding,
             ReplaySSMConvReplayCatalogEntry,
@@ -53,6 +55,25 @@ class ReplaySSMConvReplayEndpointCatalog:
             raise RuntimeError("ConvReplay Radix binding owner is already attached")
         self._radix_binding_owner = owner
 
+    def attach_pool(self, pool: ReplaySSMConvReplayFactorPool) -> None:
+        """Register a live-capture pool that owns long Factor chains."""
+        if pool is self.pool:
+            return
+        self._extra_pools[id(pool)] = pool
+
+    def detach_pool(self, pool: ReplaySSMConvReplayFactorPool) -> None:
+        if pool is not self.pool:
+            self._extra_pools.pop(id(pool), None)
+
+    def _owner_pool(
+        self, ref: ReplaySSMConvReplayFactorRef
+    ) -> ReplaySSMConvReplayFactorPool:
+        pools = (self.pool, *self._extra_pools.values())
+        for pool in pools:
+            if pool.is_live(ref):
+                return pool
+        raise ValueError("ConvReplay endpoint Factor is not live")
+
     def publish(
         self,
         ref: ReplaySSMConvReplayFactorRef,
@@ -62,10 +83,11 @@ class ReplaySSMConvReplayEndpointCatalog:
         binding = ref.materialized_state
         if binding is None:
             raise ValueError("ConvReplay endpoint has no materialized binding")
-        current = self.pool.state_binding(ref)
+        owner_pool = self._owner_pool(ref)
+        current = owner_pool.state_binding(ref)
         if current != binding:
             raise ValueError("ConvReplay catalog binding does not match the pool")
-        if not self.pool.is_live(ref):
+        if not owner_pool.is_live(ref):
             raise ValueError("cannot publish a retired ConvReplay endpoint")
         if self.state_pool is not None and not self.state_pool.is_live(state_ref):
             raise ValueError("materialized ConvReplay State is not live")
@@ -77,6 +99,7 @@ class ReplaySSMConvReplayEndpointCatalog:
             factor_ref=ref,
             state_ref=state_ref,
             catalog_generation=self._catalog_generation,
+            pool=owner_pool,
         )
         self._entries[binding] = entry
         return entry
@@ -87,7 +110,7 @@ class ReplaySSMConvReplayEndpointCatalog:
         entry = self._entries.get(binding)
         if entry is None:
             return None
-        if not self.pool.is_live(entry.factor_ref):
+        if not entry.pool.is_live(entry.factor_ref):
             del self._entries[binding]
             return None
         if self.state_pool is not None and not self.state_pool.is_live(
@@ -104,12 +127,12 @@ class ReplaySSMConvReplayEndpointCatalog:
         entry = self.lookup(binding)
         if entry is None:
             raise KeyError("ConvReplay endpoint binding is not published")
-        self.pool.acquire(entry.factor_ref)
+        entry.pool.acquire(entry.factor_ref)
         self.acquisitions += 1
         return entry
 
     def release(self, entry: ReplaySSMConvReplayCatalogEntry) -> None:
-        self.pool.release_reader(entry.factor_ref)
+        entry.pool.release_reader(entry.factor_ref)
 
     def invalidate(
         self, binding: ReplaySSMPrefixStateBinding
@@ -127,7 +150,7 @@ class ReplaySSMConvReplayEndpointCatalog:
         # Retire this lifecycle view while its parent retains ownership of the
         # shared immutable pages. Direct retirement is required because a view's
         # cache refcount can remain positive through the parent.
-        self.pool.retire(entry.factor_ref)
+        entry.pool.retire(entry.factor_ref)
         del self._entries[binding]
         return entry
 
@@ -137,3 +160,4 @@ class ReplaySSMConvReplayEndpointCatalog:
     def clear(self) -> None:
         """Drop all lookup entries while the caller retires their owners."""
         self._entries.clear()
+        self._extra_pools.clear()

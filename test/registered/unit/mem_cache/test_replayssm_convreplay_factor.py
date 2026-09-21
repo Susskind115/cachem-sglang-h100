@@ -16,6 +16,9 @@ from sglang.srt.mem_cache.replayssm_convreplay_install_graph import (
     ReplaySSMConvReplayInstallGraphState,
     install_staging_to_pool,
 )
+from sglang.srt.mem_cache.replayssm_convreplay_catalog import (
+    ReplaySSMConvReplayEndpointCatalog,
+)
 from sglang.srt.model_executor.gdn_convreplay_restore_graph import (
     ReplaySSMConvReplayRestoreGraphLibrary,
     ReplaySSMConvReplayRestoreGraphState,
@@ -512,10 +515,16 @@ def test_convreplay_restore_graph_segments_full_chunks_and_exact_tail():
         beta_dtype=torch.float32,
     )
     assert select_convreplay_restore_bucket(17, (16, 32, 64, 128)) == 32
+    assert select_convreplay_restore_bucket(144) == 256
+    with pytest.raises(ValueError, match="exceeds captured buckets"):
+        select_convreplay_restore_bucket(272)
     assert split_convreplay_restore_segments(16) == (16,)
     assert split_convreplay_restore_segments(30) == (16, 14)
     assert split_convreplay_restore_segments(48) == (48,)
     assert split_convreplay_restore_segments(63) == (48, 15)
+    assert split_convreplay_restore_segments(144) == (144,)
+    assert split_convreplay_restore_segments(256) == (256,)
+    assert split_convreplay_restore_segments(272) == (256, 16)
     state = ReplaySSMConvReplayRestoreGraphState.allocate(
         spec=spec,
         bucket_tokens=17,
@@ -541,6 +550,36 @@ def test_convreplay_restore_graph_segments_full_chunks_and_exact_tail():
     assert torch.equal(state.endpoint_conv, conv_inputs[:, :, -3:])
 
 
+def test_convreplay_catalog_publishes_live_capture_pool_views():
+    shared_pool = ReplaySSMConvReplayFactorPool(page_capacity=8)
+    session_pool = ReplaySSMConvReplayFactorPool(page_capacity=16)
+    parent = session_pool.publish(
+        ReplaySSMConvReplayFactorDescriptor(
+            source=_node(320),
+            stop=_node(464),
+        )
+    )
+    view = session_pool.publish_view(parent, _node(336))
+    restoring = session_pool.begin_restore(view)
+    state_ref = object()
+    materialized = session_pool.finish_materialization(
+        restoring,
+        state_binding=_state_binding(view.stop),
+        state_ref=state_ref,
+    )
+
+    catalog = ReplaySSMConvReplayEndpointCatalog(pool=shared_pool)
+    catalog.attach_pool(session_pool)
+    entry = catalog.publish(materialized, state_ref=state_ref)
+
+    assert entry.pool is session_pool
+    assert catalog.lookup(_state_binding(view.stop)) is entry
+    acquired = catalog.acquire(_state_binding(view.stop))
+    catalog.release(acquired)
+    catalog.clear()
+    assert catalog.lookup(_state_binding(view.stop)) is None
+
+
 def test_convreplay_restore_graph_warm_captures_only_required_segments():
     library = ReplaySSMConvReplayRestoreGraphLibrary.__new__(
         ReplaySSMConvReplayRestoreGraphLibrary
@@ -548,9 +587,9 @@ def test_convreplay_restore_graph_warm_captures_only_required_segments():
     captured = []
     library._graph = captured.append
 
-    library.warm((30, 63, 128, 30))
+    library.warm((30, 63, 128, 144, 272, 30))
 
-    assert captured == [16, 14, 48, 15, 128]
+    assert captured == [16, 14, 48, 15, 128, 144, 256]
 
 
 def test_convreplay_materialization_separates_logical_binding_and_state_ref():

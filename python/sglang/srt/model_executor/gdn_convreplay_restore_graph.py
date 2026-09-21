@@ -20,7 +20,7 @@ from sglang.srt.mem_cache.replayssm_convreplay_factor import (
 )
 
 
-RESTORE_BUCKETS = (16, 32, 64, 128)
+RESTORE_BUCKETS = (16, 32, 64, 128, 256)
 
 
 def select_convreplay_restore_bucket(
@@ -37,8 +37,17 @@ def select_convreplay_restore_bucket(
 
 def split_convreplay_restore_segments(token_length: int) -> tuple[int, ...]:
     """Use one full-chunk graph and one exact sub-chunk tail at most."""
-    if not 0 < token_length <= RESTORE_BUCKETS[-1]:
-        raise ValueError("ConvReplay restore length must be within [1, 128]")
+    if token_length <= 0:
+        raise ValueError("ConvReplay restore length must be positive")
+    if token_length > RESTORE_BUCKETS[-1] * 2:
+        raise ValueError(
+            "ConvReplay restore length must be within [1, "
+            f"{RESTORE_BUCKETS[-1] * 2}]"
+        )
+    # A 272-token chain is restored as 256 + 16. Keeping the first segment at
+    # the captured 256-token graph avoids an uncaptured exact 272-token graph.
+    if token_length > RESTORE_BUCKETS[-1]:
+        return (RESTORE_BUCKETS[-1], token_length - RESTORE_BUCKETS[-1])
     full = token_length // 16 * 16
     tail = token_length - full
     if tail == 0:
