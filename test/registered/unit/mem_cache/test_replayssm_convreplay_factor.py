@@ -298,29 +298,70 @@ def test_convreplay_runtime_prepares_graph_install_without_live_session():
         manager.install_source_conv(1).data_ptr()
         == manager.materialized_state_pool.conv[0][1].data_ptr()
     )
+    factor = SimpleNamespace(
+        factor_id="factor-a",
+        source=384,
+        stop=400,
+        length=16,
+    )
+    manager._runtime_plan_catalog.plans = {
+        "group-a": SimpleNamespace(
+            plan_id="plan-a",
+            group_id="group-a",
+            factors=(factor,),
+            endpoint_views=(),
+        )
+    }
     batch = SimpleNamespace(
         convreplay_capture_endpoint=None,
         convreplay_capture_group="group-a",
-        convreplay_capture_source=384,
-        convreplay_capture_stop=400,
+        convreplay_capture_source=None,
+        convreplay_capture_stop=None,
+        convreplay_capture_row=None,
+        convreplay_online_groups=[None, "group-a"],
         convreplay_capture_endpoints=None,
         convreplay_capture_session=None,
         convreplay_profile_capture=False,
         convreplay_payload_audit=False,
-        batch_size=1,
-        extend_prefix_lens_cpu=torch.tensor([320]),
-        extend_seq_lens=torch.tensor([80]),
+        batch_size=2,
+        extend_prefix_lens_cpu=[100, 320],
+        extend_seq_lens=torch.tensor([50, 80], dtype=torch.int32),
+        extend_start_loc=torch.tensor([0, 50], dtype=torch.int32),
     )
     manager.begin_capture(batch)
     assert batch.convreplay_capture_session is None
+    assert batch.convreplay_capture_row == 1
+    assert batch.convreplay_capture_source == 384
+    assert batch.convreplay_capture_stop == 400
     assert manager.install_graph_state.prepared
-    assert manager.install_graph_state.capture_offset.item() == 64
+    assert manager.install_graph_state.capture_offset.item() == 114
     assert (
         manager.install_graph_state.source_state_slot.item()
         == source_storage
     )
     assert manager._pending_graph_install is not None
     assert manager._pending_graph_install.ref.token_length == 16
+
+
+def test_convreplay_prepare_natural_route_keeps_row_family_identity():
+    runner = SimpleNamespace(
+        server_args=SimpleNamespace(
+            enable_convreplay_online_planner=True,
+            convreplay_online_state_only=False,
+        ),
+        req_to_token_pool=SimpleNamespace(),
+    )
+    manager = ReplaySSMConvReplayRuntimeManager(runner)
+    request = SimpleNamespace(
+        origin_input_ids=list(range(576)),
+        sampling_params=SimpleNamespace(custom_params={}),
+    )
+
+    assert not manager.prepare_natural_route(request)
+    custom = request.sampling_params.custom_params
+    assert custom["convreplay_online_group"].startswith("online-")
+    assert custom["convreplay_online_source"] == 576
+    assert custom["convreplay_online_endpoint"] == 576
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="Triton staging requires CUDA")

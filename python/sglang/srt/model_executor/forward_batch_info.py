@@ -486,10 +486,12 @@ class ForwardBatch(ForwardBatchDeepSeekMHAMixin):
     replayssm_prefix_restore_requests: Optional[List[Any]] = None
     convreplay_capture_endpoint: Optional[int] = None
     convreplay_capture_group: Optional[str] = None
+    convreplay_online_groups: Optional[List[Optional[str]]] = None
     convreplay_restore_endpoints: Optional[List[Optional[int]]] = None
     convreplay_restore_groups: Optional[List[Optional[str]]] = None
     convreplay_capture_source: Optional[int] = None
     convreplay_capture_stop: Optional[int] = None
+    convreplay_capture_row: Optional[int] = None
     convreplay_capture_endpoints: Optional[List[int]] = None
     convreplay_compare_endpoint: Optional[int] = None
     convreplay_payload_audit: bool = False
@@ -932,11 +934,13 @@ class ForwardBatch(ForwardBatchDeepSeekMHAMixin):
 
         convreplay_restore_endpoints: list[Optional[int]] = []
         convreplay_restore_groups: list[Optional[str]] = []
+        convreplay_online_groups: list[Optional[str]] = []
         for req in batch.reqs:
             custom = req.sampling_params.custom_params
             if not isinstance(custom, dict):
                 convreplay_restore_endpoints.append(None)
                 convreplay_restore_groups.append(None)
+                convreplay_online_groups.append(None)
                 continue
             endpoint = custom.get("convreplay_restore_endpoint")
             convreplay_restore_endpoints.append(
@@ -945,6 +949,10 @@ class ForwardBatch(ForwardBatchDeepSeekMHAMixin):
             group = custom.get("convreplay_restore_group")
             convreplay_restore_groups.append(
                 str(group) if group is not None else None
+            )
+            online_group = custom.get("convreplay_online_group")
+            convreplay_online_groups.append(
+                str(online_group) if online_group is not None else None
             )
 
         ret = cls(
@@ -1031,6 +1039,11 @@ class ForwardBatch(ForwardBatchDeepSeekMHAMixin):
             convreplay_restore_endpoints=(
                 convreplay_restore_endpoints
                 if any(endpoint is not None for endpoint in convreplay_restore_endpoints)
+                else None
+            ),
+            convreplay_online_groups=(
+                convreplay_online_groups
+                if any(group is not None for group in convreplay_online_groups)
                 else None
             ),
             convreplay_restore_groups=(

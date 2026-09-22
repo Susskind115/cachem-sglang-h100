@@ -345,49 +345,95 @@ class ReplaySSMConvReplayRuntimeManager:
             prefix = 0
         return prefix, int(forward_batch.extend_seq_lens[0])
 
+    def _request_lengths(self, forward_batch, row: int) -> tuple[int, int]:
+        if forward_batch.extend_seq_lens is None:
+            raise RuntimeError("ConvReplay capture requires extend lengths")
+        if not 0 <= row < forward_batch.batch_size:
+            raise ValueError("ConvReplay capture row is outside the batch")
+        if forward_batch.extend_prefix_lens_cpu is not None:
+            prefix = int(forward_batch.extend_prefix_lens_cpu[row])
+        elif forward_batch.extend_prefix_lens is not None:
+            prefix = int(forward_batch.extend_prefix_lens[row])
+        else:
+            prefix = 0
+        return prefix, int(forward_batch.extend_seq_lens[row])
+
+    def _capture_row_start(self, forward_batch, row: int) -> int:
+        if forward_batch.extend_start_loc is not None:
+            return int(forward_batch.extend_start_loc[row])
+        return int(forward_batch.extend_seq_lens[:row].sum().item())
+
     def _maybe_begin_planned_capture(self, forward_batch) -> None:
-        lengths = self._single_request_lengths(forward_batch)
-        if lengths is None:
+        if forward_batch.extend_seq_lens is None:
             return
-        prefix, extend = lengths
-        token_length = prefix + extend
-        for plan in self._runtime_plan_catalog.plans.values():
-            for factor in plan.factors:
-                factor_route = self._route_key(plan.group_id, factor.stop)
-                if factor_route in self._factors:
+        online_groups = getattr(forward_batch, "convreplay_online_groups", None)
+        if online_groups is None and forward_batch.batch_size != 1:
+            return
+        candidates = []
+        for row in range(forward_batch.batch_size):
+            prefix, extend = self._request_lengths(forward_batch, row)
+            token_length = prefix + extend
+            if online_groups is None:
+                group_ids = tuple(self._runtime_plan_catalog.plans)
+            else:
+                if len(online_groups) != forward_batch.batch_size:
+                    raise RuntimeError("ConvReplay online groups are not row-aligned")
+                group_id = online_groups[row]
+                group_ids = () if group_id is None else (group_id,)
+            for group_id in group_ids:
+                plan = self._runtime_plan_catalog.plans.get(group_id)
+                if plan is None:
                     continue
-                if self._route_key(plan.group_id, factor.source) not in self._states:
-                    continue
-                if token_length < factor.stop or prefix > factor.source:
-                    continue
-                if extend < factor.length:
-                    continue
-                endpoints = tuple(
-                    dict.fromkeys(
-                        (
-                            view.factor_stop
-                            for view in plan.endpoint_views
-                            if view.factor_id == factor.factor_id
-                            and view.factor_stop is not None
-                        )
-                    )
-                ) or (factor.stop,)
-                forward_batch.convreplay_capture_group = plan.group_id
-                forward_batch.convreplay_capture_source = factor.source
-                forward_batch.convreplay_capture_stop = factor.stop
-                forward_batch.convreplay_capture_endpoints = list(endpoints)
-                self._planned_install_attempts += 1
-                self._planned_install_inflight = True
-                logger.info(
-                    "ConvReplay planned natural install begin plan=%s "
-                    "group=%s source=%d stop=%d endpoints=%s",
-                    plan.plan_id,
-                    plan.group_id,
-                    factor.source,
-                    factor.stop,
-                    endpoints,
+                for factor in plan.factors:
+                    factor_route = self._route_key(plan.group_id, factor.stop)
+                    source_route = self._route_key(plan.group_id, factor.source)
+                    if (
+                        factor_route in self._factors
+                        or source_route not in self._states
+                        or source_route not in self._state_replica_refs
+                    ):
+                        continue
+                    if token_length < factor.stop or prefix > factor.source:
+                        continue
+                    if extend < factor.length:
+                        continue
+                    candidates.append((row, plan, factor, prefix, extend))
+
+        if not candidates:
+            return
+        row, plan, factor, prefix, extend = candidates[0]
+        endpoints = tuple(
+            dict.fromkeys(
+                (
+                    view.factor_stop
+                    for view in plan.endpoint_views
+                    if view.factor_id == factor.factor_id
+                    and view.factor_stop is not None
                 )
-                return
+            )
+        ) or (factor.stop,)
+        forward_batch.convreplay_capture_group = plan.group_id
+        forward_batch.convreplay_capture_source = factor.source
+        forward_batch.convreplay_capture_stop = factor.stop
+        forward_batch.convreplay_capture_endpoints = list(endpoints)
+        forward_batch.convreplay_capture_row = row
+        self._planned_install_attempts += 1
+        self._planned_install_inflight = True
+        logger.info(
+            "ConvReplay planned natural install begin plan=%s "
+            "group=%s source=%d stop=%d endpoints=%s row=%d/%d "
+            "prefix=%d extend=%d eligible_rows=%d",
+            plan.plan_id,
+            plan.group_id,
+            factor.source,
+            factor.stop,
+            endpoints,
+            row,
+            forward_batch.batch_size,
+            prefix,
+            extend,
+            len({item[0] for item in candidates}),
+        )
 
     def _maybe_capture_planned_state(self, forward_batch) -> None:
         lengths = self._single_request_lengths(forward_batch)
@@ -575,10 +621,21 @@ class ReplaySSMConvReplayRuntimeManager:
         """
         input_ids = getattr(request, "origin_input_ids", None)
         self._observe_online_request(input_ids)
+        event = self._online_planner.last_event if self._online_planner else None
 
         custom = getattr(request.sampling_params, "custom_params", None)
         if not isinstance(custom, dict):
-            return False
+            if self._online_planner is None:
+                return False
+            custom = {}
+            request.sampling_params.custom_params = custom
+        if event is not None:
+            # Keep row-aligned family identity even before an object is READY;
+            # mixed-batch capture consumes this binding rather than guessing by
+            # prefix length.
+            custom["convreplay_online_group"] = str(event["family_id"])
+            custom["convreplay_online_source"] = int(event["source"])
+            custom["convreplay_online_endpoint"] = int(event["observed_endpoint"])
         if custom.get("convreplay_disable_natural_route"):
             return False
         if custom.get("convreplay_restore_endpoint") is not None:
@@ -1493,17 +1550,18 @@ class ReplaySSMConvReplayRuntimeManager:
         self.begin_native_payload_audit(audit_endpoint, audit_prefix_len)
         if source is None or stop is None:
             return
-        if forward_batch.batch_size != 1:
-            raise RuntimeError("ConvReplay span capture requires one request")
-        lengths = self._single_request_lengths(forward_batch)
-        if lengths is None:
-            raise RuntimeError("ConvReplay span capture requires request lengths")
-        prefix, extend = lengths
+        row = getattr(forward_batch, "convreplay_capture_row", None)
+        if row is None:
+            if forward_batch.batch_size != 1:
+                raise RuntimeError("ConvReplay span capture requires one request")
+            row = 0
+        prefix, extend = self._request_lengths(forward_batch, int(row))
         if source < prefix or stop > prefix + extend or stop - source > extend:
             raise ValueError("ConvReplay Factor span is outside the active suffix")
-        # Staging kernels index the current extend tensor, not the absolute
-        # request, so this offset must be sequence-relative.
-        capture_offset = int(source) - prefix
+        # Staging kernels index the flattened extend tensor, not the absolute
+        # request. Include the selected row's start in that flattened tensor.
+        capture_offset = self._capture_row_start(forward_batch, int(row))
+        capture_offset += int(source) - prefix
         profile = getattr(forward_batch, "convreplay_profile_capture", False)
         profile_cpu_started = time.perf_counter() if profile else None
         profile_gpu_started = (
