@@ -407,9 +407,9 @@ class ReplaySSMConvReplayRuntimeManager:
         prefix, extend = self._single_request_lengths(forward_batch) or (0, 0)
         endpoint = int(endpoint)
         if endpoint > prefix:
-            raise RuntimeError(
-                f"matched-prefix capture endpoint {endpoint} exceeds prefix {prefix}"
-            )
+            # Chunked prefill exposes the same request over several forwards.
+            # Keep the request-level intent and wait for the applicable chunk.
+            return
         group = getattr(forward_batch, "convreplay_capture_group", None)
         route = self._route_key(group, endpoint)
         if route in self._states and route in self._state_replica_refs:
