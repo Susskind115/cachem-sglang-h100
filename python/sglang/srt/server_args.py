@@ -1895,6 +1895,11 @@ class ServerArgs:
         "Discover ConvReplay plans from already arrived request prefixes.",
         NS("exec.mamba"),
     ] = False
+    convreplay_mixed_row_capture: A[
+        bool,
+        "Capture planned Factors from selected rows in mixed prefill batches (experimental).",
+        NS("exec.mamba"),
+    ] = False
     convreplay_online_state_only: A[
         bool,
         "Use the online ConvReplay planner for matched-prefix States without Factors.",
@@ -6693,6 +6698,13 @@ class ServerArgs:
             if self.convreplay_online_state_only and not self.enable_convreplay_online_planner:
                 raise ValueError(
                     "--convreplay-online-state-only requires "
+                    "--enable-convreplay-online-planner"
+                )
+            if self.convreplay_mixed_row_capture and not (
+                self.enable_convreplay_online_planner
+            ):
+                raise ValueError(
+                    "--convreplay-mixed-row-capture requires "
                     "--enable-convreplay-online-planner"
                 )
             if (

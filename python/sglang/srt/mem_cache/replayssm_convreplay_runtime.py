@@ -177,6 +177,9 @@ class ReplaySSMConvReplayRuntimeManager:
         self._restore_graph_library = None
         self._restore_graph_library_init_ms = 0.0
         server_args = getattr(model_runner, "server_args", None)
+        self._mixed_row_capture_enabled = bool(
+            getattr(server_args, "convreplay_mixed_row_capture", False)
+        )
         if server_args is not None and getattr(
             server_args, "enable_convreplay_install_graph", False
         ):
@@ -235,7 +238,7 @@ class ReplaySSMConvReplayRuntimeManager:
                 pool=self.shared_factor_pool,
                 state_pool=self.materialized_state_pool,
             )
-            install_slot_count = 4
+            install_slot_count = 4 if self._mixed_row_capture_enabled else 1
             self.install_graph_states = [
                 ReplaySSMConvReplayInstallGraphState.allocate(
                     spec=spec,
@@ -382,11 +385,14 @@ class ReplaySSMConvReplayRuntimeManager:
         online_groups = getattr(forward_batch, "convreplay_online_groups", None)
         if online_groups is None and forward_batch.batch_size != 1:
             return
+        use_row_groups = online_groups is not None and (
+            self._mixed_row_capture_enabled or forward_batch.batch_size > 1
+        )
         candidates = []
         for row in range(forward_batch.batch_size):
             prefix, extend = self._request_lengths(forward_batch, row)
             token_length = prefix + extend
-            if online_groups is None:
+            if not use_row_groups:
                 group_ids = tuple(self._runtime_plan_catalog.plans)
             else:
                 if len(online_groups) != forward_batch.batch_size:
@@ -1693,10 +1699,8 @@ class ReplaySSMConvReplayRuntimeManager:
                 ),
                 capture_offset=capture_offset,
             )
-            requested_endpoints = (
-                ()
-                if forward_batch.batch_size > 1
-                else tuple(int(endpoint) for endpoint in (endpoints or ()))
+            requested_endpoints = tuple(
+                int(endpoint) for endpoint in (endpoints or ())
             )
             published_endpoints = tuple(
                 dict.fromkeys((*requested_endpoints, stop))

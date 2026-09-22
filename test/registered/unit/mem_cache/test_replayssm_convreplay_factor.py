@@ -265,6 +265,7 @@ def test_convreplay_runtime_prepares_graph_install_without_live_session():
             convreplay_factor_pool_pages=8,
             convreplay_install_max_tokens=32,
             convreplay_materialized_state_capacity=16,
+            convreplay_mixed_row_capture=True,
             tp_size=1,
         ),
         req_to_token_pool=SimpleNamespace(
@@ -373,6 +374,7 @@ def test_convreplay_mixed_batch_prepares_multiple_factor_rows():
             convreplay_factor_pool_pages=8,
             convreplay_install_max_tokens=32,
             convreplay_materialized_state_capacity=16,
+            convreplay_mixed_row_capture=True,
             tp_size=1,
         ),
         req_to_token_pool=SimpleNamespace(
@@ -451,7 +453,7 @@ def test_convreplay_mixed_batch_prepares_multiple_factor_rows():
         "group-b",
     ]
     assert all(
-        not pending.materialize_endpoints
+        pending.materialize_endpoints
         for pending in manager._pending_graph_installs
     )
 
