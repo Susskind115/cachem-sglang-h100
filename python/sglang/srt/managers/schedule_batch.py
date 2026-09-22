@@ -2786,6 +2786,26 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
                     # See _force_track_h() for more details.
                     mamba_track_seqlen = _force_track_h(req.mamba_branching_seqlen)
                     mamba_track_seqlen_aligned = req.mamba_branching_seqlen
+            custom = getattr(req.sampling_params, "custom_params", None)
+            capture_source = (
+                custom.get("convreplay_capture_endpoint")
+                if isinstance(custom, dict)
+                else None
+            )
+            if capture_source is not None:
+                capture_source = int(capture_source)
+                prefix_len = len(req.prefix_indices)
+                sequence_end = prefix_len + req.extend_range.length
+                if (
+                    prefix_len < capture_source < sequence_end
+                    and capture_source % mamba_cache_chunk_size == 0
+                ):
+                    # ConvReplay needs the planner-selected intermediate State,
+                    # while the default policy would checkpoint the deepest
+                    # boundary. The +1 makes the backend select that aligned
+                    # boundary from the returned intermediate h tensor.
+                    mamba_track_seqlen = _force_track_h(capture_source)
+                    mamba_track_seqlen_aligned = capture_source
             req.mamba_last_track_seqlen = mamba_track_seqlen_aligned
 
         return _MambaRadixCacheV2TrackEntry(

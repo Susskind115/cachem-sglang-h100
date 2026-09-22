@@ -120,6 +120,36 @@ def test_planner_tracks_aligned_lexical_branch_before_default_endpoint_seed():
     assert req.replayssm_seed_track_length == 64
 
 
+def test_mamba_track_routes_convreplay_source_inside_long_extend():
+    batch = ScheduleBatch.__new__(ScheduleBatch)
+    req = SimpleNamespace(
+        prefix_indices=(),
+        extend_range=SimpleNamespace(length=1024),
+        mamba_ping_pong_track_buffer=[torch.tensor(11)],
+        mamba_next_track_idx=0,
+        mamba_branching_seqlen=None,
+        mamba_last_track_seqlen=None,
+        sampling_params=SimpleNamespace(
+            custom_params={
+                "convreplay_capture_endpoint": 448,
+                "convreplay_capture_group": "group-a",
+            }
+        ),
+    )
+    args = SimpleNamespace(
+        mamba_cache_chunk_size=64,
+        enable_mamba_extra_buffer_lazy=lambda: True,
+    )
+
+    with mock.patch.object(schedule_batch, "get_server_args", return_value=args):
+        entry = batch._mamba_radix_cache_v2_req_prepare_for_extend(req)
+
+    assert entry.track_mask
+    assert entry.track_index == 11
+    assert entry.track_seqlen == 449
+    assert req.mamba_last_track_seqlen == 448
+
+
 def test_planner_captures_factor_crossed_inside_long_extend_in_band():
     from sglang.srt.mem_cache.replayssm_prefix_replica import ReplaySSMPrefixRuntime
 
