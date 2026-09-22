@@ -23,6 +23,15 @@ from sglang.srt.mem_cache.replayssm_convreplay_factor import (
 RESTORE_BUCKETS = (16, 32, 64, 128, 256)
 
 
+def canonical_convreplay_restore_lengths(max_tokens: int) -> tuple[int, ...]:
+    """Return all exact segment lengths reachable by an install contract."""
+    if max_tokens <= 0:
+        raise ValueError("ConvReplay canonical restore length must be positive")
+    tails = range(1, min(max_tokens, 15) + 1)
+    chunks = range(16, max_tokens + 1, 16)
+    return tuple(tails) + tuple(chunks)
+
+
 def select_convreplay_restore_bucket(
     token_length: int,
     buckets: tuple[int, ...] = RESTORE_BUCKETS,
@@ -393,6 +402,10 @@ class ReplaySSMConvReplayRestoreGraphLibrary:
         )
         for segment_tokens in segments:
             self._graph(segment_tokens)
+
+    def warm_canonical(self, max_tokens: int) -> None:
+        """Capture all tail and full-chunk lengths in a bounded contract."""
+        self.warm(canonical_convreplay_restore_lengths(max_tokens))
 
     @property
     def captured_lengths(self) -> tuple[int, ...]:

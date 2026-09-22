@@ -59,6 +59,7 @@ from sglang.srt.mem_cache.replayssm_prefix_replica import (
 )
 from sglang.srt.model_executor.gdn_convreplay_restore_graph import (
     ReplaySSMConvReplayRestoreGraphLibrary,
+    canonical_convreplay_restore_lengths,
     run_grouped_convreplay_restore,
 )
 from sglang.srt.utils.nvtx_utils import profile_range
@@ -176,6 +177,7 @@ class ReplaySSMConvReplayRuntimeManager:
         self._install_scatter_graph = None
         self._restore_graph_library = None
         self._restore_graph_library_init_ms = 0.0
+        self._restore_graph_canonical_warmed = False
         server_args = getattr(model_runner, "server_args", None)
         self._mixed_row_capture_enabled = bool(
             getattr(server_args, "convreplay_mixed_row_capture", False)
@@ -1236,12 +1238,32 @@ class ReplaySSMConvReplayRuntimeManager:
         library = self._restore_library(pool)
         if library is None:
             return
-        lengths = tuple(dict.fromkeys(endpoint - source for endpoint in endpoints))
+        requested_lengths = tuple(
+            dict.fromkeys(endpoint - source for endpoint in endpoints)
+        )
+        max_tokens = int(
+            getattr(
+                self.model_runner.server_args,
+                "convreplay_install_max_tokens",
+                0,
+            )
+        )
+        canonical = not self._restore_graph_canonical_warmed and max_tokens > 0
+        lengths = (
+            canonical_convreplay_restore_lengths(max_tokens)
+            if canonical
+            else requested_lengths
+        )
         capture_before = library.total_capture_ms
-        library.warm(lengths)
+        if canonical:
+            library.warm_canonical(max_tokens)
+            self._restore_graph_canonical_warmed = True
+        else:
+            library.warm(requested_lengths)
         logger.info(
-            "ConvReplay Restore Graph prewarmed lengths=%s graph_lengths=%s "
-            "new_capture_ms=%.3f total_capture_ms=%.3f",
+            "ConvReplay Restore Graph prewarmed canonical=%s lengths=%s "
+            "graph_lengths=%s new_capture_ms=%.3f total_capture_ms=%.3f",
+            canonical,
             lengths,
             library.captured_lengths,
             library.total_capture_ms - capture_before,

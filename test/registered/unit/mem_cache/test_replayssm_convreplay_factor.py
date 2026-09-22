@@ -22,6 +22,7 @@ from sglang.srt.mem_cache.replayssm_convreplay_catalog import (
 from sglang.srt.model_executor.gdn_convreplay_restore_graph import (
     ReplaySSMConvReplayRestoreGraphLibrary,
     ReplaySSMConvReplayRestoreGraphState,
+    canonical_convreplay_restore_lengths,
     select_convreplay_restore_bucket,
     split_convreplay_restore_segments,
 )
@@ -988,6 +989,18 @@ def test_convreplay_catalog_publishes_live_capture_pool_views():
     assert catalog.lookup(_state_binding(view.stop)) is None
 
 
+def test_convreplay_canonical_restore_lengths_cover_tails_and_chunks():
+    assert canonical_convreplay_restore_lengths(16) == tuple(range(1, 16)) + (16,)
+    assert canonical_convreplay_restore_lengths(48) == (
+        tuple(range(1, 16)) + (16, 32, 48)
+    )
+    assert canonical_convreplay_restore_lengths(128) == (
+        tuple(range(1, 16)) + tuple(range(16, 129, 16))
+    )
+    with pytest.raises(ValueError, match="canonical restore length"):
+        canonical_convreplay_restore_lengths(0)
+
+
 def test_convreplay_restore_graph_warm_captures_only_required_segments():
     library = ReplaySSMConvReplayRestoreGraphLibrary.__new__(
         ReplaySSMConvReplayRestoreGraphLibrary
@@ -998,6 +1011,38 @@ def test_convreplay_restore_graph_warm_captures_only_required_segments():
     library.warm((30, 63, 128, 144, 272, 30))
 
     assert captured == [16, 14, 48, 15, 128, 144, 256]
+
+
+def test_convreplay_runtime_canonical_restore_warm_runs_once():
+    manager = ReplaySSMConvReplayRuntimeManager(
+        SimpleNamespace(
+            server_args=SimpleNamespace(convreplay_install_max_tokens=48)
+        )
+    )
+    warmed = []
+
+    class Library:
+        captured_lengths = ()
+        total_capture_ms = 0.0
+
+        def warm_canonical(self, max_tokens):
+            warmed.append(("canonical", max_tokens))
+
+        def warm(self, lengths):
+            warmed.append(("requested", lengths))
+
+    manager._restore_library = lambda pool: Library()
+    manager._prewarm_restore_graphs(
+        pool=object(), source=320, endpoints=(353, 384)
+    )
+    manager._prewarm_restore_graphs(
+        pool=object(), source=320, endpoints=(368,)
+    )
+
+    assert warmed == [
+        ("canonical", 48),
+        ("requested", (48,)),
+    ]
 
 
 def test_convreplay_materialization_separates_logical_binding_and_state_ref():
