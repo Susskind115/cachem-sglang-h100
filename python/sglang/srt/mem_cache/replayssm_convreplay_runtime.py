@@ -141,7 +141,14 @@ class ReplaySSMConvReplayRuntimeManager:
         self._materialized_entries_by_route = {}
         self._runtime_plan_catalog = ConvReplayPlanCatalog()
         self._online_planner = (
-            ConvReplayOnlinePlanner(max_families=96)
+            ConvReplayOnlinePlanner(
+                max_families=96,
+                enable_factors=not getattr(
+                    model_runner.server_args,
+                    "convreplay_online_state_only",
+                    False,
+                ),
+            )
             if getattr(
                 model_runner.server_args,
                 "enable_convreplay_online_planner",

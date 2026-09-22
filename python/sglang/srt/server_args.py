@@ -1895,6 +1895,11 @@ class ServerArgs:
         "Discover ConvReplay plans from already arrived request prefixes.",
         NS("exec.mamba"),
     ] = False
+    convreplay_online_state_only: A[
+        bool,
+        "Use the online ConvReplay planner for matched-prefix States without Factors.",
+        NS("exec.mamba"),
+    ] = False
     convreplay_factor_pool_pages: A[
         int,
         "Per-rank Arm C shared-pool page capacity for graph-resident installation.",
@@ -6685,6 +6690,11 @@ class ServerArgs:
                     "--enable-convreplay-online-planner cannot consume a static "
                     "runtime plan file"
                 )
+            if self.convreplay_online_state_only and not self.enable_convreplay_online_planner:
+                raise ValueError(
+                    "--convreplay-online-state-only requires "
+                    "--enable-convreplay-online-planner"
+                )
             if (
                 self.device != "cuda"
                 or self.tp_size not in (4, 8)
@@ -6723,6 +6733,7 @@ class ServerArgs:
             or self.convreplay_materialized_state_capacity != 16
             or self.convreplay_install_fallback != "eager"
             or self.enable_convreplay_online_planner
+            or self.convreplay_online_state_only
         ):
             raise ValueError(
                 "A ConvReplay install option requires "

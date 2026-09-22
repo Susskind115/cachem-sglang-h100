@@ -80,8 +80,11 @@ class ConvReplayOnlinePlanner:
     three consecutive arrivals.
     """
 
-    def __init__(self, *, max_families: int = 96):
+    def __init__(
+        self, *, max_families: int = 96, enable_factors: bool = True
+    ):
         self.max_families = max_families
+        self.enable_factors = enable_factors
         self.generation = -1
         self.families: dict[str, _OnlineFamily] = {}
         self._family_by_prompt: dict[str, str] = {}
@@ -153,6 +156,7 @@ class ConvReplayOnlinePlanner:
             endpoint > source
             and family.repeated
             and family.endpoint_stable_streak >= FACTOR_STABILITY_THRESHOLD
+            and self.enable_factors
         )
         views: list[ConvReplayEndpointView] = []
         factors: list[ConvReplayFactorSpan] = []
