@@ -154,6 +154,7 @@ class ReplaySSMConvReplayRuntimeManager:
         self._planned_install_attempts = 0
         self._planned_install_successes = 0
         self._planned_install_inflight = False
+        self._mixed_capture_skips = 0
         self.natural_route_count = 0
         self._install_conv_weights = None
         self._install_conv_bias = None
@@ -1751,7 +1752,18 @@ class ReplaySSMConvReplayRuntimeManager:
         if endpoint is None:
             return
         if forward_batch.batch_size != 1:
-            raise RuntimeError("ConvReplay capture currently requires one request")
+            # Chunk continuations can be admitted with another request. Capture
+            # is optional, so defer it instead of failing the serving batch.
+            self._mixed_capture_skips += 1
+            if self._mixed_capture_skips == 1 or self._mixed_capture_skips % 32 == 0:
+                logger.warning(
+                    "ConvReplay capture skipped in mixed batch endpoint=%d "
+                    "batch_size=%d total_skips=%d",
+                    endpoint,
+                    forward_batch.batch_size,
+                    self._mixed_capture_skips,
+                )
+            return
         slots = self._capture_slots(forward_batch)
         cache = self.model_runner.req_to_token_pool.mamba_pool.mamba_cache
         endpoint = int(endpoint)
