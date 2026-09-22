@@ -1693,8 +1693,10 @@ class ReplaySSMConvReplayRuntimeManager:
                 ),
                 capture_offset=capture_offset,
             )
-            requested_endpoints = tuple(
-                int(endpoint) for endpoint in (endpoints or ())
+            requested_endpoints = (
+                ()
+                if forward_batch.batch_size > 1
+                else tuple(int(endpoint) for endpoint in (endpoints or ()))
             )
             published_endpoints = tuple(
                 dict.fromkeys((*requested_endpoints, stop))

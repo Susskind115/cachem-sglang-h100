@@ -450,6 +450,10 @@ def test_convreplay_mixed_batch_prepares_multiple_factor_rows():
         "group-a",
         "group-b",
     ]
+    assert all(
+        not pending.materialize_endpoints
+        for pending in manager._pending_graph_installs
+    )
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="Triton staging requires CUDA")
