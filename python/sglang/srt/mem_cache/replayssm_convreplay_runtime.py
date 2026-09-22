@@ -18,6 +18,9 @@ from sglang.srt.mem_cache.convreplay_runtime_plan import (
     ConvReplayPlanCatalog,
     envelope_from_dict,
 )
+from sglang.srt.mem_cache.convreplay_online_planner import (
+    ConvReplayOnlinePlanner,
+)
 from sglang.srt.mem_cache.replayssm_convreplay_conv_window import (
     ReplaySSMConvReplayConvWindowPool,
 )
@@ -137,6 +140,15 @@ class ReplaySSMConvReplayRuntimeManager:
         self.endpoint_catalog = None
         self._materialized_entries_by_route = {}
         self._runtime_plan_catalog = ConvReplayPlanCatalog()
+        self._online_planner = (
+            ConvReplayOnlinePlanner(max_families=96)
+            if getattr(
+                model_runner.server_args,
+                "enable_convreplay_online_planner",
+                False,
+            )
+            else None
+        )
         self._group_access = {}
         self._group_access_tick = 0
         self._planned_install_attempts = 0
@@ -437,6 +449,22 @@ class ReplaySSMConvReplayRuntimeManager:
 
         return False
 
+    def _observe_online_request(self, input_ids) -> None:
+        if self._online_planner is None or not input_ids:
+            return
+        envelope = self._online_planner.observe(list(input_ids))
+        if envelope is None:
+            return
+        self._runtime_plan_catalog.apply(envelope)
+        logger.info(
+            "ConvReplay online plan generation=%d groups=%d factor_groups=%d "
+            "families=%d",
+            envelope.generation,
+            len(envelope.plans),
+            sum(bool(plan.factors) for plan in envelope.plans),
+            len(self._online_planner.families),
+        )
+
     def prepare_natural_route(self, request) -> bool:
         """Bind a planned endpoint before prefix matching.
 
@@ -445,6 +473,9 @@ class ReplaySSMConvReplayRuntimeManager:
         hiding a deeper Full-KV endpoint.  The prefix identity check keeps
         equal-length requests from different prefix groups from crossing.
         """
+        input_ids = getattr(request, "origin_input_ids", None)
+        self._observe_online_request(input_ids)
+
         custom = getattr(request.sampling_params, "custom_params", None)
         if not isinstance(custom, dict):
             return False
@@ -452,7 +483,6 @@ class ReplaySSMConvReplayRuntimeManager:
             return False
         if custom.get("convreplay_restore_endpoint") is not None:
             return False
-        input_ids = getattr(request, "origin_input_ids", None)
         request_length = len(input_ids) if input_ids is not None else 0
         if request_length <= 0:
             return False

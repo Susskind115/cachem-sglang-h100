@@ -1890,6 +1890,11 @@ class ServerArgs:
         "Use grouped Arm C CUDA Graph restore before suffix prefill.",
         NS("exec.mamba"),
     ] = False
+    enable_convreplay_online_planner: A[
+        bool,
+        "Discover ConvReplay plans from already arrived request prefixes.",
+        NS("exec.mamba"),
+    ] = False
     convreplay_factor_pool_pages: A[
         int,
         "Per-rank Arm C shared-pool page capacity for graph-resident installation.",
@@ -6675,6 +6680,11 @@ class ServerArgs:
                 raise ValueError(
                     "--convreplay-runtime-plan-path must point to an E60 plan file"
                 )
+            if self.enable_convreplay_online_planner and self.convreplay_runtime_plan_path:
+                raise ValueError(
+                    "--enable-convreplay-online-planner cannot consume a static "
+                    "runtime plan file"
+                )
             if (
                 self.device != "cuda"
                 or self.tp_size not in (4, 8)
@@ -6712,6 +6722,7 @@ class ServerArgs:
             or self.convreplay_runtime_plan_path is not None
             or self.convreplay_materialized_state_capacity != 16
             or self.convreplay_install_fallback != "eager"
+            or self.enable_convreplay_online_planner
         ):
             raise ValueError(
                 "A ConvReplay install option requires "
