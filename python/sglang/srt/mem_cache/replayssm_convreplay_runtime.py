@@ -83,6 +83,8 @@ class _PendingConvReplayGraphInstall:
     ref: ReplaySSMConvReplayFactorRef
     profile_cpu_started: float | None
     profile_gpu_started: torch.cuda.Event | None
+    state: ReplaySSMConvReplayInstallGraphState | None = None
+    scatter_graph: torch.cuda.CUDAGraph | None = None
 
 
 @dataclass
@@ -130,7 +132,10 @@ class ReplaySSMConvReplayRuntimeManager:
         self.hot_arena = None
         self.conv_window_pool = None
         self.install_graph_state = None
+        self.install_graph_states: list[ReplaySSMConvReplayInstallGraphState] = []
+        self._install_scatter_graphs: list[torch.cuda.CUDAGraph] = []
         self._pending_graph_install = None
+        self._pending_graph_installs: list[_PendingConvReplayGraphInstall] = []
         self._native_payload_audit_endpoint = None
         self._native_payload_prefix_len = 0
         self._native_payload_rows = {}
@@ -159,6 +164,7 @@ class ReplaySSMConvReplayRuntimeManager:
         self._group_access = {}
         self._group_access_tick = 0
         self._planned_install_attempts = 0
+        self._planned_install_attempts_by_group: dict[str, int] = {}
         self._planned_install_successes = 0
         self._planned_install_inflight = False
         self._mixed_capture_skips = 0
@@ -229,19 +235,26 @@ class ReplaySSMConvReplayRuntimeManager:
                 pool=self.shared_factor_pool,
                 state_pool=self.materialized_state_pool,
             )
-            self.install_graph_state = (
+            install_slot_count = 4
+            self.install_graph_states = [
                 ReplaySSMConvReplayInstallGraphState.allocate(
                     spec=spec,
                     max_tokens=int(server_args.convreplay_install_max_tokens),
                     device=cache.temporal.device,
                 )
-            )
+                for _ in range(install_slot_count)
+            ]
+            self.install_graph_state = self.install_graph_states[0]
             scatter_started = time.perf_counter()
             if cache.temporal.is_cuda:
-                self._install_scatter_graph = capture_staging_scatter_graph(
-                    state=self.install_graph_state,
-                    pool=self.shared_factor_pool,
-                )
+                self._install_scatter_graphs = [
+                    capture_staging_scatter_graph(
+                        state=state,
+                        pool=self.shared_factor_pool,
+                    )
+                    for state in self.install_graph_states
+                ]
+                self._install_scatter_graph = self._install_scatter_graphs[0]
             logger.info(
                 "Initialized ConvReplay install Graph storage pages=%d "
                 "pool_bytes=%d hot_frames=%d hot_bytes=%d "
@@ -255,8 +268,8 @@ class ReplaySSMConvReplayRuntimeManager:
                 self.conv_window_pool.capacity,
                 self.conv_window_pool.windows.numel()
                 * self.conv_window_pool.windows.element_size(),
-                self.install_graph_state.staging_bytes,
-                self.install_graph_state.metadata_bytes,
+                sum(state.staging_bytes for state in self.install_graph_states),
+                sum(state.metadata_bytes for state in self.install_graph_states),
                 (
                     (time.perf_counter() - scatter_started) * 1000
                     if self._install_scatter_graph is not None
@@ -401,28 +414,62 @@ class ReplaySSMConvReplayRuntimeManager:
 
         if not candidates:
             return
-        row, plan, factor, prefix, extend = candidates[0]
-        endpoints = tuple(
-            dict.fromkeys(
-                (
-                    view.factor_stop
-                    for view in plan.endpoint_views
-                    if view.factor_id == factor.factor_id
-                    and view.factor_stop is not None
+        first_by_group: dict[str, tuple[int, object, object, int, int]] = {}
+        for candidate in candidates:
+            group_id = candidate[1].group_id
+            first_by_group.setdefault(group_id, candidate)
+
+        slot_count = max(1, len(self.install_graph_states))
+        selected = sorted(
+            first_by_group.values(),
+            key=lambda item: (
+                self._planned_install_attempts_by_group.get(item[1].group_id, 0),
+                item[0],
+            ),
+        )[:slot_count]
+
+        groups: list[str] = []
+        rows: list[int] = []
+        sources: list[int] = []
+        stops: list[int] = []
+        endpoint_rows: list[list[int]] = []
+        for row, plan, factor, _prefix, _extend in selected:
+            endpoints = tuple(
+                dict.fromkeys(
+                    (
+                        view.factor_stop
+                        for view in plan.endpoint_views
+                        if view.factor_id == factor.factor_id
+                        and view.factor_stop is not None
+                    )
                 )
+            ) or (factor.stop,)
+            groups.append(plan.group_id)
+            rows.append(row)
+            sources.append(int(factor.source))
+            stops.append(int(factor.stop))
+            endpoint_rows.append([int(endpoint) for endpoint in endpoints])
+            self._planned_install_attempts_by_group[plan.group_id] = (
+                self._planned_install_attempts_by_group.get(plan.group_id, 0) + 1
             )
-        ) or (factor.stop,)
-        forward_batch.convreplay_capture_group = plan.group_id
-        forward_batch.convreplay_capture_source = factor.source
-        forward_batch.convreplay_capture_stop = factor.stop
-        forward_batch.convreplay_capture_endpoints = list(endpoints)
-        forward_batch.convreplay_capture_row = row
-        self._planned_install_attempts += 1
+
+        forward_batch.convreplay_capture_group = groups[0]
+        forward_batch.convreplay_capture_source = sources[0]
+        forward_batch.convreplay_capture_stop = stops[0]
+        forward_batch.convreplay_capture_endpoints = endpoint_rows[0]
+        forward_batch.convreplay_capture_row = rows[0]
+        forward_batch.convreplay_capture_groups = groups
+        forward_batch.convreplay_capture_rows = rows
+        forward_batch.convreplay_capture_sources = sources
+        forward_batch.convreplay_capture_stops = stops
+        forward_batch.convreplay_capture_endpoint_rows = endpoint_rows
+        self._planned_install_attempts += len(selected)
         self._planned_install_inflight = True
+        row, plan, factor, prefix, extend = selected[0]
         logger.info(
             "ConvReplay planned natural install begin plan=%s "
             "group=%s source=%d stop=%d endpoints=%s row=%d/%d "
-            "prefix=%d extend=%d eligible_rows=%d",
+            "prefix=%d extend=%d eligible_rows=%d selected=%s",
             plan.plan_id,
             plan.group_id,
             factor.source,
@@ -433,6 +480,7 @@ class ReplaySSMConvReplayRuntimeManager:
             prefix,
             extend,
             len({item[0] for item in candidates}),
+            tuple(groups),
         )
 
     def _maybe_capture_planned_state(self, forward_batch) -> None:
@@ -1078,7 +1126,7 @@ class ReplaySSMConvReplayRuntimeManager:
         Factor or materialized-State views alive would let natural routing bind a
         producer request to an endpoint whose Full-KV coverage no longer exists.
         """
-        if self._pending_graph_install is not None:
+        if self._pending_graph_installs:
             raise RuntimeError("cannot flush during a pending ConvReplay install")
 
         retired = 0
@@ -1528,13 +1576,194 @@ class ReplaySSMConvReplayRuntimeManager:
                 torch.cuda.current_stream(device=cache.temporal.device).cuda_stream,
             )
 
+    def _begin_selected_captures(self, forward_batch) -> None:
+        source = forward_batch.convreplay_capture_source
+        stop = forward_batch.convreplay_capture_stop
+        if source is None or stop is None:
+            return
+
+        groups = getattr(forward_batch, "convreplay_capture_groups", None) or [group]
+        rows = getattr(forward_batch, "convreplay_capture_rows", None) or [0]
+        sources = getattr(forward_batch, "convreplay_capture_sources", None) or [
+            source
+        ]
+        stops = getattr(forward_batch, "convreplay_capture_stops", None) or [stop]
+        endpoint_rows = getattr(
+            forward_batch, "convreplay_capture_endpoint_rows", None
+        ) or [()]
+        if not (
+            len(groups) == len(rows)
+            == len(sources)
+            == len(stops)
+            == len(endpoint_rows)
+        ):
+            raise RuntimeError("ConvReplay mixed capture rows are not aligned")
+
+        profile = getattr(forward_batch, "convreplay_profile_capture", False)
+        profile_cpu_started = time.perf_counter() if profile else None
+        profile_gpu_started = (
+            torch.cuda.Event(enable_timing=True) if profile else None
+        )
+        if profile_gpu_started is not None:
+            profile_gpu_started.record()
+
+        cache = self.model_runner.req_to_token_pool.mamba_pool.mamba_cache
+        layers, _slots, heads, head_dim, _columns = cache.temporal.shape
+        conv_dim, window = cache.conv[0].shape[-2:]
+        spec = ReplaySSMConvReplayTensorSpec(
+            layers=int(layers),
+            conv_dim=int(conv_dim),
+            heads_v=int(heads),
+            head_dim=int(head_dim),
+            conv_window=int(window),
+            beta_dtype=torch.float32,
+        )
+        base_namespace = (
+            f"convreplay-runtime-tp{self.model_runner.server_args.tp_size}"
+        )
+        for group in groups:
+            self._touch_group(group)
+
+        graph_states = iter(self.install_graph_states)
+        scatter_graphs = iter(self._install_scatter_graphs)
+        for row, group, source, stop, endpoints in zip(
+            rows, groups, sources, stops, endpoint_rows
+        ):
+            row, source, stop = int(row), int(source), int(stop)
+            prefix, extend = self._request_lengths(forward_batch, row)
+            span = stop - source
+            if source < prefix or stop > prefix + extend or not 0 < span <= extend:
+                raise ValueError("ConvReplay Factor span is outside the active suffix")
+
+            state = next(graph_states, None)
+            scatter_graph = next(scatter_graphs, None)
+            route = self._route_key(group, source)
+            if (
+                state is None
+                or span > state.max_tokens
+                or route not in self._states
+                or route not in self._state_replica_refs
+            ):
+                continue
+            state_ref = self._state_replica_refs[route]
+            namespace = self._capture_namespace(base_namespace, group)
+            source_node = (
+                f"state-{source}" if group is None else f"group-{group}:state-{source}"
+            )
+            stop_node = (
+                f"state-{stop}" if group is None else f"group-{group}:state-{stop}"
+            )
+            descriptor = ReplaySSMConvReplayFactorDescriptor(
+                source=ReplaySSMLogicalNodeId(namespace, source_node, source),
+                stop=ReplaySSMLogicalNodeId(namespace, stop_node, stop),
+            )
+            self._retire_factor_family(
+                pool=self.shared_factor_pool,
+                group=group,
+                source=source,
+                stop=stop,
+            )
+
+            ref = None
+            while True:
+                try:
+                    ref = self.shared_factor_pool.reserve(descriptor)
+                    break
+                except ValueError:
+                    break
+                except RuntimeError:
+                    if not self._evict_coldest_group(exclude=group):
+                        break
+            if ref is None:
+                continue
+
+            slots = [self.shared_factor_pool.page_slot(page) for page in ref.pages]
+            gate_slots = [
+                self.shared_factor_pool.gate_slot(page) for page in ref.pages
+            ]
+            capture_offset = self._capture_row_start(forward_batch, row)
+            capture_offset += source - prefix
+            state.prepare(
+                valid_tokens=span,
+                destination_slots=slots,
+                gate_destination_slots=gate_slots,
+                generation=ref.pages[0].generation,
+                source_state_slot=self.materialized_state_pool.storage_index(
+                    state_ref
+                ),
+                capture_offset=capture_offset,
+            )
+            requested_endpoints = tuple(
+                int(endpoint) for endpoint in (endpoints or ())
+            )
+            published_endpoints = tuple(
+                dict.fromkeys((*requested_endpoints, stop))
+            )
+            pending = _PendingConvReplayGraphInstall(
+                group=group,
+                source=source,
+                stop=stop,
+                endpoints=published_endpoints,
+                materialize_endpoints=requested_endpoints,
+                ref=ref,
+                profile_cpu_started=profile_cpu_started,
+                profile_gpu_started=profile_gpu_started,
+                state=state,
+                scatter_graph=scatter_graph,
+            )
+            self._pending_graph_installs.append(pending)
+            logger.info(
+                "ConvReplay span capture begin source=%d stop=%d "
+                "session=False install_path=bcg_eager_seam row=%d/%d "
+                "flattened_offset=%d",
+                source,
+                stop,
+                row,
+                forward_batch.batch_size,
+                capture_offset,
+            )
+
+        if self._pending_graph_installs:
+            self._pending_graph_install = self._pending_graph_installs[0]
+            return
+        if forward_batch.batch_size != 1:
+            return
+
+        first_span = int(stops[0]) - int(sources[0])
+        pool = ReplaySSMConvReplayPhysicalFactorPool(
+            page_capacity=(first_span + spec.page_tokens - 1) // spec.page_tokens,
+            spec=spec,
+            device=cache.temporal.device,
+        )
+        namespace = self._capture_namespace(base_namespace, groups[0])
+        source_node = (
+            f"state-{sources[0]}"
+            if groups[0] is None
+            else f"group-{groups[0]}:state-{sources[0]}"
+        )
+        stop_node = (
+            f"state-{stops[0]}"
+            if groups[0] is None
+            else f"group-{groups[0]}:state-{stops[0]}"
+        )
+        descriptor = ReplaySSMConvReplayFactorDescriptor(
+            source=ReplaySSMLogicalNodeId(namespace, source_node, int(sources[0])),
+            stop=ReplaySSMLogicalNodeId(namespace, stop_node, int(stops[0])),
+        )
+        forward_batch.convreplay_capture_session = (
+            ReplaySSMConvReplayLiveCaptureSession(pool=pool, descriptor=descriptor)
+        )
+        forward_batch.convreplay_capture_session.profile_cpu_started = (
+            profile_cpu_started
+        )
+        forward_batch.convreplay_capture_session.profile_gpu_started = (
+            profile_gpu_started
+        )
+
     def begin_capture(self, forward_batch) -> None:
         self._capture_matched_prefix_state(forward_batch)
         self._maybe_capture_planned_state(forward_batch)
         self._maybe_begin_planned_capture(forward_batch)
-        source = forward_batch.convreplay_capture_source
-        stop = forward_batch.convreplay_capture_stop
-        group = getattr(forward_batch, "convreplay_capture_group", None)
         audit_endpoint = None
         audit_prefix_len = 0
         if forward_batch.convreplay_payload_audit:
@@ -1548,147 +1777,13 @@ class ReplaySSMConvReplayRuntimeManager:
             if audit_endpoint is None and forward_batch.batch_size == 1:
                 audit_endpoint = int(forward_batch.extend_seq_lens[0])
         self.begin_native_payload_audit(audit_endpoint, audit_prefix_len)
-        if source is None or stop is None:
-            return
-        row = getattr(forward_batch, "convreplay_capture_row", None)
-        if row is None:
-            if forward_batch.batch_size != 1:
-                raise RuntimeError("ConvReplay span capture requires one request")
-            row = 0
-        prefix, extend = self._request_lengths(forward_batch, int(row))
-        if source < prefix or stop > prefix + extend or stop - source > extend:
-            raise ValueError("ConvReplay Factor span is outside the active suffix")
-        # Staging kernels index the flattened extend tensor, not the absolute
-        # request. Include the selected row's start in that flattened tensor.
-        capture_offset = self._capture_row_start(forward_batch, int(row))
-        capture_offset += int(source) - prefix
-        profile = getattr(forward_batch, "convreplay_profile_capture", False)
-        profile_cpu_started = time.perf_counter() if profile else None
-        profile_gpu_started = (
-            torch.cuda.Event(enable_timing=True) if profile else None
-        )
-        if profile_gpu_started is not None:
-            profile_gpu_started.record()
-        cache = self.model_runner.req_to_token_pool.mamba_pool.mamba_cache
-        layers, _slots, heads, head_dim, _k = cache.temporal.shape
-        conv_dim, window = cache.conv[0].shape[-2:]
-        span = int(stop) - int(source)
-        if span <= 0:
-            raise ValueError("ConvReplay capture stop must follow its source")
-        spec = ReplaySSMConvReplayTensorSpec(
-            layers=int(layers),
-            conv_dim=int(conv_dim),
-            heads_v=int(heads),
-            head_dim=int(head_dim),
-            conv_window=int(window),
-            beta_dtype=torch.float32,
-        )
-        pool = ReplaySSMConvReplayPhysicalFactorPool(
-            page_capacity=(span + spec.page_tokens - 1) // spec.page_tokens,
-            spec=spec,
-            device=cache.temporal.device,
-        )
-        base_namespace = (
-            f"convreplay-runtime-tp{self.model_runner.server_args.tp_size}"
-        )
-        namespace = self._capture_namespace(base_namespace, group)
-        source_node_id = (
-            f"state-{source}" if group is None else f"group-{group}:state-{source}"
-        )
-        stop_node_id = f"state-{stop}" if group is None else f"group-{group}:state-{stop}"
-        descriptor = ReplaySSMConvReplayFactorDescriptor(
-            source=ReplaySSMLogicalNodeId(namespace, source_node_id, int(source)),
-            stop=ReplaySSMLogicalNodeId(namespace, stop_node_id, int(stop)),
-        )
-        if (
-            self.install_graph_state is not None
-            and span <= self.install_graph_state.max_tokens
-            and self._route_key(group, int(source)) in self._states
-            and self._pending_graph_install is None
-        ):
-            route = self._route_key(group, int(source))
-            state_ref = self._state_replica_refs.get(route)
-            if state_ref is None:
-                raise RuntimeError("ConvReplay install source State has no owner")
-            self._retire_factor_family(
-                pool=self.shared_factor_pool,
-                group=group,
-                source=int(source),
-                stop=int(stop),
-            )
-            ref = None
-            while True:
-                try:
-                    ref = self.shared_factor_pool.reserve(descriptor)
-                    break
-                except ValueError:
-                    break
-                except RuntimeError:
-                    if not self._evict_coldest_group(exclude=group):
-                        break
-            if ref is not None:
-                slots = [
-                    self.shared_factor_pool.page_slot(page) for page in ref.pages
-                ]
-                gate_slots = [
-                    self.shared_factor_pool.gate_slot(page) for page in ref.pages
-                ]
-                self.install_graph_state.prepare(
-                    valid_tokens=span,
-                    destination_slots=slots,
-                    gate_destination_slots=gate_slots,
-                    generation=ref.pages[0].generation,
-                    source_state_slot=self.materialized_state_pool.storage_index(
-                        state_ref
-                    ),
-                    capture_offset=capture_offset,
-                )
-                requested_endpoints = tuple(
-                    int(endpoint)
-                    for endpoint in (
-                        forward_batch.convreplay_capture_endpoints or ()
-                    )
-                )
-                endpoints = tuple(dict.fromkeys((*requested_endpoints, int(stop))))
-                self._pending_graph_install = _PendingConvReplayGraphInstall(
-                    group=group,
-                    source=int(source),
-                    stop=int(stop),
-                    endpoints=endpoints,
-                    materialize_endpoints=requested_endpoints,
-                    ref=ref,
-                    profile_cpu_started=profile_cpu_started,
-                    profile_gpu_started=profile_gpu_started,
-                )
-                logger.info(
-                    "ConvReplay span capture begin source=%d stop=%d "
-                    "session=False install_path=bcg_eager_seam",
-                    source,
-                    stop,
-                )
-                return
-        forward_batch.convreplay_capture_session = (
-            ReplaySSMConvReplayLiveCaptureSession(
-                pool=pool,
-                descriptor=descriptor,
-            )
-        )
-        forward_batch.convreplay_capture_session.profile_cpu_started = (
-            profile_cpu_started
-        )
-        forward_batch.convreplay_capture_session.profile_gpu_started = (
-            profile_gpu_started
-        )
-        logger.info(
-            "ConvReplay span capture begin source=%d stop=%d session=%s",
-            source,
-            stop,
-            forward_batch.convreplay_capture_session is not None,
-        )
+        self._begin_selected_captures(forward_batch)
 
     def capture(self, forward_batch) -> None:
-        pending = self._pending_graph_install
-        if pending is not None:
+        pendings = list(self._pending_graph_installs)
+        self._pending_graph_installs.clear()
+        self._pending_graph_install = None
+        for pending in pendings:
             self._finish_graph_install(forward_batch, pending)
 
         session = forward_batch.convreplay_capture_session
@@ -1900,15 +1995,10 @@ class ReplaySSMConvReplayRuntimeManager:
         forward_batch,
         pending: _PendingConvReplayGraphInstall,
     ) -> None:
-        state = self.install_graph_state
+        state = pending.state or self.install_graph_state
         pool = self.shared_factor_pool
         if state is None or pool is None:
             raise RuntimeError("ConvReplay Graph install storage is unavailable")
-        if (
-            int(forward_batch.convreplay_capture_source) != pending.source
-            or int(forward_batch.convreplay_capture_stop) != pending.stop
-        ):
-            raise RuntimeError("ConvReplay pending Graph install does not match batch")
 
         forward_finished = (
             torch.cuda.Event(enable_timing=True)
@@ -1929,10 +2019,10 @@ class ReplaySSMConvReplayRuntimeManager:
             forward_finished.record()
         installed = False
         try:
-            if self._install_scatter_graph is None:
+            if pending.scatter_graph is None:
                 install_staging_to_pool(state=state, pool=pool, ref=pending.ref)
             else:
-                self._install_scatter_graph.replay()
+                pending.scatter_graph.replay()
             if scatter_finished is not None:
                 scatter_finished.record()
             self._prewarm_restore_graphs(
@@ -1989,4 +2079,3 @@ class ReplaySSMConvReplayRuntimeManager:
             if not installed and pool.is_live(pending.ref):
                 pool.release_cache(pending.ref)
             state.reset()
-            self._pending_graph_install = None

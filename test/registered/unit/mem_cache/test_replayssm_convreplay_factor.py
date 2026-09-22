@@ -364,6 +364,94 @@ def test_convreplay_prepare_natural_route_keeps_row_family_identity():
     assert custom["convreplay_online_endpoint"] == 576
 
 
+def test_convreplay_mixed_batch_prepares_multiple_factor_rows():
+    temporal = torch.zeros((2, 4, 8, 8, 8), dtype=torch.float32)
+    conv = torch.zeros((2, 4, 8, 3), dtype=torch.bfloat16)
+    runner = SimpleNamespace(
+        server_args=SimpleNamespace(
+            enable_convreplay_install_graph=True,
+            convreplay_factor_pool_pages=8,
+            convreplay_install_max_tokens=32,
+            convreplay_materialized_state_capacity=16,
+            tp_size=1,
+        ),
+        req_to_token_pool=SimpleNamespace(
+            mamba_pool=SimpleNamespace(
+                mamba_cache=SimpleNamespace(temporal=temporal, conv=[conv])
+            )
+        ),
+    )
+    manager = ReplaySSMConvReplayRuntimeManager(runner)
+    plans = {}
+    for row, (group, source, stop) in enumerate(
+        (("group-a", 100, 112), ("group-b", 200, 212))
+    ):
+        temporal[:, row].fill_(float(row + 1))
+        conv[:, row].fill_(float(row + 11))
+        state_ref = manager.materialized_state_pool.capture(active_slot=row)
+        assert state_ref is not None
+        storage = manager.materialized_state_pool.storage_index(state_ref)
+        route = (group, source)
+        manager._states[route] = (
+            manager.materialized_state_pool.temporal[:, storage].detach(),
+            manager.materialized_state_pool.conv[0][:, storage].detach(),
+        )
+        manager._state_replica_refs[route] = state_ref
+        manager.conv_window_pool.publish_state_window_at_state_slot(
+            namespace=f"convreplay-runtime-tp1:group={group}",
+            token_length=source,
+            state_slot_id=state_ref.slot_id,
+            window=manager._states[route][1],
+        )
+        plans[group] = SimpleNamespace(
+            plan_id=f"plan-{group}",
+            group_id=group,
+            factors=(
+                SimpleNamespace(
+                    factor_id=f"factor-{group}",
+                    source=source,
+                    stop=stop,
+                    length=stop - source,
+                ),
+            ),
+            endpoint_views=(),
+        )
+    manager._runtime_plan_catalog.plans = plans
+    batch = SimpleNamespace(
+        convreplay_capture_endpoint=None,
+        convreplay_capture_group="group-a",
+        convreplay_capture_source=100,
+        convreplay_capture_stop=112,
+        convreplay_capture_row=0,
+        convreplay_capture_groups=["group-a", "group-b"],
+        convreplay_capture_rows=[0, 1],
+        convreplay_capture_sources=[100, 200],
+        convreplay_capture_stops=[112, 212],
+        convreplay_capture_endpoint_rows=[[112], [212]],
+        convreplay_capture_endpoints=[112],
+        convreplay_online_groups=["group-a", "group-b"],
+        convreplay_capture_session=None,
+        convreplay_profile_capture=False,
+        convreplay_payload_audit=False,
+        batch_size=2,
+        extend_prefix_lens_cpu=[0, 0],
+        extend_seq_lens=torch.tensor([250, 250], dtype=torch.int32),
+        extend_start_loc=torch.tensor([0, 50], dtype=torch.int32),
+    )
+
+    manager.begin_capture(batch)
+
+    assert len(manager._pending_graph_installs) == 2
+    assert [state.capture_offset.item() for state in manager.install_graph_states[:2]] == [
+        100,
+        250,
+    ]
+    assert [pending.group for pending in manager._pending_graph_installs] == [
+        "group-a",
+        "group-b",
+    ]
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="Triton staging requires CUDA")
 def test_convreplay_install_staging_uses_relative_offset_and_source_slot():
     device = "cuda"

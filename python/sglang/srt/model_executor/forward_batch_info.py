@@ -492,6 +492,11 @@ class ForwardBatch(ForwardBatchDeepSeekMHAMixin):
     convreplay_capture_source: Optional[int] = None
     convreplay_capture_stop: Optional[int] = None
     convreplay_capture_row: Optional[int] = None
+    convreplay_capture_groups: Optional[List[str]] = None
+    convreplay_capture_rows: Optional[List[int]] = None
+    convreplay_capture_sources: Optional[List[int]] = None
+    convreplay_capture_stops: Optional[List[int]] = None
+    convreplay_capture_endpoint_rows: Optional[List[List[int]]] = None
     convreplay_capture_endpoints: Optional[List[int]] = None
     convreplay_compare_endpoint: Optional[int] = None
     convreplay_payload_audit: bool = False

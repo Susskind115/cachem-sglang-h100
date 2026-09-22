@@ -528,6 +528,11 @@ class GDNAttnBackend(MambaAttnBackendBase):
             if convreplay_manager is None
             else convreplay_manager.install_graph_state
         )
+        self.convreplay_install_graph_states = (
+            ()
+            if convreplay_manager is None
+            else tuple(convreplay_manager.install_graph_states)
+        )
 
     def init_forward_metadata(self, forward_batch: ForwardBatch):
         super().init_forward_metadata(forward_batch)
@@ -1172,11 +1177,12 @@ class GDNAttnBackend(MambaAttnBackendBase):
         else:
             has_initial_states = forward_batch.extend_prefix_lens > 0
 
-        if (
-            self.convreplay_install_graph_state is not None
-            and self.convreplay_install_graph_state.prepared
-            and not is_target_verify
-        ):
+        prepared_install_states = [
+            state
+            for state in self.convreplay_install_graph_states
+            if state is not None and state.prepared
+        ]
+        if prepared_install_states and not is_target_verify:
             from sglang.srt.model_executor.gdn_convreplay_install_graph import (
                 capture_convreplay_staging,
             )
@@ -1185,17 +1191,18 @@ class GDNAttnBackend(MambaAttnBackendBase):
             source_conv = self.convreplay_runtime_manager.install_source_conv(
                 layer_index
             )
-            capture_convreplay_staging(
-                raw_mixed_qkv=raw_mixed_qkv,
-                a=a,
-                b=b,
-                a_log=layer.A_log,
-                dt_bias=layer.dt_bias,
-                source_conv=source_conv,
-                source_state_indices=state_cache_indices,
-                layer_index=layer_index,
-                state=self.convreplay_install_graph_state,
-            )
+            for install_state in prepared_install_states:
+                capture_convreplay_staging(
+                    raw_mixed_qkv=raw_mixed_qkv,
+                    a=a,
+                    b=b,
+                    a_log=layer.A_log,
+                    dt_bias=layer.dt_bias,
+                    source_conv=source_conv,
+                    source_state_indices=state_cache_indices,
+                    layer_index=layer_index,
+                    state=install_state,
+                )
             self.convreplay_runtime_manager.record_install_layer_weights(
                 layer_index=layer_index,
                 conv_weights=layer.conv_weights,
