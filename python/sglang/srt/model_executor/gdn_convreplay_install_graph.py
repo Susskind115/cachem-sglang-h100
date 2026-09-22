@@ -132,7 +132,9 @@ def _capture_gates(
     x = a_value.to(tl.float32) + bias_value.to(tl.float32)
     softplus_x = tl.where(x <= 20.0, tl.log(1.0 + tl.exp(x)), x)
     g_value = -tl.exp(a_log_value.to(tl.float32)) * softplus_x
-    beta_value = tl.sigmoid(b_value.to(tl.float32)).to(b.dtype.element_ty)
+    beta_value = tl.sigmoid(b_value.to(tl.float32)).to(
+        staging_beta.dtype.element_ty
+    )
     tl.store(
         staging_g + layer * g_s0 + head * g_s1 + token * g_s2,
         g_value,

@@ -25,6 +25,9 @@ from sglang.srt.model_executor.gdn_convreplay_restore_graph import (
     select_convreplay_restore_bucket,
     split_convreplay_restore_segments,
 )
+from sglang.srt.model_executor.gdn_convreplay_install_graph import (
+    capture_convreplay_staging,
+)
 from sglang.srt.mem_cache.replayssm_convreplay_runtime import (
     ReplaySSMConvReplayRuntimeManager,
 )
@@ -271,33 +274,113 @@ def test_convreplay_runtime_prepares_graph_install_without_live_session():
         ),
     )
     manager = ReplaySSMConvReplayRuntimeManager(runner)
-    manager._states[("group-a", 320)] = (
-        torch.zeros((2, 1, 8, 8), dtype=torch.float32),
-        torch.zeros((2, 8, 3), dtype=torch.bfloat16),
+    temporal[:, 0].fill_(1.0)
+    conv[:, 0].fill_(2.0)
+    dummy_ref = manager.materialized_state_pool.capture(active_slot=0)
+    assert dummy_ref is not None
+    temporal[:, 1].fill_(3.0)
+    conv[:, 1].fill_(4.0)
+    source_ref = manager.materialized_state_pool.capture(active_slot=1)
+    assert source_ref is not None
+    source_storage = manager.materialized_state_pool.storage_index(source_ref)
+    manager._states[("group-a", 384)] = (
+        manager.materialized_state_pool.temporal[:, source_storage].detach(),
+        manager.materialized_state_pool.conv[0][:, source_storage].detach(),
     )
+    manager._state_replica_refs[("group-a", 384)] = source_ref
     manager.conv_window_pool.publish_state_window_at_state_slot(
         namespace="convreplay-runtime-tp1:group=group-a",
-        token_length=320,
-        state_slot_id=1,
-        window=manager._states[("group-a", 320)][1],
+        token_length=384,
+        state_slot_id=source_ref.slot_id,
+        window=manager._states[("group-a", 384)][1],
+    )
+    assert (
+        manager.install_source_conv(1).data_ptr()
+        == manager.materialized_state_pool.conv[0][1].data_ptr()
     )
     batch = SimpleNamespace(
+        convreplay_capture_endpoint=None,
         convreplay_capture_group="group-a",
-        convreplay_capture_source=320,
-        convreplay_capture_stop=337,
+        convreplay_capture_source=384,
+        convreplay_capture_stop=400,
         convreplay_capture_endpoints=None,
         convreplay_capture_session=None,
         convreplay_profile_capture=False,
         convreplay_payload_audit=False,
         batch_size=1,
         extend_prefix_lens_cpu=torch.tensor([320]),
-        extend_seq_lens=torch.tensor([17]),
+        extend_seq_lens=torch.tensor([80]),
     )
     manager.begin_capture(batch)
     assert batch.convreplay_capture_session is None
     assert manager.install_graph_state.prepared
+    assert manager.install_graph_state.capture_offset.item() == 64
+    assert (
+        manager.install_graph_state.source_state_slot.item()
+        == source_storage
+    )
     assert manager._pending_graph_install is not None
-    assert manager._pending_graph_install.ref.token_length == 17
+    assert manager._pending_graph_install.ref.token_length == 16
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="Triton staging requires CUDA")
+def test_convreplay_install_staging_uses_relative_offset_and_source_slot():
+    device = "cuda"
+    spec = ReplaySSMConvReplayTensorSpec(
+        layers=2,
+        conv_dim=8,
+        heads_v=3,
+        head_dim=2,
+        conv_window=3,
+        beta_dtype=torch.float32,
+    )
+    state = ReplaySSMConvReplayInstallGraphState.allocate(
+        spec=spec,
+        max_tokens=16,
+        device=device,
+    )
+    state.prepare(
+        valid_tokens=16,
+        destination_slots=[0],
+        generation=1,
+        source_state_slot=3,
+        capture_offset=64,
+    )
+
+    raw = torch.arange(80 * 8, device=device, dtype=torch.bfloat16).reshape(80, 8)
+    a = torch.randn(80, 3, device=device, dtype=torch.bfloat16)
+    b = torch.randn(80, 3, device=device, dtype=torch.bfloat16)
+    a_log = torch.randn(3, device=device, dtype=torch.float32)
+    dt_bias = torch.randn(3, device=device, dtype=torch.float32)
+    source_conv = torch.arange(5 * 8 * 3, device=device, dtype=torch.bfloat16).reshape(
+        5, 8, 3
+    )
+
+    capture_convreplay_staging(
+        raw_mixed_qkv=raw,
+        a=a,
+        b=b,
+        a_log=a_log,
+        dt_bias=dt_bias,
+        source_conv=source_conv,
+        layer_index=1,
+        state=state,
+    )
+
+    assert torch.equal(state.conv_inputs[1], raw[64:80].t())
+    assert torch.equal(state.base_conv[1], source_conv[3])
+    x = a[64:80].float() + dt_bias
+    softplus = torch.where(
+        x <= 20.0,
+        torch.log1p(torch.exp(x)),
+        x,
+    )
+    expected_g = -torch.exp(a_log) * softplus
+    expected_beta = torch.sigmoid(b[64:80].float())
+    assert torch.allclose(state.factor_g[1].t(), expected_g, atol=1e-6, rtol=1e-5)
+    assert torch.allclose(
+        state.factor_beta[1].t(), expected_beta, atol=1e-6, rtol=1e-5
+    )
 
 
 def test_convreplay_runtime_batches_state_staging_by_endpoint():

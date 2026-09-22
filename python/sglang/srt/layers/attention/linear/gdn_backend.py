@@ -1182,13 +1182,16 @@ class GDNAttnBackend(MambaAttnBackendBase):
             )
 
             layer_index = self.req_to_token_pool.mamba2_layer_index(layer.layer_id)
+            source_conv = self.convreplay_runtime_manager.install_source_conv(
+                layer_index
+            )
             capture_convreplay_staging(
                 raw_mixed_qkv=raw_mixed_qkv,
                 a=a,
                 b=b,
                 a_log=layer.A_log,
                 dt_bias=layer.dt_bias,
-                source_conv=conv_states,
+                source_conv=source_conv,
                 source_state_indices=state_cache_indices,
                 layer_index=layer_index,
                 state=self.convreplay_install_graph_state,

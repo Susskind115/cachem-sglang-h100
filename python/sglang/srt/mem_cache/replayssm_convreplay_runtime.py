@@ -325,6 +325,15 @@ class ReplaySSMConvReplayRuntimeManager:
         self._grouped_conv_bias = torch.stack(bias_rows)
         return self._grouped_conv_weights, self._grouped_conv_bias
 
+    def install_source_conv(self, layer_index: int) -> torch.Tensor:
+        """Return the materialized State Conv pool slice used by install capture."""
+        if self.materialized_state_pool is None:
+            raise RuntimeError("ConvReplay materialized State pool is unavailable")
+        layer_index = int(layer_index)
+        if not 0 <= layer_index < self.materialized_state_pool.conv[0].shape[0]:
+            raise ValueError("ConvReplay install source layer is out of range")
+        return self.materialized_state_pool.conv[0][layer_index]
+
     def _single_request_lengths(self, forward_batch):
         if forward_batch.batch_size != 1 or forward_batch.extend_seq_lens is None:
             return None
@@ -1489,7 +1498,12 @@ class ReplaySSMConvReplayRuntimeManager:
         lengths = self._single_request_lengths(forward_batch)
         if lengths is None:
             raise RuntimeError("ConvReplay span capture requires request lengths")
-        capture_offset = max(0, lengths[0] + lengths[1] - (int(stop) - int(source)))
+        prefix, extend = lengths
+        if source < prefix or stop > prefix + extend or stop - source > extend:
+            raise ValueError("ConvReplay Factor span is outside the active suffix")
+        # Staging kernels index the current extend tensor, not the absolute
+        # request, so this offset must be sequence-relative.
+        capture_offset = int(source) - prefix
         profile = getattr(forward_batch, "convreplay_profile_capture", False)
         profile_cpu_started = time.perf_counter() if profile else None
         profile_gpu_started = (
@@ -1534,6 +1548,10 @@ class ReplaySSMConvReplayRuntimeManager:
             and self._route_key(group, int(source)) in self._states
             and self._pending_graph_install is None
         ):
+            route = self._route_key(group, int(source))
+            state_ref = self._state_replica_refs.get(route)
+            if state_ref is None:
+                raise RuntimeError("ConvReplay install source State has no owner")
             self._retire_factor_family(
                 pool=self.shared_factor_pool,
                 group=group,
@@ -1562,7 +1580,9 @@ class ReplaySSMConvReplayRuntimeManager:
                     destination_slots=slots,
                     gate_destination_slots=gate_slots,
                     generation=ref.pages[0].generation,
-                    source_state_slot=0,
+                    source_state_slot=self.materialized_state_pool.storage_index(
+                        state_ref
+                    ),
                     capture_offset=capture_offset,
                 )
                 requested_endpoints = tuple(
