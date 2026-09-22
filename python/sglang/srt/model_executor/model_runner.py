@@ -999,6 +999,9 @@ class ModelRunner:
         self.decode_cuda_graph_runner = capture.decode.runner
         self.graph_memory_usage = capture.memory_usage
         self.graph_time_usage = capture.time_usage
+        convreplay_manager = getattr(self, "_convreplay_runtime_manager", None)
+        if convreplay_manager is not None:
+            convreplay_manager.maybe_prewarm_canonical_restore_graphs()
 
     def init_routed_experts_capturer(self):
         if self.is_draft_worker:

@@ -306,8 +306,12 @@ class ReplaySSMConvReplayRuntimeManager:
         conv_bias: torch.Tensor | None,
     ) -> None:
         state = self.install_graph_state
-        if state is None or not state.prepared:
+        if state is None:
             return
+        if self.install_weights_complete:
+            return
+        if not 0 <= layer_index < state.spec.layers:
+            raise ValueError("ConvReplay install layer index is out of range")
         if self._install_conv_weights is None:
             self._install_conv_weights = [None] * state.spec.layers
             self._install_conv_bias = [None] * state.spec.layers
@@ -316,6 +320,12 @@ class ReplaySSMConvReplayRuntimeManager:
             raise RuntimeError("ConvReplay install convolution weights changed")
         self._install_conv_weights[layer_index] = conv_weights
         self._install_conv_bias[layer_index] = conv_bias
+
+    @property
+    def install_weights_complete(self) -> bool:
+        return self._install_conv_weights is not None and all(
+            weight is not None for weight in self._install_conv_weights
+        )
 
     def _grouped_install_weights(self) -> tuple[torch.Tensor, torch.Tensor]:
         if self._grouped_conv_weights is not None:
@@ -1227,6 +1237,39 @@ class ReplaySSMConvReplayRuntimeManager:
                 time.perf_counter() - started
             ) * 1000
         return self._restore_graph_library
+
+    def maybe_prewarm_canonical_restore_graphs(self) -> bool:
+        """Prewarm the bounded restore contract during server startup."""
+        if self._restore_graph_canonical_warmed or self.shared_factor_pool is None:
+            return False
+        enabled = getattr(
+            self.model_runner.server_args,
+            "enable_convreplay_restore_graph",
+            False,
+        )
+        if not enabled or not self.install_weights_complete:
+            return False
+        max_tokens = int(
+            self.model_runner.server_args.convreplay_install_max_tokens
+        )
+        library = self._restore_library(self.shared_factor_pool)
+        if library is None:
+            return False
+        started = time.perf_counter()
+        capture_before = library.total_capture_ms
+        library.warm_canonical(max_tokens)
+        self._restore_graph_canonical_warmed = True
+        logger.info(
+            "ConvReplay Restore Graph server warmup canonical=True lengths=%s "
+            "graph_lengths=%s new_capture_ms=%.3f total_capture_ms=%.3f "
+            "wall_ms=%.3f",
+            canonical_convreplay_restore_lengths(max_tokens),
+            library.captured_lengths,
+            library.total_capture_ms - capture_before,
+            library.total_capture_ms,
+            (time.perf_counter() - started) * 1000,
+        )
+        return True
 
     def _prewarm_restore_graphs(
         self,

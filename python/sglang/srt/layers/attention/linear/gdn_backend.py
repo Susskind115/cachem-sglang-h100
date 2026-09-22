@@ -1182,12 +1182,18 @@ class GDNAttnBackend(MambaAttnBackendBase):
             for state in self.convreplay_install_graph_states
             if state is not None and state.prepared
         ]
+        layer_index = self.req_to_token_pool.mamba2_layer_index(layer.layer_id)
+        if not is_target_verify:
+            self.convreplay_runtime_manager.record_install_layer_weights(
+                layer_index=layer_index,
+                conv_weights=layer.conv_weights,
+                conv_bias=layer.bias,
+            )
         if prepared_install_states and not is_target_verify:
             from sglang.srt.model_executor.gdn_convreplay_install_graph import (
                 capture_convreplay_staging,
             )
 
-            layer_index = self.req_to_token_pool.mamba2_layer_index(layer.layer_id)
             source_conv = self.convreplay_runtime_manager.install_source_conv(
                 layer_index
             )
@@ -1203,11 +1209,6 @@ class GDNAttnBackend(MambaAttnBackendBase):
                     layer_index=layer_index,
                     state=install_state,
                 )
-            self.convreplay_runtime_manager.record_install_layer_weights(
-                layer_index=layer_index,
-                conv_weights=layer.conv_weights,
-                conv_bias=layer.bias,
-            )
 
         if forward_batch.convreplay_payload_audit:
             audit_manager = getattr(

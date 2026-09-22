@@ -1045,6 +1045,80 @@ def test_convreplay_runtime_canonical_restore_warm_runs_once():
     ]
 
 
+def test_convreplay_runtime_records_weights_without_pending_install():
+    spec = ReplaySSMConvReplayTensorSpec(
+        layers=2,
+        conv_dim=8,
+        heads_v=4,
+        head_dim=2,
+        beta_dtype=torch.float32,
+    )
+    state = ReplaySSMConvReplayInstallGraphState.allocate(
+        spec=spec,
+        max_tokens=16,
+        device="cpu",
+    )
+    manager = ReplaySSMConvReplayRuntimeManager(
+        SimpleNamespace(server_args=SimpleNamespace())
+    )
+    manager.install_graph_state = state
+
+    manager.record_install_layer_weights(
+        layer_index=1,
+        conv_weights=torch.ones((8, 4)),
+        conv_bias=None,
+    )
+
+    assert not manager.install_weights_complete
+    manager.record_install_layer_weights(
+        layer_index=0,
+        conv_weights=torch.ones((8, 4)),
+        conv_bias=None,
+    )
+    assert manager.install_weights_complete
+
+
+def test_convreplay_startup_prewarm_requires_complete_weights():
+    manager = ReplaySSMConvReplayRuntimeManager(
+        SimpleNamespace(
+            server_args=SimpleNamespace(
+                enable_convreplay_restore_graph=True,
+                convreplay_install_max_tokens=16,
+            )
+        )
+    )
+    manager.shared_factor_pool = object()
+    assert not manager.maybe_prewarm_canonical_restore_graphs()
+
+
+def test_convreplay_startup_prewarm_uses_complete_weights_once():
+    manager = ReplaySSMConvReplayRuntimeManager(
+        SimpleNamespace(
+            server_args=SimpleNamespace(
+                enable_convreplay_restore_graph=True,
+                convreplay_install_max_tokens=16,
+            )
+        )
+    )
+    manager.shared_factor_pool = object()
+    manager._install_conv_weights = [object(), object()]
+    manager._install_conv_bias = [object(), object()]
+    warmed = []
+
+    class Library:
+        captured_lengths = ()
+        total_capture_ms = 0.0
+
+        def warm_canonical(self, max_tokens):
+            warmed.append(max_tokens)
+
+    manager._restore_library = lambda pool: Library()
+
+    assert manager.maybe_prewarm_canonical_restore_graphs()
+    assert not manager.maybe_prewarm_canonical_restore_graphs()
+    assert warmed == [16]
+
+
 def test_convreplay_materialization_separates_logical_binding_and_state_ref():
     class LiveStatePool:
         def __init__(self, live_ref):
