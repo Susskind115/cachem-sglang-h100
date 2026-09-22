@@ -23,6 +23,10 @@ def test_stable_family_creates_factor():
     planner = ConvReplayOnlinePlanner()
     _family, envelope = observe_stable_family(planner)
     assert envelope.plans[0].factors
+    assert [(view.endpoint, view.suffix_tokens) for view in envelope.plans[0].endpoint_views] == [
+        (576, 64),
+        (512, 128),
+    ]
 
 
 def test_state_only_mode_suppresses_factors():

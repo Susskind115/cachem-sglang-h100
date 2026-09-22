@@ -199,10 +199,11 @@ class ConvReplayOnlinePlanner:
             if factor:
                 # Keep a State fallback so the first arrival after Factor
                 # promotion can bind the source prefix and install the Factor.
+                state_suffix_tokens = endpoint + suffix_tokens - source
                 views.append(
                     ConvReplayEndpointView(
                         endpoint=source,
-                        suffix_tokens=suffix_tokens,
+                        suffix_tokens=state_suffix_tokens,
                         route_method=RouteMethod.MATERIALIZED_STATE,
                         source_state=source,
                         factor_id=None,
