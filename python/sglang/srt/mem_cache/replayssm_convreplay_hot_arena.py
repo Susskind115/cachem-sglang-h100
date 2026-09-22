@@ -10,11 +10,30 @@ import torch
 STATE_HOT_FRAMES = 8
 
 
+def state_hot_frame_count(spec) -> int:
+    """Return the aligned Factor-frame count that can hold one State."""
+    frame_bytes = (
+        spec.layers
+        * spec.conv_dim
+        * spec.page_tokens
+        * spec.conv_dtype.itemsize
+    )
+    state_bytes = (
+        spec.layers
+        * spec.heads_v
+        * spec.head_dim
+        * spec.head_dim
+        * spec.gate_dtype.itemsize
+    )
+    return max(1, (state_bytes + frame_bytes - 1) // frame_bytes)
+
+
 @dataclass(frozen=True)
 class ReplaySSMConvReplayHotArenaReport:
     frame_capacity: int
     frame_bytes: int
     state_capacity: int
+    state_frames: int
     reserved_hot_frames: int
     free_hot_frames: int
     reserved_state_slots: int
@@ -26,9 +45,9 @@ class ReplaySSMConvReplayHotArenaReport:
 class ReplaySSMConvReplayHotArena:
     """Fixed-address typed views over one dominant-payload byte arena.
 
-    State temporal occupies one aligned group of eight hot frames. Factor
-    conv_inputs pages occupy individual hot frames. A frame is never owned by
-    both representations at the same time.
+    State temporal occupies one aligned group of hot frames sized from the
+    model geometry. Factor conv_inputs pages occupy individual hot frames. A
+    frame is never owned by both representations at the same time.
     """
 
     def __init__(
@@ -39,22 +58,10 @@ class ReplaySSMConvReplayHotArena:
         device: torch.device | str,
         protected_state_slots: int | None = None,
     ) -> None:
-        if frame_capacity % STATE_HOT_FRAMES or frame_capacity < STATE_HOT_FRAMES:
-            raise ValueError(
-                "HotArena frame capacity must be a positive multiple of eight"
-            )
+        if frame_capacity < 1:
+            raise ValueError("HotArena frame capacity must be positive")
         self.spec = spec
         self.frame_capacity = frame_capacity
-        self.state_capacity = frame_capacity // STATE_HOT_FRAMES
-        self.protected_state_slots = (
-            self.state_capacity
-            if protected_state_slots is None
-            else int(protected_state_slots)
-        )
-        if not 0 <= self.protected_state_slots <= self.state_capacity:
-            raise ValueError(
-                "HotArena protected State capacity is out of range"
-            )
         self.frame_bytes = (
             spec.layers
             * spec.conv_dim
@@ -68,8 +75,15 @@ class ReplaySSMConvReplayHotArena:
             * spec.head_dim
             * spec.gate_dtype.itemsize
         )
-        if STATE_HOT_FRAMES * self.frame_bytes != state_bytes:
-            raise ValueError("HotArena State and Factor payloads are not byte-equal")
+        self.state_frames = state_hot_frame_count(spec)
+        self.state_capacity = frame_capacity // self.state_frames
+        self.protected_state_slots = (
+            self.state_capacity
+            if protected_state_slots is None
+            else int(protected_state_slots)
+        )
+        if not 0 <= self.protected_state_slots <= self.state_capacity:
+            raise ValueError("HotArena protected State capacity is out of range")
         self.backing = torch.empty(
             frame_capacity * self.frame_bytes,
             dtype=torch.uint8,
@@ -107,7 +121,7 @@ class ReplaySSMConvReplayHotArena:
         )
         state_stride = (
             one_state_floats,
-            STATE_HOT_FRAMES * self.frame_bytes // spec.gate_dtype.itemsize,
+            self.state_frames * self.frame_bytes // spec.gate_dtype.itemsize,
             spec.head_dim * spec.head_dim,
             spec.head_dim,
             1,
@@ -154,9 +168,9 @@ class ReplaySSMConvReplayHotArena:
         free_by_group: dict[int, list[int]] = {}
         for frame in range(self.frame_capacity):
             if frame not in self._frame_owners:
-                free_by_group.setdefault(frame // STATE_HOT_FRAMES, []).append(frame)
+                free_by_group.setdefault(frame // self.state_frames, []).append(frame)
         # Fill fragmented State groups before consuming another aligned group.
-        # This preserves as many complete eight-frame State slots as possible.
+        # This preserves as many complete State frame groups as possible.
         free_count = sum(len(frames) for frames in free_by_group.values())
         if count > free_count:
             raise RuntimeError("HotArena has insufficient free Factor frames")
@@ -166,7 +180,7 @@ class ReplaySSMConvReplayHotArena:
             (
                 frames
                 for group, frames in free_by_group.items()
-                if len(frames) != STATE_HOT_FRAMES
+                if len(frames) != self.state_frames
             ),
             key=lambda frames: (len(frames), frames[0]),
         )
@@ -179,7 +193,7 @@ class ReplaySSMConvReplayHotArena:
         if len(selected) < count:
             for group in sorted(free_by_group):
                 frames = free_by_group[group]
-                if len(frames) != STATE_HOT_FRAMES:
+                if len(frames) != self.state_frames:
                     continue
                 if group < self.protected_state_slots:
                     # A complete protected group is still addressable as a
@@ -219,11 +233,12 @@ class ReplaySSMConvReplayHotArena:
     def report(self) -> ReplaySSMConvReplayHotArenaReport:
         reserved_states = sum(
             owner[0] == "state" for owner in self._frame_owners.values()
-        ) // STATE_HOT_FRAMES
+        ) // self.state_frames
         return ReplaySSMConvReplayHotArenaReport(
             frame_capacity=self.frame_capacity,
             frame_bytes=self.frame_bytes,
             state_capacity=self.state_capacity,
+            state_frames=self.state_frames,
             reserved_hot_frames=len(self._frame_owners),
             free_hot_frames=self.frame_capacity - len(self._frame_owners),
             reserved_state_slots=reserved_states,
@@ -235,5 +250,5 @@ class ReplaySSMConvReplayHotArena:
         )
 
     def _state_frames(self, slot_id: int) -> range:
-        start = slot_id * STATE_HOT_FRAMES
-        return range(start, start + STATE_HOT_FRAMES)
+        start = slot_id * self.state_frames
+        return range(start, start + self.state_frames)

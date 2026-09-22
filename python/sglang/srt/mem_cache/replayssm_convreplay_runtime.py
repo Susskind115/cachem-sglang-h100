@@ -22,8 +22,8 @@ from sglang.srt.mem_cache.replayssm_convreplay_conv_window import (
     ReplaySSMConvReplayConvWindowPool,
 )
 from sglang.srt.mem_cache.replayssm_convreplay_hot_arena import (
-    STATE_HOT_FRAMES,
     ReplaySSMConvReplayHotArena,
+    state_hot_frame_count,
 )
 from sglang.srt.mem_cache.replayssm_convreplay_hot_state_store import (
     ReplaySSMConvReplayHotStateStore,
@@ -177,7 +177,7 @@ class ReplaySSMConvReplayRuntimeManager:
             )
             hot_frame_capacity = (
                 int(server_args.convreplay_factor_pool_pages)
-                + STATE_HOT_FRAMES
+                + state_hot_frame_count(spec)
                 * int(server_args.convreplay_materialized_state_capacity)
             )
             self.hot_arena = ReplaySSMConvReplayHotArena(
