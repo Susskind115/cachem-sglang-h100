@@ -86,6 +86,7 @@ class ConvReplayOnlinePlanner:
         self.families: dict[str, _OnlineFamily] = {}
         self._family_by_prompt: dict[str, str] = {}
         self._join_keys: dict[str, list[str]] = {}
+        self.last_event: dict | None = None
 
     @staticmethod
     def _join_key(tokens: list[int]) -> str:
@@ -134,11 +135,16 @@ class ConvReplayOnlinePlanner:
         return family
 
     def _build_plan(self, family: _OnlineFamily) -> ConvReplayRuntimePlan | None:
+        lattice_source = (
+            family.observed_endpoint // STATE_STRIDE
+        ) * STATE_STRIDE
         endpoints = sorted(
             endpoint
             for endpoint in family.state_endpoints
             if endpoint <= family.observed_endpoint
         )
+        if lattice_source > 0 and not endpoints:
+            endpoints = [lattice_source]
         if not endpoints:
             return None
         source = endpoints[-1]
@@ -303,6 +309,22 @@ class ConvReplayOnlinePlanner:
         family.suffix_counts[len(tokens) - endpoint] = (
             family.suffix_counts.get(len(tokens) - endpoint, 0) + 1
         )
+        available_sources = sorted(
+            position
+            for position in family.state_endpoints
+            if position <= family.observed_endpoint
+        )
+        if not available_sources:
+            fallback = (
+                family.observed_endpoint // STATE_STRIDE
+            ) * STATE_STRIDE
+            if fallback > 0:
+                available_sources.append(fallback)
+        self.last_event = {
+            "family_id": family.family_id,
+            "observed_endpoint": family.observed_endpoint,
+            "source": available_sources[-1] if available_sources else 0,
+        }
 
         plans = []
         for candidate in self.families.values():

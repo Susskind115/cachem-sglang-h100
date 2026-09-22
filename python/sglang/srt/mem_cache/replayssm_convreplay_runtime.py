@@ -399,15 +399,98 @@ class ReplaySSMConvReplayRuntimeManager:
             )
             return
 
+    def _capture_matched_prefix_state(self, forward_batch) -> None:
+        """Materialize a matched prefix State before its suffix forward."""
+        endpoint = forward_batch.convreplay_capture_endpoint
+        if endpoint is None:
+            return
+        prefix, extend = self._single_request_lengths(forward_batch) or (0, 0)
+        endpoint = int(endpoint)
+        if endpoint > prefix:
+            raise RuntimeError(
+                f"matched-prefix capture endpoint {endpoint} exceeds prefix {prefix}"
+            )
+        group = getattr(forward_batch, "convreplay_capture_group", None)
+        route = self._route_key(group, endpoint)
+        if route in self._states and route in self._state_replica_refs:
+            forward_batch.convreplay_capture_endpoint = None
+            return
+
+        slot = int(self._forward_slots(forward_batch)[0])
+        state_ref = self.materialized_state_pool.capture(active_slot=slot)
+        if state_ref is None and self._evict_coldest_group(exclude=group):
+            state_ref = self.materialized_state_pool.capture(active_slot=slot)
+        if state_ref is None:
+            raise RuntimeError("ConvReplay matched-prefix State pool is exhausted")
+
+        storage_slot = self.materialized_state_pool.storage_index(state_ref)
+        self._states[route] = (
+            self.materialized_state_pool.temporal[:, storage_slot].detach(),
+            self.materialized_state_pool.conv[0][:, storage_slot].detach(),
+        )
+        self._state_replica_refs[route] = state_ref
+        if self.conv_window_pool is not None:
+            self.conv_window_pool.publish_state_window_at_state_slot(
+                namespace=self._capture_namespace(
+                    self._convreplay_namespace(), group
+                ),
+                token_length=endpoint,
+                state_slot_id=state_ref.slot_id,
+                window=self._states[route][1],
+            )
+        if self.model_runner.req_to_token_pool.mamba_pool.mamba_cache.temporal.is_cuda:
+            ready_event = torch.cuda.Event()
+            ready_event.record()
+            self._state_ready_events[route] = ready_event
+        self._touch_group(group)
+        self.capture_count += 1
+        # The custom endpoint refers to the prefix State, not the post-suffix
+        # State retained by the ordinary capture path.
+        forward_batch.convreplay_capture_endpoint = None
+        logger.info(
+            "ConvReplay matched-prefix State captured endpoint=%d group=%s "
+            "prefix=%d extend=%d slot=%d states=%d",
+            endpoint,
+            route[0],
+            prefix,
+            extend,
+            slot,
+            len(self._states),
+        )
+        self._log_pool_usage("matched_prefix_state_captured")
+
     def maybe_route_request(self, request, prefix_len: int) -> bool:
         custom = getattr(request.sampling_params, "custom_params", None)
         if not isinstance(custom, dict):
-            return False
+            if self._online_planner is None:
+                return False
+            custom = {}
+            request.sampling_params.custom_params = custom
         if custom.get("convreplay_disable_natural_route"):
             return False
         if custom.get("convreplay_restore_endpoint") is not None:
             return False
         input_ids = getattr(request, "origin_input_ids", None)
+        if self._online_planner is not None and input_ids:
+            event = self._online_planner.last_event
+            if event is not None:
+                source = int(event["source"])
+                route = self._route_key(event["family_id"], source)
+                if (
+                    source > 0
+                    and prefix_len >= source
+                    and route not in self._states
+                ):
+                    custom["convreplay_capture_endpoint"] = source
+                    custom["convreplay_capture_group"] = event["family_id"]
+                    logger.info(
+                        "ConvReplay matched-prefix State intent group=%s "
+                        "source=%d prefix=%d",
+                        event["family_id"],
+                        source,
+                        prefix_len,
+                    )
+                    return False
         for plan in self._runtime_plan_catalog.plans.values():
             for view in plan.endpoint_views:
                 if (
@@ -1372,6 +1455,7 @@ class ReplaySSMConvReplayRuntimeManager:
             )
 
     def begin_capture(self, forward_batch) -> None:
+        self._capture_matched_prefix_state(forward_batch)
         self._maybe_capture_planned_state(forward_batch)
         self._maybe_begin_planned_capture(forward_batch)
         source = forward_batch.convreplay_capture_source
