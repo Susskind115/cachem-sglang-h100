@@ -459,6 +459,67 @@ def test_convreplay_mixed_batch_prepares_multiple_factor_rows():
     )
 
 
+def test_convreplay_mixed_batch_captures_matched_prefix_states():
+    temporal = torch.zeros((2, 3, 8, 8, 8), dtype=torch.float32)
+    conv = torch.zeros((2, 3, 8, 3), dtype=torch.bfloat16)
+    runner = SimpleNamespace(
+        server_args=SimpleNamespace(
+            enable_convreplay_install_graph=True,
+            convreplay_factor_pool_pages=8,
+            convreplay_install_max_tokens=32,
+            convreplay_materialized_state_capacity=16,
+            convreplay_mixed_row_capture=True,
+            tp_size=1,
+        ),
+        req_to_token_pool=SimpleNamespace(
+            get_mamba_indices=lambda indices: torch.tensor([0, 1, 2]),
+            translate_mamba_indices=lambda indices: indices,
+            mamba_pool=SimpleNamespace(
+                mamba_cache=SimpleNamespace(temporal=temporal, conv=[conv])
+            )
+        ),
+    )
+    manager = ReplaySSMConvReplayRuntimeManager(runner)
+    for row in range(3):
+        temporal[:, row].fill_(float(row + 1))
+        conv[:, row].fill_(float(row + 11))
+    batch = SimpleNamespace(
+        convreplay_capture_endpoint=None,
+        convreplay_capture_group=None,
+        convreplay_state_capture_rows=[0, 1, 2],
+        convreplay_state_capture_endpoints=[64, 128, 128],
+        convreplay_state_capture_groups=["group-a", "group-b", "group-b"],
+        convreplay_online_groups=["group-a", "group-b", "group-b"],
+        req_pool_indices=torch.tensor([10, 11, 12]),
+        batch_size=3,
+        extend_prefix_lens_cpu=[64, 128, 128],
+        extend_seq_lens=torch.tensor([192, 128, 128], dtype=torch.int32),
+        extend_start_loc=torch.tensor([0, 192, 320], dtype=torch.int32),
+    )
+
+    manager._capture_matched_prefix_state(batch)
+
+    assert set(manager._states) == {("group-a", 64), ("group-b", 128)}
+    assert torch.equal(manager._states[("group-a", 64)][0], temporal[:, 0])
+    assert torch.equal(manager._states[("group-a", 64)][1], conv[:, 0])
+    assert torch.equal(manager._states[("group-b", 128)][0], temporal[:, 1])
+    assert torch.equal(manager._states[("group-b", 128)][1], conv[:, 1])
+    assert (
+        manager._state_replica_refs[("group-a", 64)].slot_id
+        != manager._state_replica_refs[("group-b", 128)].slot_id
+    )
+    assert batch.convreplay_capture_endpoint is None
+    assert batch.convreplay_capture_group is None
+    assert batch.convreplay_state_capture_rows is None
+    assert batch.convreplay_state_capture_endpoints is None
+    assert batch.convreplay_state_capture_groups is None
+    assert manager._matched_state_intent_count == 3
+    assert manager._matched_state_capture_count == 2
+    assert manager._matched_state_duplicate_count == 1
+    assert manager._matched_state_waiting_count == 0
+    assert manager._matched_state_pool_full_count == 0
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="Triton staging requires CUDA")
 def test_convreplay_install_staging_uses_relative_offset_and_source_slot():
     device = "cuda"

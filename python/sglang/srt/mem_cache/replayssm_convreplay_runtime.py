@@ -169,6 +169,11 @@ class ReplaySSMConvReplayRuntimeManager:
         self._planned_install_successes = 0
         self._planned_install_inflight = False
         self._mixed_capture_skips = 0
+        self._matched_state_intent_count = 0
+        self._matched_state_duplicate_count = 0
+        self._matched_state_waiting_count = 0
+        self._matched_state_pool_full_count = 0
+        self._matched_state_capture_count = 0
         self.natural_route_count = 0
         self._install_conv_weights = None
         self._install_conv_bias = None
@@ -530,63 +535,133 @@ class ReplaySSMConvReplayRuntimeManager:
 
     def _capture_matched_prefix_state(self, forward_batch) -> None:
         """Materialize a matched prefix State before its suffix forward."""
-        endpoint = forward_batch.convreplay_capture_endpoint
-        if endpoint is None:
-            return
-        prefix, extend = self._single_request_lengths(forward_batch) or (0, 0)
-        endpoint = int(endpoint)
-        if endpoint > prefix:
-            # Chunked prefill exposes the same request over several forwards.
-            # Keep the request-level intent and wait for the applicable chunk.
-            return
-        group = getattr(forward_batch, "convreplay_capture_group", None)
-        route = self._route_key(group, endpoint)
-        if route in self._states and route in self._state_replica_refs:
-            forward_batch.convreplay_capture_endpoint = None
-            return
-
-        slot = int(self._forward_slots(forward_batch)[0])
-        state_ref = self.materialized_state_pool.capture(active_slot=slot)
-        if state_ref is None and self._evict_coldest_group(exclude=group):
-            state_ref = self.materialized_state_pool.capture(active_slot=slot)
-        if state_ref is None:
-            raise RuntimeError("ConvReplay matched-prefix State pool is exhausted")
-
-        storage_slot = self.materialized_state_pool.storage_index(state_ref)
-        self._states[route] = (
-            self.materialized_state_pool.temporal[:, storage_slot].detach(),
-            self.materialized_state_pool.conv[0][:, storage_slot].detach(),
+        rows = getattr(forward_batch, "convreplay_state_capture_rows", None)
+        endpoints = getattr(
+            forward_batch, "convreplay_state_capture_endpoints", None
         )
-        self._state_replica_refs[route] = state_ref
-        if self.conv_window_pool is not None:
-            self.conv_window_pool.publish_state_window_at_state_slot(
-                namespace=self._capture_namespace(
-                    self._convreplay_namespace(), group
-                ),
-                token_length=endpoint,
-                state_slot_id=state_ref.slot_id,
-                window=self._states[route][1],
+        groups = getattr(forward_batch, "convreplay_state_capture_groups", None)
+        if rows is not None or endpoints is not None or groups is not None:
+            if not (
+                len(rows or ()) == len(endpoints or ())
+                == len(groups or ())
+            ):
+                raise RuntimeError(
+                    "ConvReplay mixed State capture rows are not aligned"
+                )
+            intents = tuple(
+                zip(rows or (), endpoints or (), groups or ())
             )
-        if self.model_runner.req_to_token_pool.mamba_pool.mamba_cache.temporal.is_cuda:
-            ready_event = torch.cuda.Event()
-            ready_event.record()
-            self._state_ready_events[route] = ready_event
-        self._touch_group(group)
-        self.capture_count += 1
-        # The custom endpoint refers to the prefix State, not the post-suffix
-        # State retained by the ordinary capture path.
+        else:
+            endpoint = forward_batch.convreplay_capture_endpoint
+            if endpoint is None:
+                return
+            intents = ((0, int(endpoint), None),)
+
+        if not intents:
+            return
+
+        slots = None
         forward_batch.convreplay_capture_endpoint = None
+        forward_batch.convreplay_capture_group = None
+        forward_batch.convreplay_state_capture_rows = None
+        forward_batch.convreplay_state_capture_endpoints = None
+        forward_batch.convreplay_state_capture_groups = None
+
+        batch_captured = 0
+        batch_duplicate = 0
+        batch_waiting = 0
+        batch_pool_full = 0
+        for row, endpoint, group in intents:
+            self._matched_state_intent_count += 1
+            row, endpoint = int(row), int(endpoint)
+            if not 0 <= row < forward_batch.batch_size:
+                raise ValueError("ConvReplay State capture row is outside the batch")
+            prefix, extend = self._request_lengths(forward_batch, row)
+            if endpoint > prefix:
+                # Chunked prefill exposes the same request over several forwards.
+                # Keep the request-level intent and wait for the applicable chunk.
+                self._matched_state_waiting_count += 1
+                batch_waiting += 1
+                continue
+
+            route = self._route_key(group, endpoint)
+            if route in self._states and route in self._state_replica_refs:
+                self._matched_state_duplicate_count += 1
+                batch_duplicate += 1
+                continue
+
+            if slots is None:
+                # Graph metadata can be a reused static view shorter than the
+                # real mixed batch. Resolve producer slots from request rows.
+                slots = self._restore_slots(forward_batch)
+            slot = int(slots[row])
+            state_ref = self.materialized_state_pool.capture(active_slot=slot)
+            if state_ref is None and self._evict_coldest_group(exclude=group):
+                state_ref = self.materialized_state_pool.capture(active_slot=slot)
+            if state_ref is None:
+                self._matched_state_pool_full_count += 1
+                batch_pool_full += 1
+                logger.warning(
+                    "ConvReplay matched-prefix State pool full endpoint=%d "
+                    "group=%s row=%d",
+                    endpoint,
+                    route[0],
+                    row,
+                )
+                continue
+
+            storage_slot = self.materialized_state_pool.storage_index(state_ref)
+            self._states[route] = (
+                self.materialized_state_pool.temporal[:, storage_slot].detach(),
+                self.materialized_state_pool.conv[0][:, storage_slot].detach(),
+            )
+            self._state_replica_refs[route] = state_ref
+            if self.conv_window_pool is not None:
+                self.conv_window_pool.publish_state_window_at_state_slot(
+                    namespace=self._capture_namespace(
+                        self._convreplay_namespace(), group
+                    ),
+                    token_length=endpoint,
+                    state_slot_id=state_ref.slot_id,
+                    window=self._states[route][1],
+                )
+            if (
+                self.model_runner.req_to_token_pool.mamba_pool.mamba_cache.temporal.is_cuda
+            ):
+                ready_event = torch.cuda.Event()
+                ready_event.record()
+                self._state_ready_events[route] = ready_event
+            self._touch_group(group)
+            self.capture_count += 1
+            self._matched_state_capture_count += 1
+            batch_captured += 1
+            logger.info(
+                "ConvReplay matched-prefix State captured endpoint=%d group=%s "
+                "row=%d prefix=%d extend=%d slot=%d states=%d",
+                endpoint,
+                route[0],
+                row,
+                prefix,
+                extend,
+                slot,
+                len(self._states),
+            )
+            self._log_pool_usage("matched_prefix_state_captured")
+
         logger.info(
-            "ConvReplay matched-prefix State captured endpoint=%d group=%s "
-            "prefix=%d extend=%d slot=%d states=%d",
-            endpoint,
-            route[0],
-            prefix,
-            extend,
-            slot,
-            len(self._states),
+            "ConvReplay matched-prefix State batch intents=%d captured=%d "
+            "duplicate=%d waiting=%d pool_full=%d totals=%d/%d/%d/%d/%d",
+            len(intents),
+            batch_captured,
+            batch_duplicate,
+            batch_waiting,
+            batch_pool_full,
+            self._matched_state_intent_count,
+            self._matched_state_capture_count,
+            self._matched_state_duplicate_count,
+            self._matched_state_waiting_count,
+            self._matched_state_pool_full_count,
         )
-        self._log_pool_usage("matched_prefix_state_captured")
 
     def maybe_route_request(self, request, prefix_len: int) -> bool:
         custom = getattr(request.sampling_params, "custom_params", None)

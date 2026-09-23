@@ -486,6 +486,9 @@ class ForwardBatch(ForwardBatchDeepSeekMHAMixin):
     replayssm_prefix_restore_requests: Optional[List[Any]] = None
     convreplay_capture_endpoint: Optional[int] = None
     convreplay_capture_group: Optional[str] = None
+    convreplay_state_capture_rows: Optional[List[int]] = None
+    convreplay_state_capture_endpoints: Optional[List[int]] = None
+    convreplay_state_capture_groups: Optional[List[str]] = None
     convreplay_online_groups: Optional[List[Optional[str]]] = None
     convreplay_restore_endpoints: Optional[List[Optional[int]]] = None
     convreplay_restore_groups: Optional[List[Optional[str]]] = None
@@ -940,6 +943,9 @@ class ForwardBatch(ForwardBatchDeepSeekMHAMixin):
         convreplay_restore_endpoints: list[Optional[int]] = []
         convreplay_restore_groups: list[Optional[str]] = []
         convreplay_online_groups: list[Optional[str]] = []
+        convreplay_state_capture_rows: list[int] = []
+        convreplay_state_capture_endpoints: list[int] = []
+        convreplay_state_capture_groups: list[str] = []
         for req in batch.reqs:
             custom = req.sampling_params.custom_params
             if not isinstance(custom, dict):
@@ -959,6 +965,12 @@ class ForwardBatch(ForwardBatchDeepSeekMHAMixin):
             convreplay_online_groups.append(
                 str(online_group) if online_group is not None else None
             )
+            state_endpoint = custom.get("convreplay_capture_endpoint")
+            state_group = custom.get("convreplay_capture_group")
+            if state_endpoint is not None and state_group is not None:
+                convreplay_state_capture_rows.append(len(convreplay_online_groups) - 1)
+                convreplay_state_capture_endpoints.append(int(state_endpoint))
+                convreplay_state_capture_groups.append(str(state_group))
 
         ret = cls(
             # Required core inputs
@@ -1040,6 +1052,21 @@ class ForwardBatch(ForwardBatchDeepSeekMHAMixin):
                     is not None
                 ),
                 None,
+            ),
+            convreplay_state_capture_rows=(
+                convreplay_state_capture_rows
+                if convreplay_state_capture_rows
+                else None
+            ),
+            convreplay_state_capture_endpoints=(
+                convreplay_state_capture_endpoints
+                if convreplay_state_capture_endpoints
+                else None
+            ),
+            convreplay_state_capture_groups=(
+                convreplay_state_capture_groups
+                if convreplay_state_capture_groups
+                else None
             ),
             convreplay_restore_endpoints=(
                 convreplay_restore_endpoints
