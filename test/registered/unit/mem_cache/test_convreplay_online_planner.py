@@ -35,3 +35,28 @@ def test_state_only_mode_suppresses_factors():
     assert family.observed_endpoint == 576
     assert not envelope.plans[0].factors
     assert envelope.plans[0].selected_lattice_states
+
+
+def test_unified_policy_promotes_factor_after_stabilization():
+    planner = ConvReplayOnlinePlanner(policy="unified")
+    family, envelope = observe_stable_family(planner)
+    assert family.observed_endpoint == 576
+    plan = next(item for item in envelope.plans if item.group_id == family.family_id)
+    assert plan.objective_mode == "strict-online-unified"
+    assert plan.factors
+    assert all(
+        view.factor_stop is None
+        or view.factor_stop <= plan.factors[0].stop
+        for view in plan.endpoint_views
+    )
+
+
+def test_unified_state_only_mode_suppresses_factors():
+    planner = ConvReplayOnlinePlanner(
+        enable_factors=False,
+        policy="unified",
+    )
+    family, envelope = observe_stable_family(planner)
+    plan = next(item for item in envelope.plans if item.group_id == family.family_id)
+    assert plan.selected_lattice_states
+    assert not plan.factors

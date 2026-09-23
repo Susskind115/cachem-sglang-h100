@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import hashlib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from sglang.srt.mem_cache.convreplay_runtime_plan import (
     ARM_C_PAGE_TOKENS,
@@ -23,6 +23,16 @@ from sglang.srt.mem_cache.convreplay_runtime_plan import (
     RouteMethod,
     StatePromotionPolicy,
     stable_plan_id,
+)
+from sglang.srt.mem_cache.convreplay_unified_value import (
+    FamilyPlanInput,
+    LayoutOption,
+    RESTORE_CURVE,
+    UnifiedFamilyStats,
+    UnifiedPlannerConfig,
+    UnifiedRuntimeFamily,
+    UnifiedValuePlanner,
+    allocate_options_globally,
 )
 
 
@@ -61,6 +71,7 @@ class _OnlineFamily:
     exact_repeat_count: int = 0
     state_endpoints: set[int] = field(default_factory=set)
     suffix_counts: dict[int, int] = field(default_factory=dict)
+    endpoint_suffix_counts: dict[tuple[int, int], int] = field(default_factory=dict)
     observed_endpoint: int = 0
     consumer_floor: int | None = None
     endpoint_stable_streak: int = 0
@@ -81,7 +92,11 @@ class ConvReplayOnlinePlanner:
     """
 
     def __init__(
-        self, *, max_families: int = 96, enable_factors: bool = True
+        self,
+        *,
+        max_families: int = 96,
+        enable_factors: bool = True,
+        policy: str = "conservative",
     ):
         self.max_families = max_families
         self.enable_factors = enable_factors
@@ -90,6 +105,28 @@ class ConvReplayOnlinePlanner:
         self._family_by_prompt: dict[str, str] = {}
         self._join_keys: dict[str, list[str]] = {}
         self.last_event: dict | None = None
+        self._unified_options_cache: dict[str, list[LayoutOption]] = {}
+        self._unified_plan_cache: dict[
+            tuple[str, tuple[int, ...], tuple[tuple[int, int, int], ...]],
+            ConvReplayRuntimePlan,
+        ] = {}
+        if policy not in ("conservative", "unified"):
+            raise ValueError(f"unknown online planner policy: {policy}")
+        self.policy = policy
+        self._unified_planner = (
+            UnifiedValuePlanner(
+                restore_table=RESTORE_CURVE,
+                config=UnifiedPlannerConfig(
+                    factor_generation="cross" if enable_factors else "prefix",
+                    global_budget_state_equivalents=max_families,
+                    max_state_count=1 if not enable_factors else 2,
+                    max_state_search_candidates=2,
+                    prior_support_lattices=16,
+                ),
+            )
+            if policy == "unified"
+            else None
+        )
 
     @staticmethod
     def _join_key(tokens: list[int]) -> str:
@@ -264,6 +301,144 @@ class ConvReplayOnlinePlanner:
             cost_table_revision="online-v1",
         )
 
+    def _build_unified_plan(
+        self,
+        family: _OnlineFamily,
+        option: LayoutOption,
+    ) -> ConvReplayRuntimePlan | None:
+        if not option.states:
+            return None
+        anchor = min(option.states)
+        factors: list[ConvReplayFactorSpan] = []
+        factor_by_source: dict[int, object] = {}
+        for item in option.factors:
+            factor_id = f"g{family.family_id}:{item.source}"
+            span = ConvReplayFactorSpan(
+                factor_id=factor_id,
+                source=item.source,
+                stop=item.stop,
+                physical_pages=item.pages,
+            )
+            factors.append(span)
+            factor_by_source[item.source] = (span, item)
+
+        views: list[ConvReplayEndpointView] = []
+        if self.enable_factors:
+            for factor, candidate in factor_by_source.values():
+                covered = {
+                    endpoint
+                    for endpoint, _suffix in family.endpoint_suffix_counts
+                    if factor.source < endpoint <= factor.stop
+                } | set(candidate.logical_stops)
+                for endpoint in sorted(covered):
+                    for (observed_endpoint, suffix), consumers in sorted(
+                        family.endpoint_suffix_counts.items()
+                    ):
+                        if observed_endpoint != endpoint:
+                            continue
+                        if suffix <= 0:
+                            continue
+                        views.append(
+                            ConvReplayEndpointView(
+                                endpoint=endpoint,
+                                suffix_tokens=suffix,
+                                route_method=RouteMethod.CONVREPLAY_THEN_RECOMPUTE,
+                                source_state=factor.source,
+                                factor_id=factor.factor_id,
+                                factor_stop=endpoint,
+                                residual_tokens=0,
+                                expected_consumers=consumers,
+                            )
+                        )
+
+        # State fallback views are keyed by total request length. They let a
+        # request bind a READY source even when its Factor endpoint is absent.
+        for source in sorted(set(option.states)):
+            for (_endpoint, suffix), consumers in sorted(
+                family.endpoint_suffix_counts.items()
+            ):
+                total_tokens = _endpoint + suffix
+                state_suffix = total_tokens - source
+                if state_suffix <= 0:
+                    continue
+                views.append(
+                    ConvReplayEndpointView(
+                        endpoint=source,
+                        suffix_tokens=state_suffix,
+                        route_method=RouteMethod.MATERIALIZED_STATE,
+                        source_state=source,
+                        factor_id=None,
+                        factor_stop=None,
+                        residual_tokens=0,
+                        expected_consumers=consumers,
+                    )
+                )
+
+        # One runtime route is allowed per (endpoint, total-length) pair. Factor
+        # routes take precedence over the State fallback when both are legal.
+        views_by_key = {}
+        for view in views:
+            key = (view.endpoint, view.suffix_tokens)
+            existing = views_by_key.get(key)
+            if existing is None or (
+                view.route_method is RouteMethod.CONVREPLAY_THEN_RECOMPUTE
+                and existing.route_method
+                is not RouteMethod.CONVREPLAY_THEN_RECOMPUTE
+            ):
+                views_by_key[key] = view
+        views = list(views_by_key.values())
+
+        identity_length = min(anchor, len(family.common_prefix))
+        used_memory = len(option.states) + sum(
+            item.pages for item in option.factors
+        ) / ARM_C_PAGES_PER_STATE
+        return ConvReplayRuntimePlan(
+            schema_version=PLAN_SCHEMA_VERSION,
+            plan_id=stable_plan_id(
+                self.generation + 1,
+                family.family_id,
+                "strict-online-unified",
+                option.states,
+                tuple((item.source, item.stop) for item in option.factors),
+            ),
+            generation=self.generation + 1,
+            group_id=family.family_id,
+            prefix_identity=_prefix_hash(family.common_prefix, identity_length),
+            anchor=anchor,
+            objective_mode="strict-online-unified",
+            memory_budget_state_equivalents=float(used_memory),
+            selected_lattice_states=option.states,
+            factors=tuple(factors),
+            endpoint_views=tuple(views),
+            capture_trigger=(
+                CaptureTrigger.NATURAL_PRODUCER
+                if factors
+                else CaptureTrigger.EXPLICIT_PREFLIGHT
+            ),
+            install_timing=(
+                InstallTiming.ON_PRODUCER_PASS
+                if factors
+                else InstallTiming.AFTER_PRODUCER_ACK
+            ),
+            restore_policy=RestorePolicy.DISTINCT_ENDPOINT_ONCE,
+            state_promotion_policy=StatePromotionPolicy.PLANNER_SELECTED_ONLY,
+            retirement_policy=RetirementPolicy.READER_DRAINED_GENERATION,
+            rollback=ConvReplayRollbackLayout(
+                strategy=RollbackStrategy.SAFE_RECOMPUTE,
+                states=option.states,
+                retained_factor_ids=(),
+            ),
+            expected_benefit=ConvReplayExpectedBenefit(
+                objective_mode="strict-online-unified",
+                planned_value_ms=abs(float(option.score_ms)),
+                state_only_value_ms=0.0,
+                gain_ms=max(0.0, -float(option.score_ms)),
+                active_tokens=int(option.layout_active_tokens),
+                restore_once_ms=float(option.restore_ms),
+            ),
+            cost_table_revision="unified-v1-sigma0.1",
+        )
+
     def observe(self, tokens: list[int]) -> ConvReplayPlanEnvelope | None:
         """Observe one arrived request and return an updated plan envelope."""
         prompt_hash = _token_hash(tokens)
@@ -314,6 +489,10 @@ class ConvReplayOnlinePlanner:
         family.suffix_counts[len(tokens) - endpoint] = (
             family.suffix_counts.get(len(tokens) - endpoint, 0) + 1
         )
+        endpoint_suffix = len(tokens) - endpoint
+        family.endpoint_suffix_counts[(endpoint, endpoint_suffix)] = (
+            family.endpoint_suffix_counts.get((endpoint, endpoint_suffix), 0) + 1
+        )
         available_sources = sorted(
             position
             for position in family.state_endpoints
@@ -330,6 +509,143 @@ class ConvReplayOnlinePlanner:
             "observed_endpoint": family.observed_endpoint,
             "source": available_sources[-1] if available_sources else 0,
         }
+
+        if self._unified_planner is not None:
+            family_options = {}
+            for candidate in self.families.values():
+                arrivals = max(1, candidate.request_count)
+                cold_weight = 4.0 / (4.0 + arrivals)
+                input_data = FamilyPlanInput(
+                    family=UnifiedFamilyStats(
+                        family_id=candidate.family_id,
+                        arrivals=arrivals,
+                        endpoint_suffix_counts=candidate.endpoint_suffix_counts,
+                    ),
+                    current_prefix_limit=len(candidate.common_prefix),
+                    native_history=(),
+                    effective_sample_size=float(arrivals),
+                    exploration_score=cold_weight
+                    * (arrivals / (arrivals + 1.0)),
+                    capture_row_available=candidate.family_id
+                    == family.family_id,
+                )
+                is_current = candidate.family_id == family.family_id
+                if is_current:
+                    options = self._unified_planner.build_family_options(
+                        input_data,
+                        UnifiedRuntimeFamily(family_id=candidate.family_id),
+                    )
+                    # Current-family options include producer availability and
+                    # must not be reused after this arrival changes its stats.
+                    self._unified_options_cache.pop(candidate.family_id, None)
+                else:
+                    options = self._unified_options_cache.get(candidate.family_id)
+                    if options is None:
+                        options = self._unified_planner.build_family_options(
+                            input_data,
+                            UnifiedRuntimeFamily(family_id=candidate.family_id),
+                        )
+                        self._unified_options_cache[candidate.family_id] = options
+                if not self.enable_factors:
+                    options = [
+                        LayoutOption(
+                            states=option.states,
+                            factors=(),
+                            resource_state_equivalents=float(
+                                len(option.states)
+                            ),
+                            score_ms=option.score_ms,
+                            baseline_active_tokens=option.baseline_active_tokens,
+                            layout_active_tokens=option.layout_active_tokens,
+                            restore_ms=0.0,
+                            action_cost_ms=option.action_cost_ms,
+                            exploration_bonus_ms=option.exploration_bonus_ms,
+                        )
+                        for option in options
+                    ]
+                empty = LayoutOption(
+                    states=(),
+                    factors=(),
+                    resource_state_equivalents=0.0,
+                    score_ms=0.0,
+                    baseline_active_tokens=0.0,
+                    layout_active_tokens=0.0,
+                    restore_ms=0.0,
+                    action_cost_ms=0.0,
+                    exploration_bonus_ms=0.0,
+                )
+                family_options[candidate.family_id] = options + [empty]
+            allocation = allocate_options_globally(
+                family_options,
+                global_budget_state_equivalents=self.max_families,
+            )
+            plans = []
+            for candidate in self.families.values():
+                option = allocation.get(candidate.family_id)
+                if option is None or not option.states:
+                    continue
+                layout_key = (
+                    candidate.family_id,
+                    tuple(option.states),
+                    tuple(
+                        (item.source, item.stop, item.pages)
+                        for item in option.factors
+                    ),
+                )
+                cached_plan = self._unified_plan_cache.get(layout_key)
+                if candidate.family_id == family.family_id:
+                    # The current family may add endpoint/suffix views without
+                    # changing its State/Factor layout key.
+                    cached_plan = self._build_unified_plan(candidate, option)
+                    self._unified_plan_cache[layout_key] = cached_plan
+                elif cached_plan is None:
+                    cached_plan = self._build_unified_plan(candidate, option)
+                    self._unified_plan_cache[layout_key] = cached_plan
+                if cached_plan is None:
+                    continue
+                generation = self.generation + 1
+                plan = (
+                    cached_plan
+                    if cached_plan.generation == generation
+                    else replace(
+                        cached_plan,
+                        generation=generation,
+                        plan_id=stable_plan_id(
+                            generation,
+                            candidate.family_id,
+                            "strict-online-unified",
+                            option.states,
+                            tuple(
+                                (item.source, item.stop)
+                                for item in option.factors
+                            ),
+                        ),
+                    )
+                )
+                if plan is not None:
+                    plans.append(plan)
+            selected = allocation.get(family.family_id)
+            selected_source = 0
+            if selected is not None:
+                if selected.factors:
+                    selected_source = int(selected.factors[0].source)
+                elif selected.states:
+                    selected_source = int(max(selected.states))
+            self.last_event = {
+                "family_id": family.family_id,
+                "observed_endpoint": family.observed_endpoint,
+                "source": selected_source,
+            }
+            if not plans:
+                return None
+            self.generation += 1
+            envelope = ConvReplayPlanEnvelope(
+                schema_version=PLAN_SCHEMA_VERSION,
+                generation=self.generation,
+                plans=tuple(plans),
+            )
+            envelope.validate()
+            return envelope
 
         plans = []
         for candidate in self.families.values():

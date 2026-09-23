@@ -1,0 +1,760 @@
+"""Shared posterior/value core for strict-online ConvReplay planning."""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from dataclasses import dataclass, field
+from itertools import combinations
+from statistics import median
+from typing import Any, Iterable
+
+from sglang.srt.mem_cache.convreplay_runtime_plan import (
+    ARM_C_PAGE_TOKENS,
+    ARM_C_PAGES_PER_STATE,
+    STATE_LATTICE_STRIDE,
+)
+
+
+PAGE_TOKENS = ARM_C_PAGE_TOKENS
+STATE_RESOURCE_UNITS = ARM_C_PAGES_PER_STATE
+
+BATCH_CURVE = (
+    (512, 138.886847),
+    (1024, 147.309003),
+    (2048, 208.977981),
+    (4096, 291.821251),
+    (8192, 517.722464),
+    (16384, 895.006128),
+)
+
+RESTORE_CURVE = (
+    (16, 0.4845056042075157),
+    (64, 0.7170560091736033),
+    (128, 1.0307583617480568),
+    (256, 1.5834974344280393),
+    (512, 2.3596542771729582),
+    (1025, 5.102950508232666),
+    (4032, 16.313241767983314),
+)
+
+
+def _interpolate(points, x):
+    if x <= points[0][0]:
+        left_x, left_y = points[0]
+        right_x, right_y = points[1]
+        return left_y + (x - left_x) * (right_y - left_y) / (right_x - left_x)
+    if x >= points[-1][0]:
+        left_x, left_y = points[-2]
+        right_x, right_y = points[-1]
+        return right_y + (x - right_x) * (right_y - left_y) / (right_x - left_x)
+    for (left_x, left_y), (right_x, right_y) in zip(points, points[1:]):
+        if left_x <= x <= right_x:
+            fraction = (x - left_x) / (right_x - left_x)
+            return left_y + fraction * (right_y - left_y)
+    raise ValueError(f"value outside interpolation domain: {x}")
+
+
+def batch_ms(active_tokens):
+    return _interpolate(BATCH_CURVE, active_tokens)
+
+
+def restore_ms(_table, tokens):
+    return _interpolate(RESTORE_CURVE, tokens)
+
+
+@dataclass
+class UnifiedFamilyStats:
+    family_id: str
+    arrivals: int
+    endpoint_suffix_counts: dict[tuple[int, int], int]
+
+
+@dataclass(frozen=True)
+class UnifiedPlannerConfig:
+    factor_generation: str = "prefix"
+    global_budget_state_equivalents: int = 96
+    prior_strength: float = 4.0
+    prior_lattice_sigma: float = 0.1
+    max_state_count: int = 3
+    max_state_search_candidates: int = 12
+    max_local_budget_state_equivalents: int = 4
+    state_capture_cost_ms: float = 2.0
+    factor_install_cost_ms_per_page: float = 0.15
+    retire_cost_ms: float = 0.05
+    exploration_bonus_ms: float = 12.0
+    base_future_consumers: float = 1.25
+    illegal_endpoint_penalty_tokens: float = 64.0
+    prior_support_lattices: int = 16
+
+    def __post_init__(self) -> None:
+        if self.factor_generation not in {"prefix", "greedy", "cross"}:
+            raise ValueError("factor_generation must be prefix, greedy, or cross")
+        if self.prior_lattice_sigma <= 0:
+            raise ValueError("prior_lattice_sigma must be positive")
+        if self.max_state_count > self.max_state_search_candidates:
+            raise ValueError("state count cannot exceed search candidates")
+
+
+@dataclass
+class FactorRuntime:
+    source: int
+    stop: int
+    pages: int
+    logical_stops: set[int]
+    ready_position: int
+
+
+@dataclass
+class UnifiedRuntimeFamily:
+    family_id: str
+    states: dict[int, int] = field(default_factory=dict)
+    factors: dict[tuple[int, int], FactorRuntime] = field(default_factory=dict)
+    state_captures: int = 0
+    factor_installs: int = 0
+    factor_endpoint_updates: int = 0
+    retired_states: int = 0
+    retired_factors: int = 0
+
+
+@dataclass(frozen=True)
+class DemandRow:
+    endpoint: int
+    suffix: int
+    weight: float
+
+    @property
+    def total_tokens(self) -> int:
+        return self.endpoint + self.suffix
+
+
+@dataclass
+class FactorCandidate:
+    source: int
+    stop: int
+    pages: int
+    logical_stops: tuple[int, ...]
+
+    @property
+    def key(self) -> tuple[int, int]:
+        return self.source, self.stop
+
+    @property
+    def resource_state_equivalents(self) -> float:
+        return self.pages / STATE_RESOURCE_UNITS
+
+
+@dataclass
+class LayoutOption:
+    states: tuple[int, ...]
+    factors: tuple[FactorCandidate, ...]
+    resource_state_equivalents: float
+    score_ms: float
+    baseline_active_tokens: float
+    layout_active_tokens: float
+    restore_ms: float
+    action_cost_ms: float
+    exploration_bonus_ms: float
+
+    @property
+    def resource_eighths(self) -> int:
+        return round(self.resource_state_equivalents * STATE_RESOURCE_UNITS)
+
+
+@dataclass
+class FamilyPlanInput:
+    family: UnifiedFamilyStats
+    current_prefix_limit: int
+    native_history: tuple[int, ...]
+    effective_sample_size: float
+    exploration_score: float
+    capture_row_available: bool
+
+
+def runtime_units(runtime: UnifiedRuntimeFamily) -> float:
+    return len(runtime.states) + sum(
+        factor.pages / STATE_RESOURCE_UNITS
+        for factor in runtime.factors.values()
+    )
+
+
+def total_runtime_units(runtimes: dict[str, UnifiedRuntimeFamily]) -> float:
+    return sum(runtime_units(runtime) for runtime in runtimes.values())
+
+
+def row_can_capture_state(
+    *,
+    source: int,
+    token_count: int,
+    prefix_legal_limit: int,
+    baseline_cached_tokens: int,
+) -> bool:
+    return (
+        baseline_cached_tokens <= source
+        and source <= prefix_legal_limit
+        and source <= token_count
+    )
+
+
+def route_runtime(
+    runtime: UnifiedRuntimeFamily,
+    *,
+    position: int,
+    token_count: int,
+    prefix_legal_limit: int | None,
+    baseline_cached_tokens: int,
+) -> dict[str, Any]:
+    native_active = token_count - baseline_cached_tokens
+    best = {
+        "route": "native_prefix",
+        "source": baseline_cached_tokens,
+        "endpoint": None,
+        "active_tokens": native_active,
+    }
+    if prefix_legal_limit is None:
+        return best
+
+    for source, ready_position in runtime.states.items():
+        legal = (
+            ready_position <= position
+            and baseline_cached_tokens < source <= prefix_legal_limit
+        )
+        if not legal:
+            continue
+        active = token_count - source
+        if active < best["active_tokens"]:
+            best = {
+                "route": "state",
+                "source": source,
+                "endpoint": source,
+                "active_tokens": active,
+            }
+
+    for factor in runtime.factors.values():
+        if factor.ready_position > position:
+            continue
+        legal_stops = sorted(
+            stop
+            for stop in factor.logical_stops
+            if baseline_cached_tokens < stop <= prefix_legal_limit
+        )
+        if not legal_stops:
+            continue
+        stop = legal_stops[-1]
+        active = token_count - stop
+        if active < best["active_tokens"]:
+            best = {
+                "route": "factor",
+                "source": factor.source,
+                "endpoint": stop,
+                "active_tokens": active,
+                "physical_stop": factor.stop,
+                "factor_pages": factor.pages,
+            }
+    return best
+
+
+class UnifiedValuePlanner:
+    """Build and allocate posterior-valued, runtime-feasible DSG portfolios."""
+
+    def __init__(
+        self,
+        *,
+        restore_table: tuple[tuple[int, float], ...],
+        config: UnifiedPlannerConfig,
+    ):
+        self.restore_table = restore_table
+        self.config = config
+
+    def posterior_demand(
+        self,
+        input_data: FamilyPlanInput,
+    ) -> tuple[tuple[DemandRow, ...], int]:
+        family = input_data.family
+        endpoint_rows: dict[int, dict[int, float]] = defaultdict(
+            lambda: defaultdict(float)
+        )
+        for (endpoint, suffix), count in family.endpoint_suffix_counts.items():
+            endpoint = int(endpoint)
+            if endpoint <= input_data.current_prefix_limit:
+                endpoint_rows[endpoint][int(suffix)] += int(count)
+
+        observed_weight = sum(
+            sum(rows.values()) for rows in endpoint_rows.values()
+        )
+        empirical_weight = observed_weight / (
+            observed_weight + self.config.prior_strength
+        )
+        cold_weight = 1.0 - empirical_weight
+
+        current_lattice = (
+            input_data.current_prefix_limit // STATE_LATTICE_STRIDE
+        ) * STATE_LATTICE_STRIDE
+        sigma = self.config.prior_lattice_sigma
+        prior_raw: dict[int, float] = {}
+        for lattice in range(
+            STATE_LATTICE_STRIDE,
+            current_lattice + 1,
+            STATE_LATTICE_STRIDE,
+        ):
+            shrink_lattices = (current_lattice - lattice) / STATE_LATTICE_STRIDE
+            if shrink_lattices > self.config.prior_support_lattices:
+                break
+            prior_raw[lattice] = pow(2.718281828459045, -shrink_lattices / sigma)
+        prior_total = sum(prior_raw.values()) or 1.0
+
+        suffix_values = [
+            int(suffix)
+            for (_endpoint, suffix), count in family.endpoint_suffix_counts.items()
+            for _ in range(int(count))
+        ]
+        default_suffix = max(1, round(median(suffix_values))) if suffix_values else 1
+        for endpoint, weight in prior_raw.items():
+            endpoint_rows[endpoint][default_suffix] += (
+                cold_weight * weight / prior_total
+            )
+
+        scale = observed_weight + self.config.prior_strength
+        rows = tuple(
+            DemandRow(
+                endpoint=endpoint,
+                suffix=int(max(suffixes, key=lambda suffix: suffixes[suffix])),
+                weight=sum(suffixes.values()) / scale,
+            )
+            for endpoint, suffixes in sorted(endpoint_rows.items())
+        )
+        expected_native = (
+            int(round(median(input_data.native_history)))
+            if input_data.native_history
+            else 0
+        )
+        return rows, expected_native
+
+    @staticmethod
+    def baseline_active(
+        rows: Iterable[DemandRow],
+        *,
+        expected_native: int,
+    ) -> float:
+        return sum(
+            row.weight * max(0, row.total_tokens - expected_native)
+            for row in rows
+        )
+
+    @staticmethod
+    def state_active(
+        rows: Iterable[DemandRow],
+        states: tuple[int, ...],
+        *,
+        expected_native: int,
+        illegal_endpoint_penalty_tokens: float = 0.0,
+    ) -> float:
+        selected = tuple(sorted(states))
+        total = 0.0
+        for row in rows:
+            baseline = max(0, row.total_tokens - expected_native)
+            legal = [source for source in selected if source <= row.endpoint]
+            if not legal:
+                total += row.weight * (baseline + illegal_endpoint_penalty_tokens)
+                continue
+            source = legal[-1]
+            active = row.total_tokens - source
+            total += row.weight * max(baseline, active)
+        return total
+
+    def factor_chain_candidate(
+        self,
+        rows: tuple[DemandRow, ...],
+        source: int,
+        *,
+        expected_native: int,
+        future_consumers: float,
+    ) -> FactorCandidate | None:
+        covered_endpoints = tuple(
+            sorted({row.endpoint for row in rows if source < row.endpoint})
+        )
+        if not covered_endpoints:
+            return None
+
+        maximum_endpoint = max(covered_endpoints)
+        maximum_pages = (maximum_endpoint - source) // PAGE_TOKENS + 1
+        if self.config.factor_generation == "prefix":
+            maximum_pages = min(maximum_pages, STATE_RESOURCE_UNITS // 2)
+        elif self.config.factor_generation == "greedy":
+            maximum_pages = min(
+                maximum_pages,
+                STATE_RESOURCE_UNITS * self.config.max_state_count,
+            )
+
+        state_base = self.state_active(
+            rows,
+            (source,),
+            expected_native=expected_native,
+            illegal_endpoint_penalty_tokens=(
+                self.config.illegal_endpoint_penalty_tokens
+            ),
+        )
+        # Empty physical pages between observed endpoints do not change payload
+        # coverage and only add install cost. Jump directly to each meaningful
+        # page boundary so long crossing chains remain O(observed endpoints).
+        page_by_stop = {
+            stop: (stop - source + PAGE_TOKENS - 1) // PAGE_TOKENS
+            for stop in covered_endpoints
+        }
+        meaningful_stops = tuple(
+            stop for stop in covered_endpoints if page_by_stop[stop] <= maximum_pages
+        )
+        rows_by_endpoint = {row.endpoint: row for row in rows}
+        active = self.state_active(
+            rows,
+            (source,),
+            expected_native=expected_native,
+            illegal_endpoint_penalty_tokens=(
+                self.config.illegal_endpoint_penalty_tokens
+            ),
+        )
+        restore = 0.0
+        stops: tuple[int, ...] = ()
+
+        best: tuple[float, FactorCandidate] | None = None
+        previous_score: float | None = None
+
+        for stop in meaningful_stops:
+            pages = page_by_stop[stop]
+            newly_covered = tuple(
+                endpoint
+                for endpoint in covered_endpoints
+                if endpoint <= stop and endpoint not in stops
+            )
+            for endpoint in newly_covered:
+                row = rows_by_endpoint[endpoint]
+                baseline = max(0, row.total_tokens - expected_native)
+                active += row.weight * (row.suffix - baseline)
+                restore += row.weight * restore_ms(
+                    self.restore_table,
+                    max(0, endpoint - source),
+                )
+            stops = stops + newly_covered
+            score = (
+                future_consumers
+                * (batch_ms(active) - batch_ms(state_base) + restore)
+                + pages * self.config.factor_install_cost_ms_per_page
+            )
+            candidate = FactorCandidate(
+                source=source,
+                stop=stop,
+                pages=pages,
+                logical_stops=stops,
+            )
+            if self.config.factor_generation == "greedy":
+                if previous_score is not None and score >= previous_score:
+                    break
+                previous_score = score
+                if score < 0.0:
+                    best = (score, candidate)
+            elif score < (best[0] if best is not None else float("inf")):
+                best = (score, candidate)
+
+        if best is None or best[0] >= 0.0:
+            return None
+        return best[1]
+
+    @staticmethod
+    def _factor_active(
+        rows: tuple[DemandRow, ...],
+        source: int,
+        stop: int,
+        *,
+        expected_native: int,
+    ) -> float:
+        total = 0.0
+        for row in rows:
+            if source < row.endpoint <= stop:
+                total += row.weight * row.suffix
+            else:
+                total += row.weight * max(
+                    0,
+                    row.total_tokens - expected_native,
+                )
+        return total
+
+    def _factor_restore(
+        self,
+        rows: tuple[DemandRow, ...],
+        source: int,
+        stop: int,
+    ) -> float:
+        return sum(
+            row.weight * restore_ms(self.restore_table, max(0, row.endpoint - source))
+            for row in rows
+            if source < row.endpoint <= stop
+        )
+
+    def build_family_options(
+        self,
+        input_data: FamilyPlanInput,
+        runtime: UnifiedRuntimeFamily,
+    ) -> list[LayoutOption]:
+        rows, expected_native = self.posterior_demand(input_data)
+        if not rows:
+            return []
+        baseline_active = self.baseline_active(rows, expected_native=expected_native)
+        future_consumers = (
+            self.config.base_future_consumers + input_data.effective_sample_size
+        )
+        source_candidates = list(
+            range(
+                STATE_LATTICE_STRIDE,
+                input_data.current_prefix_limit + 1,
+                STATE_LATTICE_STRIDE,
+            )
+        )
+        if not source_candidates:
+            return []
+
+        scored_sources = []
+        for source in source_candidates:
+            active = self.state_active(
+                rows,
+                (source,),
+                expected_native=expected_native,
+                illegal_endpoint_penalty_tokens=(
+                    self.config.illegal_endpoint_penalty_tokens
+                ),
+            )
+            scored_sources.append((active, source))
+        scored_sources.sort(key=lambda item: (item[0], -item[1]))
+        search_sources = tuple(
+            source
+            for source in sorted(
+                {
+                    item[1]
+                    for item in scored_sources[
+                        : self.config.max_state_search_candidates
+                    ]
+                },
+                reverse=True,
+            )
+        )
+
+        options_by_resource: dict[int, LayoutOption] = {}
+        factor_candidate_cache: dict[int, FactorCandidate | None] = {}
+        for state_count in range(1, self.config.max_state_count + 1):
+            for states in combinations(search_sources, state_count):
+                factor_choices: list[FactorCandidate | None] = []
+                for source in states:
+                    if source not in factor_candidate_cache:
+                        factor_candidate_cache[source] = self.factor_chain_candidate(
+                            rows,
+                            source,
+                            expected_native=expected_native,
+                            future_consumers=future_consumers,
+                        )
+                    factor_choices.append(factor_candidate_cache[source])
+                for factor_mask in range(1 << len(states)):
+                    factors = tuple(
+                        candidate
+                        for index, candidate in enumerate(factor_choices)
+                        if factor_mask & (1 << index) and candidate is not None
+                    )
+                    resource = len(states) + sum(
+                        candidate.resource_state_equivalents
+                        for candidate in factors
+                    )
+                    if resource > self.config.max_local_budget_state_equivalents + 1e-9:
+                        continue
+                    layout_active = self._portfolio_active(
+                        rows,
+                        states,
+                        factors,
+                        expected_native=expected_native,
+                        illegal_endpoint_penalty_tokens=(
+                            self.config.illegal_endpoint_penalty_tokens
+                        ),
+                    )
+                    restore_total = sum(
+                        self._factor_restore(
+                            rows, candidate.source, candidate.stop
+                        )
+                        for candidate in factors
+                    )
+                    action_cost = self._action_cost(
+                        runtime,
+                        states,
+                        factors,
+                        capture_row_available=input_data.capture_row_available,
+                    )
+                    gross_benefit = future_consumers * (
+                        batch_ms(baseline_active) - batch_ms(layout_active)
+                    )
+                    exploration_bonus = min(
+                        self.config.exploration_bonus_ms,
+                        self.config.exploration_bonus_ms
+                        * input_data.exploration_score,
+                    )
+                    score = (
+                        -gross_benefit
+                        + future_consumers * restore_total
+                        + action_cost
+                        - exploration_bonus
+                    )
+                    option = LayoutOption(
+                        states=tuple(sorted(states)),
+                        factors=factors,
+                        resource_state_equivalents=resource,
+                        score_ms=score,
+                        baseline_active_tokens=baseline_active,
+                        layout_active_tokens=layout_active,
+                        restore_ms=restore_total,
+                        action_cost_ms=action_cost,
+                        exploration_bonus_ms=exploration_bonus,
+                    )
+                    resource_eighths = option.resource_eighths
+                    current = options_by_resource.get(resource_eighths)
+                    if (
+                        current is None
+                        or option.score_ms < current.score_ms - 1e-12
+                        or (
+                            abs(option.score_ms - current.score_ms) <= 1e-12
+                            and option.resource_state_equivalents
+                            < current.resource_state_equivalents
+                        )
+                    ):
+                        options_by_resource[resource_eighths] = option
+
+        return sorted(
+            options_by_resource.values(),
+            key=lambda item: (item.resource_eighths, item.score_ms),
+        )
+
+    def _portfolio_active(
+        self,
+        rows: tuple[DemandRow, ...],
+        states: tuple[int, ...],
+        factors: tuple[FactorCandidate, ...],
+        *,
+        expected_native: int,
+        illegal_endpoint_penalty_tokens: float,
+    ) -> float:
+        total = 0.0
+        sorted_states = sorted(states)
+        for row in rows:
+            baseline = max(0, row.total_tokens - expected_native)
+            legal_states = [source for source in sorted_states if source <= row.endpoint]
+            active = baseline
+            if not legal_states:
+                active += illegal_endpoint_penalty_tokens
+            else:
+                active = max(
+                    active,
+                    row.total_tokens - legal_states[-1],
+                )
+            factor_covered = False
+            for factor in factors:
+                if factor.source < row.endpoint <= factor.stop:
+                    factor_covered = True
+                    active = min(active, row.suffix)
+            if factor_covered:
+                active = min(active, row.suffix)
+            total += row.weight * active
+        return total
+
+    def _action_cost(
+        self,
+        runtime: UnifiedRuntimeFamily,
+        states: tuple[int, ...],
+        factors: tuple[FactorCandidate, ...],
+        *,
+        capture_row_available: bool,
+    ) -> float:
+        cost = 0.0
+        desired_states = set(states)
+        desired_factors = {factor.key for factor in factors}
+        for source in states:
+            if source not in runtime.states:
+                cost += self.config.state_capture_cost_ms
+        for factor in factors:
+            if factor.key not in runtime.factors:
+                cost += (
+                    factor.pages
+                    * self.config.factor_install_cost_ms_per_page
+                )
+        if capture_row_available:
+            # A producer pass exists now, so no extra wait/repair penalty is
+            # charged. Otherwise installation remains a planned future action.
+            cost += 0.0
+        else:
+            cost += 0.05 * (len(desired_states - set(runtime.states)))
+        cost += self.config.retire_cost_ms * (
+            len(set(runtime.states) - desired_states)
+            + len(set(runtime.factors) - desired_factors)
+        )
+        return cost
+
+
+def allocate_options_globally(
+    family_options: dict[str, list[LayoutOption]],
+    *,
+    global_budget_state_equivalents: int,
+) -> dict[str, LayoutOption]:
+    """Allocate one bounded portfolio per family in the foreground planner.
+
+    The replay-only exact knapsack is too expensive on the request path. This
+    deterministic greedy policy preserves the same family-level candidates and
+    bounded global budget while avoiding a resource-indexed DP over every
+    arrival.
+    """
+    total_budget = global_budget_state_equivalents * STATE_RESOURCE_UNITS
+    best_by_family = []
+    empty_candidates = []
+    for family_id, options in family_options.items():
+        feasible = [option for option in options if option.resource_eighths <= total_budget]
+        if not feasible:
+            raise RuntimeError("global allocation has no feasible option")
+        empty = [option for option in feasible if not option.states]
+        empty_candidates.extend((family_id, option) for option in empty)
+        nonempty = [option for option in feasible if option.states]
+        if not nonempty:
+            continue
+        best = min(
+            nonempty,
+            key=lambda option: (
+                option.score_ms,
+                option.resource_eighths,
+            ),
+        )
+        best_by_family.append((family_id, best))
+
+    used = 0
+    allocation: dict[str, LayoutOption] = {}
+    for family_id, option in sorted(
+        best_by_family,
+        key=lambda item: (
+            item[1].score_ms,
+            item[1].resource_eighths,
+            item[0],
+        ),
+    ):
+        if used + option.resource_eighths <= total_budget:
+            allocation[family_id] = option
+            used += option.resource_eighths
+
+    # Families that did not fit their best portfolio receive the best option
+    # that still fits, or the explicit empty option otherwise.
+    for family_id, options in sorted(family_options.items()):
+        if family_id in allocation:
+            continue
+        remaining = total_budget - used
+        feasible = [
+            option
+            for option in options
+            if option.resource_eighths <= remaining
+        ]
+        if not feasible:
+            raise RuntimeError("global allocation cannot satisfy family budget")
+        option = min(
+            feasible,
+            key=lambda item: (item.score_ms, item.resource_eighths),
+        )
+        allocation[family_id] = option
+        used += option.resource_eighths
+    return allocation

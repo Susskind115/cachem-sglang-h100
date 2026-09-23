@@ -154,6 +154,13 @@ class ReplaySSMConvReplayRuntimeManager:
                     "convreplay_online_state_only",
                     False,
                 ),
+                policy=str(
+                    getattr(
+                        model_runner.server_args,
+                        "convreplay_online_planner_policy",
+                        "conservative",
+                    )
+                ),
             )
             if getattr(
                 model_runner.server_args,
@@ -715,8 +722,13 @@ class ReplaySSMConvReplayRuntimeManager:
                     not in self._states
                 ):
                     continue
+                identity_length = (
+                    plan.anchor
+                    if plan.objective_mode == "strict-online-unified"
+                    else view.endpoint
+                )
                 if plan.prefix_identity != _token_prefix_identity(
-                    input_ids[: view.endpoint]
+                    input_ids[:identity_length]
                 ):
                     continue
                 custom["convreplay_restore_endpoint"] = view.endpoint
@@ -806,8 +818,13 @@ class ReplaySSMConvReplayRuntimeManager:
                     not in self._states
                 ):
                     continue
+                identity_length = (
+                    plan.anchor
+                    if plan.objective_mode == "strict-online-unified"
+                    else view.endpoint
+                )
                 if plan.prefix_identity != _token_prefix_identity(
-                    input_ids[: view.endpoint]
+                    input_ids[:identity_length]
                 ):
                     continue
                 custom["convreplay_restore_endpoint"] = view.endpoint

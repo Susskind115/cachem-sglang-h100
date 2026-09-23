@@ -1905,6 +1905,11 @@ class ServerArgs:
         "Use the online ConvReplay planner for matched-prefix States without Factors.",
         NS("exec.mamba"),
     ] = False
+    convreplay_online_planner_policy: A[
+        str,
+        "Online ConvReplay planner policy: conservative or unified.",
+        NS("exec.mamba"),
+    ] = "conservative"
     convreplay_factor_pool_pages: A[
         int,
         "Per-rank Arm C shared-pool page capacity for graph-resident installation.",
@@ -6706,6 +6711,14 @@ class ServerArgs:
                 raise ValueError(
                     "--convreplay-mixed-row-capture requires "
                     "--enable-convreplay-online-planner"
+                )
+            if self.convreplay_online_planner_policy not in (
+                "conservative",
+                "unified",
+            ):
+                raise ValueError(
+                    "--convreplay-online-planner-policy must be "
+                    "conservative or unified"
                 )
             if (
                 self.device != "cuda"
