@@ -40,6 +40,7 @@ STATE_STRIDE = 64
 MIN_JOIN_TOKENS = 512
 MIN_JOIN_COVERAGE = 0.75
 FACTOR_STABILITY_THRESHOLD = 3
+NATIVE_HISTORY_LIMIT = 16
 
 
 def _token_hash(tokens: list[int]) -> str:
@@ -76,6 +77,7 @@ class _OnlineFamily:
     consumer_floor: int | None = None
     endpoint_stable_streak: int = 0
     last_endpoint: int | None = None
+    native_history: list[int] = field(default_factory=list)
 
     @property
     def repeated(self) -> bool:
@@ -150,6 +152,24 @@ class ConvReplayOnlinePlanner:
                 best_match = match
                 best_coverage = coverage
         return best, best_match, best_coverage
+
+    def record_native_depth(self, family_id: str, native_depth: int) -> None:
+        """Record the actual native prefix depth after UnifiedTree matching."""
+        family = self.families.get(family_id)
+        if family is None:
+            return
+        native_depth = max(0, int(native_depth))
+        family.native_history.append(native_depth)
+        del family.native_history[:-NATIVE_HISTORY_LIMIT]
+
+    def native_route_floor(self, family_id: str) -> int:
+        family = self.families.get(family_id)
+        if family is None or not family.native_history:
+            return 0
+        return int(family.native_history[-1])
+
+    def route_endpoint_allowed(self, family_id: str, endpoint: int) -> bool:
+        return int(endpoint) >= self.native_route_floor(family_id)
 
     def _create_family(self, tokens: list[int]) -> _OnlineFamily:
         digest = hashlib.sha256(self._join_key(tokens).encode()).hexdigest()[:16]
@@ -522,7 +542,7 @@ class ConvReplayOnlinePlanner:
                         endpoint_suffix_counts=candidate.endpoint_suffix_counts,
                     ),
                     current_prefix_limit=len(candidate.common_prefix),
-                    native_history=(),
+                    native_history=tuple(candidate.native_history),
                     effective_sample_size=float(arrivals),
                     exploration_score=cold_weight
                     * (arrivals / (arrivals + 1.0)),

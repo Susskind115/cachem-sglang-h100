@@ -679,6 +679,19 @@ class ReplaySSMConvReplayRuntimeManager:
             request.sampling_params.custom_params = custom
         if custom.get("convreplay_disable_natural_route"):
             return False
+        if self._online_planner is not None:
+            online_group = custom.get("convreplay_online_group")
+            if online_group is not None:
+                native_depth = int(
+                    getattr(
+                        request,
+                        "replayssm_planner_lexical_matched_tokens",
+                        0,
+                    )
+                )
+                self._online_planner.record_native_depth(
+                    str(online_group), native_depth
+                )
         if custom.get("convreplay_restore_endpoint") is not None:
             return False
         input_ids = getattr(request, "origin_input_ids", None)
@@ -721,6 +734,19 @@ class ReplaySSMConvReplayRuntimeManager:
                     and self._route_key(plan.group_id, view.endpoint)
                     not in self._states
                 ):
+                    continue
+                if self._online_planner is not None and not (
+                    self._online_planner.route_endpoint_allowed(
+                        plan.group_id, int(view.endpoint)
+                    )
+                ):
+                    logger.info(
+                        "ConvReplay native-depth route guard group=%s "
+                        "endpoint=%d native_floor=%d",
+                        plan.group_id,
+                        int(view.endpoint),
+                        self._online_planner.native_route_floor(plan.group_id),
+                    )
                     continue
                 identity_length = (
                     plan.anchor
@@ -817,6 +843,20 @@ class ReplaySSMConvReplayRuntimeManager:
                     and self._route_key(plan.group_id, view.endpoint)
                     not in self._states
                 ):
+                    continue
+                if self._online_planner is not None and not (
+                    self._online_planner.route_endpoint_allowed(
+                        plan.group_id, int(view.endpoint)
+                    )
+                ):
+                    logger.info(
+                        "ConvReplay native-depth route guard group=%s "
+                        "endpoint=%d native_floor=%d request_length=%d",
+                        plan.group_id,
+                        int(view.endpoint),
+                        self._online_planner.native_route_floor(plan.group_id),
+                        request_length,
+                    )
                     continue
                 identity_length = (
                     plan.anchor

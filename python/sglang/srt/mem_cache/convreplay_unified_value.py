@@ -358,7 +358,7 @@ class UnifiedValuePlanner:
                 continue
             source = legal[-1]
             active = row.total_tokens - source
-            total += row.weight * max(baseline, active)
+            total += row.weight * min(baseline, active)
         return total
 
     def factor_chain_candidate(
