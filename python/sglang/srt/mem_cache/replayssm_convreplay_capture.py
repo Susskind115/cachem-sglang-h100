@@ -34,9 +34,15 @@ class ReplaySSMConvReplayLiveCaptureSession:
         *,
         pool: ReplaySSMConvReplayPhysicalFactorPool,
         descriptor: ReplaySSMConvReplayFactorDescriptor,
+        active_token_start: int | None = None,
     ) -> None:
         self.pool = pool
         self.descriptor = descriptor
+        if active_token_start is None:
+            active_token_start = descriptor.source.token_length
+        self.active_token_start = int(active_token_start)
+        if self.active_token_start < 0:
+            raise ValueError("ConvReplay active token start must be non-negative")
         self.ref = pool.reserve(descriptor)
         self.profile_cpu_started = None
         self.profile_gpu_started = None
@@ -135,6 +141,15 @@ class ReplaySSMConvReplayLiveCaptureSession:
         conv_bias: torch.Tensor | None = None,
     ) -> None:
         token_length = self.descriptor.token_length
+        source_offset = self.descriptor.source.token_length - self.active_token_start
+        stop_offset = self.descriptor.stop.token_length - self.active_token_start
+        if source_offset < 0 or stop_offset <= source_offset:
+            raise ValueError("live Factor span is outside the active token window")
+        if stop_offset > int(mixed_qkv.shape[0]):
+            raise ValueError("live active suffix is shorter than the Factor span")
+        mixed_qkv = mixed_qkv[source_offset:stop_offset]
+        a = a[source_offset:stop_offset]
+        b = b[source_offset:stop_offset]
         if tuple(mixed_qkv.shape) != (token_length, self.pool.spec.conv_dim):
             raise ValueError(
                 f"live mixed_qkv shape {tuple(mixed_qkv.shape)} does not match "

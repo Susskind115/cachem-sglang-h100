@@ -1891,6 +1891,19 @@ class ReplaySSMConvReplayRuntimeManager:
             return
         if forward_batch.batch_size != 1:
             return
+        fallback_row = int(rows[0])
+        fallback_prefix, _fallback_extend = self._request_lengths(
+            forward_batch, fallback_row
+        )
+        if int(sources[0]) != fallback_prefix:
+            logger.warning(
+                "ConvReplay live fallback requires source at active prefix; "
+                "skip row=%d source=%d prefix=%d",
+                fallback_row,
+                int(sources[0]),
+                fallback_prefix,
+            )
+            return
 
         first_span = int(stops[0]) - int(sources[0])
         pool = ReplaySSMConvReplayPhysicalFactorPool(
@@ -1914,7 +1927,11 @@ class ReplaySSMConvReplayRuntimeManager:
             stop=ReplaySSMLogicalNodeId(namespace, stop_node, int(stops[0])),
         )
         forward_batch.convreplay_capture_session = (
-            ReplaySSMConvReplayLiveCaptureSession(pool=pool, descriptor=descriptor)
+            ReplaySSMConvReplayLiveCaptureSession(
+                pool=pool,
+                descriptor=descriptor,
+                active_token_start=fallback_prefix,
+            )
         )
         forward_batch.convreplay_capture_session.profile_cpu_started = (
             profile_cpu_started
