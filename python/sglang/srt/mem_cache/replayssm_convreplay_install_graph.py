@@ -43,8 +43,8 @@ class ReplaySSMConvReplayInstallGraphState:
         max_tokens: int,
         device: torch.device | str,
     ) -> ReplaySSMConvReplayInstallGraphState:
-        if not 0 < max_tokens <= 128:
-            raise ValueError("ConvReplay install Graph supports 1-128 tokens")
+        if not 0 < max_tokens <= 256:
+            raise ValueError("ConvReplay install Graph supports 1-256 tokens")
         max_pages = (max_tokens + spec.page_tokens - 1) // spec.page_tokens
         device = torch.device(device)
         return cls(

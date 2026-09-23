@@ -6742,9 +6742,9 @@ class ServerArgs:
                     "ConvReplay install Graph requires CUDA unquantized TP4/TP8, "
                     "EP1/DP1/PP1, Triton GDN, non-overlap breakable prefill"
                 )
-            if not 0 < self.convreplay_install_max_tokens <= 128:
+            if not 0 < self.convreplay_install_max_tokens <= 256:
                 raise ValueError(
-                    "--convreplay-install-max-tokens must be within [1, 128]"
+                    "--convreplay-install-max-tokens must be within [1, 256]"
                 )
             if not 0 <= self.convreplay_restore_prewarm_max_tokens <= 512:
                 raise ValueError(
