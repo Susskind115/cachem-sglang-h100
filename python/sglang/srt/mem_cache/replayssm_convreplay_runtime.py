@@ -735,19 +735,6 @@ class ReplaySSMConvReplayRuntimeManager:
                     not in self._states
                 ):
                     continue
-                if self._online_planner is not None and not (
-                    self._online_planner.route_endpoint_allowed(
-                        plan.group_id, int(view.endpoint)
-                    )
-                ):
-                    logger.info(
-                        "ConvReplay native-depth route guard group=%s "
-                        "endpoint=%d native_floor=%d",
-                        plan.group_id,
-                        int(view.endpoint),
-                        self._online_planner.native_route_floor(plan.group_id),
-                    )
-                    continue
                 identity_length = (
                     plan.anchor
                     if plan.objective_mode == "strict-online-unified"
@@ -843,20 +830,6 @@ class ReplaySSMConvReplayRuntimeManager:
                     and self._route_key(plan.group_id, view.endpoint)
                     not in self._states
                 ):
-                    continue
-                if self._online_planner is not None and not (
-                    self._online_planner.route_endpoint_allowed(
-                        plan.group_id, int(view.endpoint)
-                    )
-                ):
-                    logger.info(
-                        "ConvReplay native-depth route guard group=%s "
-                        "endpoint=%d native_floor=%d request_length=%d",
-                        plan.group_id,
-                        int(view.endpoint),
-                        self._online_planner.native_route_floor(plan.group_id),
-                        request_length,
-                    )
                     continue
                 identity_length = (
                     plan.anchor
