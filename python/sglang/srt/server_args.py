@@ -1920,6 +1920,11 @@ class ServerArgs:
         "Maximum Arm C token span represented by one installation Graph.",
         NS("exec.mamba"),
     ] = 128
+    convreplay_restore_prewarm_max_tokens: A[
+        int,
+        "Maximum startup canonical ConvReplay Restore Graph length; zero follows the installation contract.",
+        NS("exec.mamba"),
+    ] = 0
     convreplay_runtime_plan_path: A[
         Optional[str],
         "Versioned planner plan used for natural Arm C installation.",
@@ -6741,6 +6746,19 @@ class ServerArgs:
                 raise ValueError(
                     "--convreplay-install-max-tokens must be within [1, 128]"
                 )
+            if not 0 <= self.convreplay_restore_prewarm_max_tokens <= 512:
+                raise ValueError(
+                    "--convreplay-restore-prewarm-max-tokens must be within "
+                    "[0, 512]"
+                )
+            if (
+                self.convreplay_restore_prewarm_max_tokens > 0
+                and not self.enable_convreplay_restore_graph
+            ):
+                raise ValueError(
+                    "--convreplay-restore-prewarm-max-tokens requires "
+                    "--enable-convreplay-restore-graph"
+                )
             if self.convreplay_materialized_state_capacity < 1:
                 raise ValueError(
                     "--convreplay-materialized-state-capacity must be positive"
@@ -6754,6 +6772,7 @@ class ServerArgs:
         elif (
             self.convreplay_factor_pool_pages != 0
             or self.convreplay_install_max_tokens != 128
+            or self.convreplay_restore_prewarm_max_tokens != 0
             or self.convreplay_runtime_plan_path is not None
             or self.convreplay_materialized_state_capacity != 16
             or self.convreplay_install_fallback != "eager"

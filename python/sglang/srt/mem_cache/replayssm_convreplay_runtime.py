@@ -1330,6 +1330,17 @@ class ReplaySSMConvReplayRuntimeManager:
             ) * 1000
         return self._restore_graph_library
 
+    def _restore_prewarm_max_tokens(self) -> int:
+        server_args = self.model_runner.server_args
+        configured = int(
+            getattr(server_args, "convreplay_restore_prewarm_max_tokens", 0)
+        )
+        if configured < 0:
+            raise ValueError("ConvReplay restore prewarm length must be non-negative")
+        if configured > 0:
+            return configured
+        return int(server_args.convreplay_install_max_tokens)
+
     def maybe_prewarm_canonical_restore_graphs(self) -> bool:
         """Prewarm the bounded restore contract during server startup."""
         if self._restore_graph_canonical_warmed or self.shared_factor_pool is None:
@@ -1341,9 +1352,7 @@ class ReplaySSMConvReplayRuntimeManager:
         )
         if not enabled or not self.install_weights_complete:
             return False
-        max_tokens = int(
-            self.model_runner.server_args.convreplay_install_max_tokens
-        )
+        max_tokens = self._restore_prewarm_max_tokens()
         library = self._restore_library(self.shared_factor_pool)
         if library is None:
             return False
@@ -1376,13 +1385,7 @@ class ReplaySSMConvReplayRuntimeManager:
         requested_lengths = tuple(
             dict.fromkeys(endpoint - source for endpoint in endpoints)
         )
-        max_tokens = int(
-            getattr(
-                self.model_runner.server_args,
-                "convreplay_install_max_tokens",
-                0,
-            )
-        )
+        max_tokens = self._restore_prewarm_max_tokens()
         canonical = not self._restore_graph_canonical_warmed and max_tokens > 0
         lengths = (
             canonical_convreplay_restore_lengths(max_tokens)
