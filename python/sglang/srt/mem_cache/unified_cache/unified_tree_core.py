@@ -36,6 +36,7 @@ from sglang.srt.mem_cache.base_prefix_cache import (
     InsertResult,
     MatchPrefixParams,
     MatchResult,
+    PrefixMatchEvidence,
 )
 from sglang.srt.mem_cache.hicache_storage import (
     PoolName,
@@ -642,10 +643,14 @@ class UnifiedTreeCore(UnifiedTreeCoreInterface):
         key = params.key
         key, _ = key.maybe_to_bigram_view(self.is_eagle)
         if len(key) == 0:
-            return self._empty_match_result
+            return self._empty_match_result._replace(
+                prefix_match_evidence=PrefixMatchEvidence(0, "query_limit")
+            )
         key = key.page_aligned(self.page_size)
         if len(key) == 0:
-            return self._empty_match_result
+            return self._empty_match_result._replace(
+                prefix_match_evidence=PrefixMatchEvidence(0, "page_boundary")
+            )
 
         (
             value,
@@ -655,6 +660,7 @@ class UnifiedTreeCore(UnifiedTreeCoreInterface):
             full_kv_hit_length,
             action,
             restore_accepted,
+            evidence,
         ) = self._match_prefix_helper(
             key, restore_endpoint=params.convreplay_restore_endpoint
         )
@@ -667,6 +673,7 @@ class UnifiedTreeCore(UnifiedTreeCoreInterface):
             full_kv_hit_length,
             action,
             restore_accepted,
+            evidence,
         )
 
     def _match_prefix_helper(
@@ -679,6 +686,7 @@ class UnifiedTreeCore(UnifiedTreeCoreInterface):
         int,
         Optional[CacheAction | ComponentAction],
         bool,
+        PrefixMatchEvidence,
     ]:
         # Non-HiCache mode has only device-resident matches, so the scheduler
         # device anchor follows the best match. In HiCache mode, host-backed
@@ -777,17 +785,27 @@ class UnifiedTreeCore(UnifiedTreeCoreInterface):
                 best_match_device_value_len = len(value)
                 best_match_device_node = node
 
+        stop_reason = "tree_end"
+        token_exact = self.page_size == 1 and not key.is_bigram
         while len(key) > 0 and child_key in node.children:
             child = node.children[child_key]
 
             # HiCache: dead node (evicted + not backuped) — stop traversal
             if child.evicted and not child.backuped:
+                stop_reason = "evicted"
                 break
 
             prefix_len = child.key.match(key, page_size=self.page_size)
             full_kv_hit_length += prefix_len
             matched_length = full_kv_hit_length
             if prefix_len < len(child.key):
+                stop_reason = (
+                    "query_limit"
+                    if prefix_len == len(key)
+                    else "token_divergence"
+                    if token_exact
+                    else "page_boundary"
+                )
                 node, action = self._split_node(child.key, child, prefix_len)
                 if not node.evicted:
                     value.append(node.component_data[BASE_COMPONENT_TYPE].value)
@@ -801,6 +819,18 @@ class UnifiedTreeCore(UnifiedTreeCoreInterface):
             key = key[prefix_len:]
             if len(key):
                 child_key = key.child_key(self.page_size)
+            else:
+                stop_reason = "query_limit"
+
+        if (
+            stop_reason == "tree_end"
+            and len(key)
+            and node.parent is not None
+            and node.children
+            and child_key not in node.children
+        ):
+            stop_reason = "token_divergence" if token_exact else "page_boundary"
+        evidence = PrefixMatchEvidence(full_kv_hit_length, stop_reason)
 
         restore_accepted = (
             restore_endpoint is not None and full_device_depth >= restore_endpoint
@@ -818,6 +848,7 @@ class UnifiedTreeCore(UnifiedTreeCoreInterface):
             full_kv_hit_length,
             action,
             restore_accepted,
+            evidence,
         )
 
     def _match_post_processor(
@@ -830,6 +861,7 @@ class UnifiedTreeCore(UnifiedTreeCoreInterface):
         full_kv_hit_length: int,
         action: Optional[CacheAction | ComponentAction],
         restore_accepted: bool,
+        evidence: PrefixMatchEvidence,
     ) -> MatchResult:
         trace_role, trace_group = _convreplay_trace_context(params)
         if _CONVREPLAY_TREE_TRACE and trace_role:
@@ -883,6 +915,7 @@ class UnifiedTreeCore(UnifiedTreeCoreInterface):
             host_hit_length=0,
             full_kv_hit_length=full_kv_hit_length,
             convreplay_restore_accepted=restore_accepted,
+            prefix_match_evidence=evidence,
         )
 
         for component in self.components:

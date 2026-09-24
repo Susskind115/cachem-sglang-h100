@@ -1360,7 +1360,10 @@ class Req(ReqDllmMixin):
                 "_convreplay_runtime_manager",
                 None,
             )
-            if convreplay_runtime is not None:
+            if (
+                convreplay_runtime is not None
+                and convreplay_runtime._online_planner is None
+            ):
                 convreplay_runtime.prepare_natural_route(self)
             convreplay_restore_endpoint = (
                 int(custom["convreplay_restore_endpoint"])
@@ -1420,11 +1423,16 @@ class Req(ReqDllmMixin):
                 len(self.prefix_indices), match_result.full_kv_hit_length
             )
             if convreplay_runtime is not None:
+                if convreplay_runtime._online_planner is not None:
+                    # Select this request's resident route before updating future
+                    # placement plans. Observation consumes this same tree walk.
+                    convreplay_runtime.prepare_natural_route(self, match_result=match_result)
                 convreplay_runtime.maybe_route_request(
                     self,
                     len(self.prefix_indices),
                     restore_accepted=match_result.convreplay_restore_accepted,
                 )
+                custom = getattr(self.sampling_params, "custom_params", None)
             if (
                 convreplay_restore_endpoint is not None
                 and not match_result.convreplay_restore_accepted

@@ -4,6 +4,10 @@ from __future__ import annotations
 
 import hashlib
 from dataclasses import dataclass, field, replace
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from sglang.srt.mem_cache.base_prefix_cache import PrefixMatchEvidence
 
 from sglang.srt.mem_cache.convreplay_runtime_plan import (
     ARM_C_PAGE_TOKENS,
@@ -83,6 +87,8 @@ class _OnlineFamily:
     natural_tail_source: int = 0
     speculative_tail_source: int = 0
     prefer_exact_tail: bool = False
+    planning_prefix: list[int] | None = None
+    censored_endpoint_suffix_counts: dict[tuple[int, int], int] = field(default_factory=dict)
 
     @property
     def repeated(self) -> bool:
@@ -179,6 +185,18 @@ class ConvReplayOnlinePlanner:
         family.native_history.append(native_depth)
         del family.native_history[:-NATIVE_HISTORY_LIMIT]
 
+    def capture_prefix_matches(self, family_id: str, tokens, endpoint: int) -> bool:
+        """A branch plan must never install another branch's State or Factors."""
+        family = self.families.get(family_id)
+        if family is None or family.planning_prefix is None:
+            return True
+        return (
+            tokens is not None
+            and endpoint <= len(tokens)
+            and endpoint <= len(family.planning_prefix)
+            and family.planning_prefix[:endpoint] == list(tokens[:endpoint])
+        )
+
     def native_route_floor(self, family_id: str) -> int:
         family = self.families.get(family_id)
         if family is None or not family.native_history:
@@ -205,6 +223,70 @@ class ConvReplayOnlinePlanner:
         self.families[family_id] = family
         self._join_keys.setdefault(self._join_key(tokens), []).append(family_id)
         return family
+
+    def _tree_observation_family(self, tokens, evidence):
+        """Keep one content-consistent planning spine per observed branch.
+
+        This consults only family representatives in the existing join index,
+        never walks the cache again or compares every historical request.
+        """
+        best = None
+        best_match = -1
+        for family_id in self._join_keys.get(self._join_key(tokens), ()):
+            family = self.families[family_id]
+            spine = family.planning_prefix
+            if spine is None:
+                continue
+            match = _lcp(spine, tokens)
+            if match < min(self.min_join_tokens, len(spine), len(tokens)):
+                continue
+            # A deeper fork on a different suffix needs its own content identity.
+            if (
+                evidence.exact
+                and evidence.matched_tokens > match
+                and match < len(spine)
+            ):
+                continue
+            if match > best_match:
+                best, best_match = family, match
+        if best is None:
+            prefix = list(
+                tokens[: evidence.matched_tokens]
+                if evidence.exact and evidence.matched_tokens >= self.min_join_tokens
+                else tokens
+            )
+            join_key = self._join_key(tokens)
+            digest = hashlib.sha256(
+                (join_key + ":" + _token_hash(prefix)).encode()
+            ).hexdigest()[:16]
+            family_id = f"online-{digest}"
+            best = self.families.get(family_id)
+            if best is None:
+                best = _OnlineFamily(
+                    family_id=family_id,
+                    join_key=join_key,
+                    common_prefix=list(prefix),
+                    planning_prefix=prefix,
+                )
+                self.families[family_id] = best
+                self._join_keys.setdefault(join_key, []).append(family_id)
+            best_match = _lcp(best.planning_prefix, tokens)
+        else:
+            spine = best.planning_prefix
+            if best_match == len(spine):
+                # A censored extension supplies capture candidates, not an
+                # empirical claim that its suffix will be reused.
+                limit = evidence.matched_tokens if evidence.exact else len(tokens)
+                if limit > len(spine):
+                    best.planning_prefix = list(tokens[:limit])
+                    self._unified_options_cache.pop(best.family_id, None)
+        best.common_prefix = best.common_prefix[: _lcp(best.common_prefix, tokens)]
+        endpoint = (
+            evidence.matched_tokens
+            if evidence.exact
+            else _lcp(best.planning_prefix, tokens)
+        )
+        return best, endpoint
 
     @staticmethod
     def _natural_tail_source(prefix_length: int) -> int:
@@ -502,7 +584,8 @@ class ConvReplayOnlinePlanner:
                 views_by_key[key] = view
         views = list(views_by_key.values())
 
-        identity_length = min(anchor, len(family.common_prefix))
+        identity_prefix = family.planning_prefix or family.common_prefix
+        identity_length = min(anchor, len(identity_prefix))
         used_memory = len(option.states) + sum(
             item.pages for item in option.factors
         ) / ARM_C_PAGES_PER_STATE
@@ -517,7 +600,7 @@ class ConvReplayOnlinePlanner:
             ),
             generation=self.generation + 1,
             group_id=family.family_id,
-            prefix_identity=_prefix_hash(family.common_prefix, identity_length),
+            prefix_identity=_prefix_hash(identity_prefix, identity_length),
             anchor=anchor,
             objective_mode="strict-online-unified",
             memory_budget_state_equivalents=float(used_memory),
@@ -553,11 +636,21 @@ class ConvReplayOnlinePlanner:
             cost_table_revision="unified-v1-sigma0.1",
         )
 
-    def observe(self, tokens: list[int]) -> ConvReplayPlanEnvelope | None:
+    def observe(
+        self,
+        tokens: list[int],
+        *,
+        evidence: PrefixMatchEvidence | None = None,
+        native_depth: int | None = None,
+    ) -> ConvReplayPlanEnvelope | None:
         """Observe one arrived request and return an updated plan envelope."""
         prompt_hash = _token_hash(tokens)
         exact_repeat = prompt_hash in self._family_by_prompt
-        if exact_repeat:
+        if evidence is not None:
+            if not 0 <= evidence.matched_tokens <= len(tokens):
+                raise ValueError("tree evidence lies outside the request")
+            family, endpoint = self._tree_observation_family(tokens, evidence)
+        elif exact_repeat:
             family = self.families[self._family_by_prompt[prompt_hash]]
         else:
             family, _, _ = self._candidate_family(tokens)
@@ -585,40 +678,53 @@ class ConvReplayOnlinePlanner:
             family.unique_variant_count += 1
             self._family_by_prompt[prompt_hash] = family.family_id
 
-        endpoint = len(family.common_prefix)
+        if evidence is None:
+            endpoint = len(family.common_prefix)
+        if native_depth is not None:
+            self.record_native_depth(family.family_id, native_depth)
         if family.last_endpoint is not None and family.last_endpoint != endpoint:
             family.suffix_counts = {}
         family.endpoint_stable_streak = (
-            family.endpoint_stable_streak + 1
-            if family.last_endpoint == endpoint
-            else 0
+            family.endpoint_stable_streak + 1 if family.last_endpoint == endpoint else 0
         )
         family.last_endpoint = endpoint
         family.observed_endpoint = endpoint
         family.natural_tail_source = self._natural_tail_source(endpoint)
         family.speculative_tail_source = self._speculative_tail_source(endpoint)
+        prefix_limit = len(family.planning_prefix or family.common_prefix)
         family.state_endpoints = {
-            item for item in family.state_endpoints if item <= endpoint
+            item for item in family.state_endpoints if item <= prefix_limit
         }
-        if len(tokens) % STATE_STRIDE == 0 and len(tokens) <= endpoint:
+        if (
+            len(tokens) % STATE_STRIDE == 0
+            and len(tokens) <= prefix_limit
+            and (
+                evidence is None or _lcp(family.planning_prefix, tokens) == len(tokens)
+            )
+        ):
             family.state_endpoints.add(len(tokens))
         family.suffix_counts[len(tokens) - endpoint] = (
             family.suffix_counts.get(len(tokens) - endpoint, 0) + 1
         )
         family.prompt_lengths.append(len(tokens))
         endpoint_suffix = len(tokens) - endpoint
-        family.endpoint_suffix_counts[(endpoint, endpoint_suffix)] = (
-            family.endpoint_suffix_counts.get((endpoint, endpoint_suffix), 0) + 1
-        )
+        if evidence is None or evidence.exact:
+            family.endpoint_suffix_counts[(endpoint, endpoint_suffix)] = (
+                family.endpoint_suffix_counts.get((endpoint, endpoint_suffix), 0) + 1
+            )
+        else:
+            lower_bound = evidence.matched_tokens
+            key = (lower_bound, len(tokens) - lower_bound)
+            family.censored_endpoint_suffix_counts[key] = (
+                family.censored_endpoint_suffix_counts.get(key, 0) + 1
+            )
         available_sources = sorted(
             position
             for position in family.state_endpoints
             if position <= family.observed_endpoint
         )
         if not available_sources:
-            fallback = (
-                family.observed_endpoint // STATE_STRIDE
-            ) * STATE_STRIDE
+            fallback = (family.observed_endpoint // STATE_STRIDE) * STATE_STRIDE
             if fallback > 0:
                 available_sources.append(fallback)
         self.last_event = {
@@ -642,7 +748,7 @@ class ConvReplayOnlinePlanner:
                         arrivals=arrivals,
                         endpoint_suffix_counts=candidate.endpoint_suffix_counts,
                     ),
-                    current_prefix_limit=len(candidate.common_prefix),
+                    current_prefix_limit=len(candidate.planning_prefix or candidate.common_prefix),
                     native_history=tuple(candidate.native_history),
                     effective_sample_size=float(arrivals),
                     exploration_score=cold_weight

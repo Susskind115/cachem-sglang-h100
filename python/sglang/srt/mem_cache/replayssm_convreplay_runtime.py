@@ -55,6 +55,7 @@ from sglang.srt.mem_cache.replayssm_prefix_runtime import ReplaySSMLogicalNodeId
 from sglang.srt.mem_cache.base_prefix_cache import (
     ConvReplayLogicalSpanBinding,
     ConvReplaySourceStateBinding,
+    PrefixMatchEvidence,
 )
 from sglang.srt.mem_cache.replayssm_prefix_runtime import (
     ReplaySSMCompatibilityKey,
@@ -742,6 +743,14 @@ class ReplaySSMConvReplayRuntimeManager:
                         continue
                     if token_length < factor.stop or prefix > factor.source:
                         continue
+                    if getattr(
+                        self, "_online_planner", None
+                    ) is not None and not self._online_planner.capture_prefix_matches(
+                        group_id,
+                        prefix_tokens[row] if prefix_tokens is not None else None,
+                        factor.stop,
+                    ):
+                        continue
                     if extend < factor.length:
                         continue
                     candidates.append((row, plan, factor, prefix, extend))
@@ -993,7 +1002,9 @@ class ReplaySSMConvReplayRuntimeManager:
             return False
         if self._online_planner is not None:
             online_group = custom.get("convreplay_online_group")
-            if online_group is not None:
+            if online_group is not None and not getattr(
+                request, "_convreplay_tree_observed", False
+            ):
                 native_depth = int(
                     getattr(
                         request,
@@ -1014,7 +1025,9 @@ class ReplaySSMConvReplayRuntimeManager:
                 self.natural_route_count += 1
             return False
         if self._online_planner is not None and input_ids:
-            event = self._online_planner.last_event
+            event = getattr(
+                request, "_convreplay_online_event", self._online_planner.last_event
+            )
             if event is not None:
                 source = int(event["source"])
                 route = self._route_key(event["family_id"], source)
@@ -1022,6 +1035,9 @@ class ReplaySSMConvReplayRuntimeManager:
                     source > 0
                     and prefix_len >= source
                     and route not in self._states
+                    and self._online_planner.capture_prefix_matches(
+                        event["family_id"], input_ids, source
+                    )
                 ):
                     custom["convreplay_capture_endpoint"] = source
                     custom["convreplay_capture_group"] = event["family_id"]
@@ -1083,20 +1099,32 @@ class ReplaySSMConvReplayRuntimeManager:
 
         return False
 
-    def _observe_online_request(self, input_ids) -> None:
+    def _observe_online_request(
+        self, input_ids, *, evidence=None, native_depth=None
+    ) -> None:
         if self._online_planner is None or not input_ids:
             return
-        envelope = self._online_planner.observe(list(input_ids))
+        envelope = self._online_planner.observe(
+            list(input_ids), evidence=evidence, native_depth=native_depth
+        )
         if envelope is None:
             return
         self._runtime_plan_catalog.apply(envelope)
+        event = self._online_planner.last_event
+        family = self._online_planner.families[event["family_id"]]
         logger.info(
             "ConvReplay online plan generation=%d groups=%d factor_groups=%d "
-            "families=%d",
+            "families=%d observation=%s matched=%d planning_limit=%d group=%s",
             envelope.generation,
             len(envelope.plans),
             sum(bool(plan.factors) for plan in envelope.plans),
             len(self._online_planner.families),
+            evidence.stop_reason if evidence is not None else "legacy",
+            evidence.matched_tokens
+            if evidence is not None
+            else family.observed_endpoint,
+            len(family.planning_prefix or family.common_prefix),
+            family.family_id,
         )
 
     def _online_state_capture_intents(self, input_ids, event) -> list[dict]:
@@ -1134,6 +1162,7 @@ class ReplaySSMConvReplayRuntimeManager:
                     or boundary >= len(input_ids)
                     or boundary % 64
                     or self._route_key(group, boundary) in self._states
+                    or not planner.capture_prefix_matches(group, input_ids, boundary)
                 ):
                     continue
                 candidates.append(
@@ -1195,11 +1224,17 @@ class ReplaySSMConvReplayRuntimeManager:
                 int(factor.stop)
                 for factor in plan.factors
                 if 0 < factor.source < factor.stop <= len(input_ids)
+                and (
+                    self._online_planner is None
+                    or self._online_planner.capture_prefix_matches(
+                        plan.group_id, input_ids, factor.stop
+                    )
+                )
             ),
             default=None,
         )
 
-    def prepare_natural_route(self, request) -> bool:
+    def prepare_natural_route(self, request, *, match_result=None) -> bool:
         """Prepare online capture metadata; UnifiedTree selects online routes.
 
         Static plans retain explicit endpoint preselection for offline probes.
@@ -1210,8 +1245,25 @@ class ReplaySSMConvReplayRuntimeManager:
             "convreplay_disable_online_observation"
         ):
             return False
-        self._observe_online_request(input_ids)
-        event = self._online_planner.last_event if self._online_planner else None
+        if not getattr(request, "_convreplay_online_observed", False):
+            evidence = None
+            native_depth = None
+            if match_result is not None:
+                evidence = match_result.prefix_match_evidence or PrefixMatchEvidence(
+                    0, "unavailable"
+                )
+                native_depth = max(
+                    len(match_result.device_indices), match_result.full_kv_hit_length
+                )
+            self._observe_online_request(
+                input_ids, evidence=evidence, native_depth=native_depth
+            )
+            event = self._online_planner.last_event if self._online_planner else None
+            request._convreplay_online_event = event
+            request._convreplay_online_observed = True
+            request._convreplay_tree_observed = match_result is not None
+        else:
+            event = getattr(request, "_convreplay_online_event", None)
 
         custom = getattr(request.sampling_params, "custom_params", None)
         if not isinstance(custom, dict):
@@ -1237,6 +1289,12 @@ class ReplaySSMConvReplayRuntimeManager:
                 and input_ids is not None
                 and producer_source < len(input_ids)
                 and route not in self._states
+                and (
+                    self._online_planner is None
+                    or self._online_planner.capture_prefix_matches(
+                        producer_group, input_ids, producer_source
+                    )
+                )
             ):
                 custom["convreplay_capture_endpoint"] = producer_source
                 custom["convreplay_capture_group"] = producer_group

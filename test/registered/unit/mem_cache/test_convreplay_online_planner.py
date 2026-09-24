@@ -188,7 +188,7 @@ def test_factor_enabled_plans_keep_selected_state_intents():
     manager.model_runner = SimpleNamespace(
         server_args=SimpleNamespace(convreplay_multi_state_capture_kmax=4)
     )
-    manager._online_planner = SimpleNamespace(enable_factors=True)
+    manager._online_planner = ConvReplayOnlinePlanner(enable_factors=True)
     prompt = tokens(789)
     family = "online-family"
     frontier = "online-frontier-example"
@@ -227,6 +227,7 @@ def test_factor_enabled_plans_keep_selected_state_intents():
 
 def test_online_factor_kv_keep_end_requires_same_prefix_and_producer():
     manager = object.__new__(ReplaySSMConvReplayRuntimeManager)
+    manager._online_planner = None
     prompt = tokens(784)
     group = "online-family"
     manager._runtime_plan_catalog = SimpleNamespace(plans={

@@ -192,6 +192,22 @@ class InitLoadBackParams:
     req: Optional[Req] = None
 
 
+@dataclasses.dataclass(frozen=True)
+class PrefixMatchEvidence:
+    """Content evidence from one tree walk, independent of State availability.
+
+    Only token_divergence is an exact endpoint. Other stops are lower bounds
+    imposed by the retained tree, query length, or page/bigram granularity.
+    """
+
+    matched_tokens: int
+    stop_reason: str
+
+    @property
+    def exact(self) -> bool:
+        return self.stop_reason == "token_divergence"
+
+
 class MatchResult(NamedTuple):
     """Result of a prefix match operation.
 
@@ -234,6 +250,7 @@ class MatchResult(NamedTuple):
     convreplay_restore_accepted: bool = False
     # Actions the Controller applies: CacheActions itself, ComponentActions routed to the owning component.
     cache_actions: Sequence[CacheAction | ComponentAction] = ()
+    prefix_match_evidence: Optional[PrefixMatchEvidence] = None
 
 
 def zero_match_result(
@@ -255,6 +272,7 @@ def zero_match_result(
         mamba_host_hit_length=0,
         full_kv_hit_length=0,
         convreplay_restore_accepted=False,
+        prefix_match_evidence=None,
     )
 
 
