@@ -787,6 +787,11 @@ class ReplaySSMConvReplayRuntimeManager:
         equal-length requests from different prefix groups from crossing.
         """
         input_ids = getattr(request, "origin_input_ids", None)
+        warmup_custom = getattr(request.sampling_params, "custom_params", None)
+        if isinstance(warmup_custom, dict) and warmup_custom.get(
+            "convreplay_disable_online_observation"
+        ):
+            return False
         self._observe_online_request(input_ids)
         event = self._online_planner.last_event if self._online_planner else None
 

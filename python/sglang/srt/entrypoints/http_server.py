@@ -666,7 +666,11 @@ async def health_generate(request: Request) -> Response:
     ):
         return Response(status_code=200)
 
-    sampling_params = {"max_new_tokens": 1, "temperature": 0.0}
+    sampling_params = {
+        "max_new_tokens": 1,
+        "temperature": 0.0,
+        "custom_params": {"convreplay_disable_online_observation": True},
+    }
     # uuid keeps rids unique across tokenizer workers (a bare time.time() can
     # collide and crash the shared DetokenizerManager decode_status).
     rid = f"{HEALTH_CHECK_RID_PREFIX}_{uuid.uuid4().hex}"
@@ -2210,6 +2214,7 @@ def _execute_server_warmup(server_args: ServerArgs):
         "sampling_params": {
             "temperature": 0,
             "max_new_tokens": max_new_tokens,
+            "custom_params": {"convreplay_disable_online_observation": True},
         },
     }
     if server_args.skip_tokenizer_init:
