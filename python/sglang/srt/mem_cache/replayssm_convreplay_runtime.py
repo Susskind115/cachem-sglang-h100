@@ -804,7 +804,8 @@ class ReplaySSMConvReplayRuntimeManager:
             custom["convreplay_online_source"] = int(event["source"])
             custom["convreplay_online_endpoint"] = int(event["observed_endpoint"])
             producer_source = int(event.get("producer_source", event["source"]))
-            route = self._route_key(event["family_id"], producer_source)
+            producer_group = str(event.get("producer_group", event["family_id"]))
+            route = self._route_key(producer_group, producer_source)
             if (
                 producer_source > 0
                 and input_ids is not None
@@ -812,11 +813,11 @@ class ReplaySSMConvReplayRuntimeManager:
                 and route not in self._states
             ):
                 custom["convreplay_capture_endpoint"] = producer_source
-                custom["convreplay_capture_group"] = str(event["family_id"])
+                custom["convreplay_capture_group"] = producer_group
                 logger.info(
                     "ConvReplay producer-pass State intent group=%s "
                     "source=%d request_length=%d",
-                    event["family_id"],
+                    producer_group,
                     producer_source,
                     len(input_ids),
                 )

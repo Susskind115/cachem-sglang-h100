@@ -34,6 +34,7 @@ from sglang.srt.mem_cache.convreplay_unified_value import (
     UnifiedValuePlanner,
     allocate_options_globally,
 )
+from sglang.srt.utils import logger
 
 
 STATE_STRIDE = 64
@@ -80,6 +81,7 @@ class _OnlineFamily:
     native_history: list[int] = field(default_factory=list)
     natural_tail_source: int = 0
     speculative_tail_source: int = 0
+    prefer_exact_tail: bool = False
 
     @property
     def repeated(self) -> bool:
@@ -106,6 +108,11 @@ class ConvReplayOnlinePlanner:
         self.enable_factors = enable_factors
         self.generation = -1
         self.families: dict[str, _OnlineFamily] = {}
+        self._global_common_prefix: list[int] | None = None
+        self._global_request_count = 0
+        self._global_endpoint_suffix_counts: dict[tuple[int, int], int] = {}
+        self._frontier_options_cache: dict[str, list[LayoutOption]] = {}
+        self._frontier_producer_keys: set[tuple[str, tuple[int, ...], tuple[tuple[int, int, int], ...]]] = set()
         self._family_by_prompt: dict[str, str] = {}
         self._join_keys: dict[str, list[str]] = {}
         self.last_event: dict | None = None
@@ -202,6 +209,28 @@ class ConvReplayOnlinePlanner:
     def _natural_tail_source(prefix_length: int) -> int:
         source = prefix_length // STATE_STRIDE * STATE_STRIDE
         return max(0, source)
+
+    def _frontier_family(self) -> _OnlineFamily | None:
+        """Build a cross-family candidate at the observed global prefix."""
+        prefix = self._global_common_prefix
+        if prefix is None or len(self.families) < 2:
+            return None
+        endpoint = len(prefix)
+        if endpoint < STATE_STRIDE:
+            return None
+        digest = hashlib.sha256(_token_hash(prefix).encode()).hexdigest()[:16]
+        return _OnlineFamily(
+            family_id=f"online-frontier-{digest}",
+            join_key=_token_hash(prefix),
+            common_prefix=list(prefix),
+            request_count=self._global_request_count,
+            unique_variant_count=len(self.families),
+            endpoint_suffix_counts=dict(self._global_endpoint_suffix_counts),
+            observed_endpoint=endpoint,
+            natural_tail_source=self._natural_tail_source(endpoint),
+            speculative_tail_source=self._speculative_tail_source(endpoint),
+            prefer_exact_tail=True,
+        )
 
     @staticmethod
     def _speculative_tail_source(prefix_length: int) -> int:
@@ -475,6 +504,21 @@ class ConvReplayOnlinePlanner:
 
     def observe(self, tokens: list[int]) -> ConvReplayPlanEnvelope | None:
         """Observe one arrived request and return an updated plan envelope."""
+        self._global_request_count += 1
+        if self._global_common_prefix is None:
+            self._global_common_prefix = list(tokens)
+        else:
+            global_match = _lcp(self._global_common_prefix, tokens)
+            self._global_common_prefix = self._global_common_prefix[:global_match]
+        global_endpoint = len(self._global_common_prefix)
+        global_suffix = len(tokens) - global_endpoint
+        self._global_endpoint_suffix_counts[(global_endpoint, global_suffix)] = (
+            self._global_endpoint_suffix_counts.get(
+                (global_endpoint, global_suffix), 0
+            )
+            + 1
+        )
+
         prompt_hash = _token_hash(tokens)
         exact_repeat = prompt_hash in self._family_by_prompt
         if exact_repeat:
@@ -548,7 +592,11 @@ class ConvReplayOnlinePlanner:
 
         if self._unified_planner is not None:
             family_options = {}
-            for candidate in self.families.values():
+            frontier = self._frontier_family()
+            candidates = [*self.families.values()]
+            if frontier is not None:
+                candidates.append(frontier)
+            for candidate in candidates:
                 arrivals = max(1, candidate.request_count)
                 cold_weight = 4.0 / (4.0 + arrivals)
                 input_data = FamilyPlanInput(
@@ -567,8 +615,18 @@ class ConvReplayOnlinePlanner:
                     natural_tail_source=candidate.natural_tail_source,
                     speculative_tail_source=candidate.speculative_tail_source,
                 )
-                is_current = candidate.family_id == family.family_id
-                if is_current:
+                is_current = candidate.family_id == family.family_id or (
+                    frontier is not None and candidate.family_id == frontier.family_id
+                )
+                if candidate is frontier:
+                    options = self._frontier_options_cache.get(candidate.family_id)
+                    if options is None:
+                        options = self._unified_planner.build_family_options(
+                            input_data,
+                            UnifiedRuntimeFamily(family_id=candidate.family_id),
+                        )
+                        self._frontier_options_cache[candidate.family_id] = options
+                elif is_current:
                     options = self._unified_planner.build_family_options(
                         input_data,
                         UnifiedRuntimeFamily(family_id=candidate.family_id),
@@ -618,7 +676,7 @@ class ConvReplayOnlinePlanner:
                 global_budget_state_equivalents=self.max_families,
             )
             plans = []
-            for candidate in self.families.values():
+            for candidate in candidates:
                 option = allocation.get(candidate.family_id)
                 if option is None or not option.states:
                     continue
@@ -663,23 +721,70 @@ class ConvReplayOnlinePlanner:
                 if plan is not None:
                     plans.append(plan)
             selected = allocation.get(family.family_id)
+            frontier_selected = (
+                allocation.get(frontier.family_id)
+                if frontier is not None
+                else None
+            )
+            frontier_layout_key = None
+            if frontier_selected is not None:
+                frontier_layout_key = (
+                    frontier.family_id,
+                    tuple(frontier_selected.states),
+                    tuple(
+                        (item.source, item.stop, item.pages)
+                        for item in frontier_selected.factors
+                    ),
+                )
+            producer_family = family
+            producer_option = selected
+            if (
+                frontier_layout_key is not None
+                and frontier_layout_key not in self._frontier_producer_keys
+            ):
+                producer_family = frontier
+                producer_option = frontier_selected
+                self._frontier_producer_keys.add(frontier_layout_key)
+                logger.info(
+                    "ConvReplay GlobalFrontier producer selected group=%s "
+                    "states=%s factors=%s",
+                    frontier.family_id,
+                    tuple(frontier_selected.states),
+                    tuple(
+                        (item.source, item.stop)
+                        for item in frontier_selected.factors
+                    ),
+                )
             selected_source = 0
             producer_source = 0
+            if producer_option is not None:
+                if producer_option.factors:
+                    producer_base_source = int(producer_option.factors[0].source)
+                elif producer_option.states:
+                    producer_base_source = int(max(producer_option.states))
+                else:
+                    producer_base_source = 0
+                if (
+                    not producer_family.prefer_exact_tail
+                    and producer_family.speculative_tail_source
+                    in producer_option.states
+                ):
+                    producer_source = int(producer_family.speculative_tail_source)
+                if producer_family.natural_tail_source in producer_option.states:
+                    producer_source = int(producer_family.natural_tail_source)
+                if producer_source == 0:
+                    producer_source = producer_base_source
             if selected is not None:
                 if selected.factors:
                     selected_source = int(selected.factors[0].source)
                 elif selected.states:
                     selected_source = int(max(selected.states))
-                producer_source = selected_source
-                if family.speculative_tail_source in selected.states:
-                    producer_source = int(family.speculative_tail_source)
-                elif family.natural_tail_source in selected.states:
-                    producer_source = int(family.natural_tail_source)
             self.last_event = {
                 "family_id": family.family_id,
                 "observed_endpoint": family.observed_endpoint,
                 "source": selected_source,
                 "producer_source": producer_source,
+                "producer_group": producer_family.family_id,
             }
             if not plans:
                 return None
