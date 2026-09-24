@@ -104,8 +104,12 @@ class ConvReplayOnlinePlanner:
         max_families: int = 96,
         enable_factors: bool = True,
         policy: str = "conservative",
+        min_join_tokens: int = MIN_JOIN_TOKENS,
     ):
+        if min_join_tokens <= 0:
+            raise ValueError("min_join_tokens must be positive")
         self.max_families = max_families
+        self.min_join_tokens = min_join_tokens
         self.enable_factors = enable_factors
         self.generation = -1
         self.families: dict[str, _OnlineFamily] = {}
@@ -142,12 +146,11 @@ class ConvReplayOnlinePlanner:
             else None
         )
 
-    @staticmethod
-    def _join_key(tokens: list[int]) -> str:
-        return _token_hash(tokens[:MIN_JOIN_TOKENS])
+    def _join_key(self, tokens: list[int]) -> str:
+        return _token_hash(tokens[:self.min_join_tokens])
 
     def _candidate_family(self, tokens: list[int]) -> tuple[_OnlineFamily | None, int, float]:
-        if len(tokens) < MIN_JOIN_TOKENS:
+        if len(tokens) < self.min_join_tokens:
             return None, 0, 0.0
         key = self._join_key(tokens)
         best = None
@@ -157,7 +160,7 @@ class ConvReplayOnlinePlanner:
             family = self.families[family_id]
             match = _lcp(family.common_prefix, tokens)
             coverage = match / min(len(family.common_prefix), len(tokens))
-            if match < MIN_JOIN_TOKENS or coverage < MIN_JOIN_COVERAGE:
+            if match < self.min_join_tokens or coverage < MIN_JOIN_COVERAGE:
                 continue
             if match > best_match or (match == best_match and coverage > best_coverage):
                 best = family

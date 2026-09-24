@@ -46,6 +46,37 @@ def test_state_only_mode_suppresses_factors():
     assert envelope.plans[0].selected_lattice_states
 
 
+def test_configurable_family_threshold_recognizes_short_family_b():
+    base = tokens(512)
+    prompts = [base[:320], base[:448], base[:336] + [900000] * 64,
+               base[:416] + [900001] * 64]
+    planner = ConvReplayOnlinePlanner(policy="unified", min_join_tokens=256)
+    default = ConvReplayOnlinePlanner(policy="unified")
+    family_ids = []
+    for prompt in prompts:
+        planner.observe(prompt)
+        default.observe(prompt)
+        family_ids.append(planner.last_event["family_id"])
+    assert len(set(family_ids)) == 1
+    assert len(planner.families) == 1
+    assert len(default.families) > 1
+    assert planner.max_families == default.max_families == 96
+    other = base[:255] + [900002] * 65
+    planner.observe(other)
+    assert len(planner.families) == 2
+
+
+def test_runtime_forwards_family_recognition_threshold():
+    manager = ReplaySSMConvReplayRuntimeManager(SimpleNamespace(
+        server_args=SimpleNamespace(
+            enable_convreplay_online_planner=True,
+            convreplay_online_min_join_tokens=256,
+        ),
+    ))
+    assert manager._online_planner.min_join_tokens == 256
+    assert manager._online_planner.max_families == 96
+
+
 def test_unified_policy_promotes_factor_after_stabilization():
     planner = ConvReplayOnlinePlanner(policy="unified")
     family, envelope = observe_stable_family(planner)

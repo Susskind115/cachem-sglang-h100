@@ -1910,6 +1910,11 @@ class ServerArgs:
         "Use the online ConvReplay planner for matched-prefix States without Factors.",
         NS("exec.mamba"),
     ] = False
+    convreplay_online_min_join_tokens: A[
+        int,
+        "Minimum shared prefix tokens for online ConvReplay family recognition.",
+        NS("exec.mamba"),
+    ] = 512
     convreplay_online_planner_policy: A[
         str,
         "Online ConvReplay planner policy: conservative or unified.",
@@ -6699,6 +6704,8 @@ class ServerArgs:
 
     def _handle_linear_attn_backend(self):
         if self.enable_convreplay_install_graph:
+            if self.convreplay_online_min_join_tokens <= 0:
+                raise ValueError("--convreplay-online-min-join-tokens must be positive")
             if self.convreplay_runtime_plan_path and not os.path.isfile(
                 self.convreplay_runtime_plan_path
             ):
