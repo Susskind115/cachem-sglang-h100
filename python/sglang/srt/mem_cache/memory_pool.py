@@ -2188,6 +2188,31 @@ class HybridReqToTokenPool(ReqToTokenPool):
         req.replayssm_seed_track_idx = slots[0]
         return req.replayssm_seed_track_idx
 
+    def alloc_convreplay_multi_state_track_slots(
+        self, req: Req, count: int
+    ) -> Optional[torch.Tensor]:
+        """Allocate temporary slots for flattened ConvReplay State capture."""
+        if count <= 0:
+            return None
+        existing = req.convreplay_multi_state_track_slots
+        if existing is not None and existing.numel() >= count:
+            return existing
+        if existing is not None:
+            self.release_convreplay_multi_state_track_slots(req)
+        slots = self.mamba_allocator.alloc(count)
+        if slots is None:
+            return None
+        self._reset_replayssm_checkpoint_slots(slots)
+        req.convreplay_multi_state_track_slots = slots
+        return slots
+
+    def release_convreplay_multi_state_track_slots(self, req: Req) -> None:
+        slots = req.convreplay_multi_state_track_slots
+        if slots is None:
+            return
+        self.mamba_allocator.free(slots)
+        req.convreplay_multi_state_track_slots = None
+
     def release_replayssm_seed_track_slot(self, req: Req) -> None:
         slot = req.replayssm_seed_track_idx
         if slot is None:
@@ -2247,6 +2272,7 @@ class HybridReqToTokenPool(ReqToTokenPool):
 
         self.free_mamba_ping_pong_buffer(req, mamba_ping_pong_track_buffer_to_keep)
         self.release_replayssm_seed_track_slot(req)
+        self.release_convreplay_multi_state_track_slots(req)
 
     def free_mamba_ping_pong_buffer(
         self, req: Req, buffer_to_keep: Optional[int] = None
@@ -2282,6 +2308,7 @@ class HybridReqToTokenPool(ReqToTokenPool):
         # cleanup paths leak-free even if no physical state was ever materialized.
         self.free_mamba_ping_pong_buffer(req)
         self.release_replayssm_seed_track_slot(req)
+        self.release_convreplay_multi_state_track_slots(req)
         if getattr(self, "_replayssm_capture_runs", None):
             from sglang.srt.mem_cache.replayssm_prefix_capture import (
                 release_capture_run,

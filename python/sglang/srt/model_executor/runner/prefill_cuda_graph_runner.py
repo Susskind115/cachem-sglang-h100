@@ -423,6 +423,13 @@ class PrefillCudaGraphRunner(BaseCudaGraphRunner):
             hidden_size=self.model_runner.model_config.hidden_size,
             dtype=self.model_runner.dtype,
             enable_mamba_track=self.mamba_track_enabled,
+            convreplay_state_capture_kmax=int(
+                getattr(
+                    self.model_runner.server_args,
+                    "convreplay_multi_state_capture_kmax",
+                    0,
+                )
+            ),
         )
         self.buffers.share_buffers()
         # Token-axis FB-shared slot registry adopting PrefillInputBuffers
@@ -437,6 +444,13 @@ class PrefillCudaGraphRunner(BaseCudaGraphRunner):
             hidden_size=self.model_runner.model_config.hidden_size,
             embed_dtype=self.model_runner.dtype,
             enable_mamba_track=self.mamba_track_enabled,
+            convreplay_state_capture_kmax=int(
+                getattr(
+                    self.model_runner.server_args,
+                    "convreplay_multi_state_capture_kmax",
+                    0,
+                )
+            ),
             enable_num_token_non_padded=enable_num_token_non_padded(),
             enable_prefill_moe_padding_mask=self.enable_prefill_moe_padding_mask,
             require_gathered_buffer=require_gathered_buffer(model_runner.server_args),
@@ -1455,6 +1469,26 @@ class PrefillCudaGraphRunner(BaseCudaGraphRunner):
                     if registry.has_slot("mamba_track_seqlens")
                     else None
                 ),
+                convreplay_state_capture_queue_valid=(
+                    _slot("convreplay_state_capture_queue_valid")
+                    if registry.has_slot("convreplay_state_capture_queue_valid")
+                    else None
+                ),
+                convreplay_state_capture_queue_row=(
+                    _slot("convreplay_state_capture_queue_row")
+                    if registry.has_slot("convreplay_state_capture_queue_row")
+                    else None
+                ),
+                convreplay_state_capture_queue_boundary=(
+                    _slot("convreplay_state_capture_queue_boundary")
+                    if registry.has_slot("convreplay_state_capture_queue_boundary")
+                    else None
+                ),
+                convreplay_state_capture_queue_dst_slot=(
+                    _slot("convreplay_state_capture_queue_dst_slot")
+                    if registry.has_slot("convreplay_state_capture_queue_dst_slot")
+                    else None
+                ),
                 encoder_lens=None,
                 return_logprob=False,
                 extend_num_tokens=num_tokens,
@@ -1685,6 +1719,26 @@ class PrefillCudaGraphRunner(BaseCudaGraphRunner):
             if registry.has_slot("mamba_track_seqlens")
             else None
         )
+        convreplay_state_capture_queue_valid = (
+            _slot("convreplay_state_capture_queue_valid")
+            if registry.has_slot("convreplay_state_capture_queue_valid")
+            else None
+        )
+        convreplay_state_capture_queue_row = (
+            _slot("convreplay_state_capture_queue_row")
+            if registry.has_slot("convreplay_state_capture_queue_row")
+            else None
+        )
+        convreplay_state_capture_queue_boundary = (
+            _slot("convreplay_state_capture_queue_boundary")
+            if registry.has_slot("convreplay_state_capture_queue_boundary")
+            else None
+        )
+        convreplay_state_capture_queue_dst_slot = (
+            _slot("convreplay_state_capture_queue_dst_slot")
+            if registry.has_slot("convreplay_state_capture_queue_dst_slot")
+            else None
+        )
 
         input_ids = _slot("input_ids")
         input_embeds = (
@@ -1734,6 +1788,10 @@ class PrefillCudaGraphRunner(BaseCudaGraphRunner):
             mamba_track_indices=mamba_track_indices,
             mamba_track_mask=mamba_track_mask,
             mamba_track_seqlens=mamba_track_seqlens,
+            convreplay_state_capture_queue_valid=convreplay_state_capture_queue_valid,
+            convreplay_state_capture_queue_row=convreplay_state_capture_queue_row,
+            convreplay_state_capture_queue_boundary=convreplay_state_capture_queue_boundary,
+            convreplay_state_capture_queue_dst_slot=convreplay_state_capture_queue_dst_slot,
             encoder_lens=forward_batch.encoder_lens,
             return_logprob=(
                 forward_batch.return_logprob

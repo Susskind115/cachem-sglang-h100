@@ -181,6 +181,9 @@ class ReplaySSMConvReplayRuntimeManager:
         self._matched_state_waiting_count = 0
         self._matched_state_pool_full_count = 0
         self._matched_state_capture_count = 0
+        self._state_capture_audit_references: dict[
+            int, tuple[torch.Tensor, torch.Tensor]
+        ] = {}
         self.natural_route_count = 0
         self._install_conv_weights = None
         self._install_conv_bias = None
@@ -2038,6 +2041,8 @@ class ReplaySSMConvReplayRuntimeManager:
         self._begin_selected_captures(forward_batch)
 
     def capture(self, forward_batch) -> None:
+        self._publish_flattened_state_captures(forward_batch)
+        self._audit_flattened_state_capture(forward_batch)
         pendings = list(self._pending_graph_installs)
         self._pending_graph_installs.clear()
         self._pending_graph_install = None
@@ -2247,6 +2252,160 @@ class ReplaySSMConvReplayRuntimeManager:
             len(self._states),
         )
         self._log_pool_usage("state_captured")
+
+    def _audit_flattened_state_capture(self, forward_batch) -> None:
+        """Compare flattened capture payloads with single-boundary references."""
+        label = getattr(forward_batch, "convreplay_state_capture_audit_label", None)
+        if label is None:
+            return
+        cache = self.model_runner.req_to_token_pool.mamba_pool.mamba_cache
+        queue_valid = getattr(
+            forward_batch, "convreplay_state_capture_queue_valid", None
+        )
+
+        if queue_valid is not None and bool(queue_valid.any()):
+            boundaries = forward_batch.convreplay_state_capture_queue_boundary.tolist()
+            destinations = (
+                forward_batch.convreplay_state_capture_queue_dst_slot.tolist()
+            )
+            valid = queue_valid.tolist()
+            items = [
+                (int(boundary), int(destination))
+                for boundary, destination, is_valid in zip(
+                    boundaries, destinations, valid
+                )
+                if is_valid
+            ]
+        elif (
+            forward_batch.batch_size == 1
+            and forward_batch.mamba_track_mask is not None
+            and bool(forward_batch.mamba_track_mask[0])
+        ):
+            relative = int(forward_batch.mamba_track_seqlens[0]) - int(
+                forward_batch.extend_prefix_lens[0]
+            )
+            boundary = (
+                relative - 1 if relative % 64 == 1 else relative // 64 * 64
+            )
+            items = [(boundary, int(forward_batch.mamba_track_indices[0]))]
+        else:
+            return
+
+        for boundary, slot in items:
+            temporal = cache.temporal[:, slot].detach().clone()
+            conv = cache.conv[0][:, slot].detach().clone()
+            reference = self._state_capture_audit_references.get(boundary)
+            if label == "reference":
+                self._state_capture_audit_references[boundary] = (temporal, conv)
+                logger.info(
+                    "ConvReplay State audit reference boundary=%d slot=%d",
+                    boundary,
+                    slot,
+                )
+                continue
+            if reference is None:
+                logger.info(
+                    "ConvReplay State audit missing_reference boundary=%d label=%s",
+                    boundary,
+                    label,
+                )
+                continue
+            state_delta = (temporal.float() - reference[0].float()).abs()
+            conv_delta = (conv.float() - reference[1].float()).abs()
+            logger.info(
+                "ConvReplay State audit label=%s boundary=%d slot=%d "
+                "state_max=%.9g conv_max=%.9g state_exact=%s conv_exact=%s",
+                label,
+                boundary,
+                slot,
+                float(state_delta.max()),
+                float(conv_delta.max()),
+                torch.equal(temporal, reference[0]),
+                torch.equal(conv, reference[1]),
+            )
+
+    def _publish_flattened_state_captures(self, forward_batch) -> None:
+        """Materialize valid flattened scratch States after the forward."""
+        valid = getattr(
+            forward_batch, "convreplay_state_capture_queue_valid", None
+        )
+        groups = getattr(
+            forward_batch, "convreplay_state_capture_queue_groups", None
+        )
+        if valid is None or not bool(valid.any()) or groups is None:
+            return
+        boundaries = forward_batch.convreplay_state_capture_queue_boundary.tolist()
+        destinations = (
+            forward_batch.convreplay_state_capture_queue_dst_slot.tolist()
+        )
+        if not (len(groups) == len(valid) == len(boundaries) == len(destinations)):
+            raise RuntimeError("ConvReplay flattened State queue is not aligned")
+        cache = self.model_runner.req_to_token_pool.mamba_pool.mamba_cache
+        captured = 0
+        for group, boundary, slot, is_valid in zip(
+            groups, boundaries, destinations, valid.tolist()
+        ):
+            if not is_valid:
+                continue
+            group = str(group)
+            boundary = int(boundary)
+            route = self._route_key(group, boundary)
+            if route in self._states and route in self._state_replica_refs:
+                self._matched_state_duplicate_count += 1
+                continue
+            state_ref = self.materialized_state_pool.capture_from(
+                temporal=cache.temporal,
+                conv=cache.conv,
+                source_slot=int(slot),
+            )
+            if state_ref is None and self._evict_coldest_group(exclude=group):
+                state_ref = self.materialized_state_pool.capture_from(
+                    temporal=cache.temporal,
+                    conv=cache.conv,
+                    source_slot=int(slot),
+                )
+            if state_ref is None:
+                self._matched_state_pool_full_count += 1
+                logger.warning(
+                    "ConvReplay flattened State pool full boundary=%d group=%s",
+                    boundary,
+                    group,
+                )
+                continue
+            storage_slot = self.materialized_state_pool.storage_index(state_ref)
+            self._states[route] = (
+                self.materialized_state_pool.temporal[:, storage_slot].detach(),
+                self.materialized_state_pool.conv[0][:, storage_slot].detach(),
+            )
+            self._state_replica_refs[route] = state_ref
+            if self.conv_window_pool is not None:
+                self.conv_window_pool.publish_state_window_at_state_slot(
+                    namespace=self._capture_namespace(
+                        self._convreplay_namespace(), group
+                    ),
+                    token_length=boundary,
+                    state_slot_id=state_ref.slot_id,
+                    window=self._states[route][1],
+                )
+            if cache.temporal.is_cuda:
+                ready_event = torch.cuda.Event()
+                ready_event.record()
+                self._state_ready_events[route] = ready_event
+            self._touch_group(group)
+            self.capture_count += 1
+            self._matched_state_capture_count += 1
+            captured += 1
+            logger.info(
+                "ConvReplay flattened State captured boundary=%d group=%s "
+                "scratch_slot=%d state_slot=%d states=%d",
+                boundary,
+                group,
+                int(slot),
+                state_ref.slot_id,
+                len(self._states),
+            )
+        if captured:
+            self._log_pool_usage("flattened_state_captured")
 
     def _finish_graph_install(
         self,

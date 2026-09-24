@@ -52,6 +52,10 @@ INDEX_SEMANTIC_BUFFERS = frozenset(
         "req_pool_indices",
         "mamba_track_indices",
         "mamba_track_mask",
+        "convreplay_state_capture_queue_valid",
+        "convreplay_state_capture_queue_row",
+        "convreplay_state_capture_queue_boundary",
+        "convreplay_state_capture_queue_dst_slot",
         "mamba_logical_cursor_slots",
     }
 )

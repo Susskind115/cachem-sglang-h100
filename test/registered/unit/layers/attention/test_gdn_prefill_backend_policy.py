@@ -174,6 +174,10 @@ class TestFlashInferGDNPrefillBackendPolicy(unittest.TestCase):
         forward_batch = SimpleNamespace(
             mamba_track_mask=torch.tensor([True]),
             mamba_track_indices=torch.tensor([7]),
+            mamba_logical_cursors=None,
+            mamba_factor_capture_tokens=None,
+            mamba_factor_capture_page_indices=None,
+            mamba_factor_continuation_tokens=None,
         )
 
         def init_base(instance, _forward_batch):

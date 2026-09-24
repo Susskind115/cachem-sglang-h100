@@ -52,7 +52,7 @@ from sglang.srt.layers.dp_attention import (
 from sglang.srt.model_executor.forward_batch_deepseek_mha_mixin import (
     ForwardBatchDeepSeekMHAMixin,
 )
-from sglang.srt.runtime_context import get_exec, get_parallel
+from sglang.srt.runtime_context import get_exec, get_parallel, get_server_args
 from sglang.srt.utils import (
     is_cuda,
     is_hip,
@@ -489,6 +489,12 @@ class ForwardBatch(ForwardBatchDeepSeekMHAMixin):
     convreplay_state_capture_rows: Optional[List[int]] = None
     convreplay_state_capture_endpoints: Optional[List[int]] = None
     convreplay_state_capture_groups: Optional[List[str]] = None
+    convreplay_state_capture_queue_valid: Optional[torch.Tensor] = None
+    convreplay_state_capture_queue_row: Optional[torch.Tensor] = None
+    convreplay_state_capture_queue_boundary: Optional[torch.Tensor] = None
+    convreplay_state_capture_queue_dst_slot: Optional[torch.Tensor] = None
+    convreplay_state_capture_queue_groups: Optional[List[str]] = None
+    convreplay_state_capture_audit_label: Optional[str] = None
     convreplay_online_groups: Optional[List[Optional[str]]] = None
     convreplay_restore_endpoints: Optional[List[Optional[int]]] = None
     convreplay_restore_groups: Optional[List[Optional[str]]] = None
@@ -946,7 +952,12 @@ class ForwardBatch(ForwardBatchDeepSeekMHAMixin):
         convreplay_state_capture_rows: list[int] = []
         convreplay_state_capture_endpoints: list[int] = []
         convreplay_state_capture_groups: list[str] = []
-        for req in batch.reqs:
+        queue_valid: list[bool] = []
+        queue_rows: list[int] = []
+        queue_boundaries: list[int] = []
+        queue_dst_slots: list[int] = []
+        queue_groups: list[str] = []
+        for request_row, req in enumerate(batch.reqs):
             custom = req.sampling_params.custom_params
             if not isinstance(custom, dict):
                 convreplay_restore_endpoints.append(None)
@@ -971,6 +982,67 @@ class ForwardBatch(ForwardBatchDeepSeekMHAMixin):
                 convreplay_state_capture_rows.append(len(convreplay_online_groups) - 1)
                 convreplay_state_capture_endpoints.append(int(state_endpoint))
                 convreplay_state_capture_groups.append(str(state_group))
+            multi_state_captures = custom.get("convreplay_multi_state_captures")
+            if multi_state_captures:
+                track_slots = req.convreplay_multi_state_track_slots
+                if track_slots is None or track_slots.numel() < len(
+                    multi_state_captures
+                ):
+                    raise RuntimeError(
+                        "ConvReplay multi-State scratch slots are unavailable"
+                    )
+                for item_index, item in enumerate(multi_state_captures):
+                    boundary = int(item["boundary"])
+                    prefix_len = int(extend_prefix_lens[request_row])
+                    valid = (
+                        prefix_len
+                        < boundary
+                        < prefix_len + req.extend_range.length
+                        and boundary % 64 == 0
+                    )
+                    queue_valid.append(valid)
+                    queue_rows.append(len(convreplay_online_groups) - 1)
+                    queue_boundaries.append(boundary if valid else 0)
+                    queue_dst_slots.append(
+                        int(track_slots[item_index].item()) if valid else 0
+                    )
+                    queue_groups.append(str(item["group"]) if valid else "")
+
+        queue_kmax = int(
+            getattr(
+                get_server_args(),
+                "convreplay_multi_state_capture_kmax",
+                0,
+            )
+        )
+        if queue_kmax > 0:
+            queue_valid.extend([False] * (queue_kmax - len(queue_valid)))
+            queue_rows.extend([0] * (queue_kmax - len(queue_rows)))
+            queue_boundaries.extend([0] * (queue_kmax - len(queue_boundaries)))
+            queue_dst_slots.extend([0] * (queue_kmax - len(queue_dst_slots)))
+            queue_groups.extend([""] * (queue_kmax - len(queue_groups)))
+            if len(queue_valid) != queue_kmax:
+                raise RuntimeError("ConvReplay multi-State queue exceeds Kmax")
+            queue_device = model_runner.device
+            queue_valid_tensor = torch.tensor(
+                queue_valid, dtype=torch.bool, device=queue_device
+            )
+            queue_row_tensor = torch.tensor(
+                queue_rows, dtype=torch.int64, device=queue_device
+            )
+            queue_boundary_tensor = torch.tensor(
+                queue_boundaries, dtype=torch.int64, device=queue_device
+            )
+            queue_dst_slot_tensor = torch.tensor(
+                queue_dst_slots, dtype=torch.int64, device=queue_device
+            )
+            queue_groups_tensor = queue_groups
+        else:
+            queue_valid_tensor = None
+            queue_row_tensor = None
+            queue_boundary_tensor = None
+            queue_dst_slot_tensor = None
+            queue_groups_tensor = None
 
         ret = cls(
             # Required core inputs
@@ -1067,6 +1139,25 @@ class ForwardBatch(ForwardBatchDeepSeekMHAMixin):
                 convreplay_state_capture_groups
                 if convreplay_state_capture_groups
                 else None
+            ),
+            convreplay_state_capture_queue_valid=queue_valid_tensor,
+            convreplay_state_capture_queue_row=queue_row_tensor,
+            convreplay_state_capture_queue_boundary=queue_boundary_tensor,
+            convreplay_state_capture_queue_dst_slot=queue_dst_slot_tensor,
+            convreplay_state_capture_queue_groups=queue_groups_tensor,
+            convreplay_state_capture_audit_label=next(
+                (
+                    str(req.sampling_params.custom_params[
+                        "convreplay_state_capture_audit_label"
+                    ])
+                    for req in batch.reqs
+                    if isinstance(req.sampling_params.custom_params, dict)
+                    and req.sampling_params.custom_params.get(
+                        "convreplay_state_capture_audit_label"
+                    )
+                    is not None
+                ),
+                None,
             ),
             convreplay_restore_endpoints=(
                 convreplay_restore_endpoints

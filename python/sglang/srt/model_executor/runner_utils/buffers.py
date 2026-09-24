@@ -365,6 +365,10 @@ class PrefillInputBuffers(ForwardInputBuffers):
     mamba_track_indices: Optional[torch.Tensor]
     mamba_track_mask: Optional[torch.Tensor]
     mamba_track_seqlens: Optional[torch.Tensor]
+    convreplay_state_capture_queue_valid: Optional[torch.Tensor]
+    convreplay_state_capture_queue_row: Optional[torch.Tensor]
+    convreplay_state_capture_queue_boundary: Optional[torch.Tensor]
+    convreplay_state_capture_queue_dst_slot: Optional[torch.Tensor]
     positions: torch.Tensor
     input_embeds: Optional[torch.Tensor]
     mrope_positions: Optional[torch.Tensor]
@@ -381,6 +385,7 @@ class PrefillInputBuffers(ForwardInputBuffers):
         hidden_size: int,
         dtype: torch.dtype,
         enable_mamba_track: bool,
+        convreplay_state_capture_kmax: int = 0,
     ) -> PrefillInputBuffers:
         with torch.device(device):
             input_ids = torch.zeros((max_num_tokens,), dtype=torch.int64)
@@ -399,6 +404,25 @@ class PrefillInputBuffers(ForwardInputBuffers):
                 if enable_mamba_track
                 else None
             )
+            if convreplay_state_capture_kmax > 0:
+                queue_shape = (convreplay_state_capture_kmax,)
+                convreplay_state_capture_queue_valid = torch.zeros(
+                    queue_shape, dtype=torch.bool
+                )
+                convreplay_state_capture_queue_row = torch.zeros(
+                    queue_shape, dtype=torch.int64
+                )
+                convreplay_state_capture_queue_boundary = torch.zeros(
+                    queue_shape, dtype=torch.int64
+                )
+                convreplay_state_capture_queue_dst_slot = torch.zeros(
+                    queue_shape, dtype=torch.int64
+                )
+            else:
+                convreplay_state_capture_queue_valid = None
+                convreplay_state_capture_queue_row = None
+                convreplay_state_capture_queue_boundary = None
+                convreplay_state_capture_queue_dst_slot = None
             positions = torch.zeros((max_num_tokens,), dtype=torch.int64)
 
             if is_multimodal:
@@ -415,6 +439,10 @@ class PrefillInputBuffers(ForwardInputBuffers):
             mamba_track_indices=mamba_track_indices,
             mamba_track_mask=mamba_track_mask,
             mamba_track_seqlens=mamba_track_seqlens,
+            convreplay_state_capture_queue_valid=convreplay_state_capture_queue_valid,
+            convreplay_state_capture_queue_row=convreplay_state_capture_queue_row,
+            convreplay_state_capture_queue_boundary=convreplay_state_capture_queue_boundary,
+            convreplay_state_capture_queue_dst_slot=convreplay_state_capture_queue_dst_slot,
             positions=positions,
             input_embeds=input_embeds,
             mrope_positions=mrope_positions,
@@ -462,6 +490,16 @@ class PrefillInputBuffers(ForwardInputBuffers):
             and forward_batch.mamba_track_seqlens is not None
         ):
             self.mamba_track_seqlens[:bs].copy_(forward_batch.mamba_track_seqlens)
+        for queue_field in (
+            "convreplay_state_capture_queue_valid",
+            "convreplay_state_capture_queue_row",
+            "convreplay_state_capture_queue_boundary",
+            "convreplay_state_capture_queue_dst_slot",
+        ):
+            destination = getattr(self, queue_field)
+            source = getattr(forward_batch, queue_field)
+            if destination is not None and source is not None:
+                destination.copy_(source)
 
         if forward_batch.mrope_positions is not None:
             self.mrope_positions[:, :raw_num_tokens].copy_(

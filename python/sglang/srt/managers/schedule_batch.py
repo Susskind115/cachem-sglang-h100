@@ -918,6 +918,8 @@ class Req(ReqDllmMixin):
         self.mamba_pool_idx: Optional[torch.Tensor] = None  # shape (1)
         self.mamba_ping_pong_track_buffer: Optional[torch.Tensor] = None  # shape (2)
         self.mamba_next_track_idx: Optional[int] = None  # 0 or 1
+        # Experimental flattened ConvReplay State-capture scratch slots.
+        self.convreplay_multi_state_track_slots: Optional[torch.Tensor] = None
         self.mamba_last_track_seqlen: Optional[int] = (
             None  # seq len of the last cached mamba state
         )
@@ -1723,6 +1725,7 @@ class Req(ReqDllmMixin):
         self.mamba_pool_idx = None
         self.mamba_ping_pong_track_buffer = None
         self.mamba_next_track_idx = None
+        self.convreplay_multi_state_track_slots = None
         self.mamba_last_track_seqlen = None
         self.mamba_branching_seqlen = None
         self.mamba_cow_src_index = None
@@ -2792,6 +2795,25 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
                 if isinstance(custom, dict)
                 else None
             )
+            multi_state_captures = (
+                custom.get("convreplay_multi_state_captures")
+                if isinstance(custom, dict)
+                else None
+            )
+            if multi_state_captures:
+                if server_args.convreplay_multi_state_capture_kmax < len(
+                    multi_state_captures
+                ):
+                    raise ValueError(
+                        "ConvReplay multi-State capture exceeds configured Kmax"
+                    )
+                slots = self.req_to_token_pool.alloc_convreplay_multi_state_track_slots(
+                    req, len(multi_state_captures)
+                )
+                if slots is None:
+                    raise RuntimeError(
+                        "ConvReplay multi-State track slots are exhausted"
+                    )
             if capture_source is not None:
                 capture_source = int(capture_source)
                 prefix_len = len(req.prefix_indices)

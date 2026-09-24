@@ -847,6 +847,7 @@ def build_prefill_registry(
     hidden_size: int = 0,
     embed_dtype: Optional[torch.dtype] = None,
     enable_mamba_track: bool = False,
+    convreplay_state_capture_kmax: int = 0,
     enable_num_token_non_padded: bool = False,
     enable_prefill_moe_padding_mask: bool = False,
     require_gathered_buffer: bool = False,
@@ -939,6 +940,40 @@ def build_prefill_registry(
         slots.append(GraphSlot("mamba_track_indices", _bs, torch.int64, axis="bs"))
         slots.append(GraphSlot("mamba_track_mask", _bs, torch.bool, axis="bs"))
         slots.append(GraphSlot("mamba_track_seqlens", _bs, torch.int32, axis="bs"))
+    if convreplay_state_capture_kmax > 0:
+        queue_shape = lambda _bs, _mt: (convreplay_state_capture_kmax,)  # noqa: E731
+        slots.extend(
+            [
+                GraphSlot(
+                    "convreplay_state_capture_queue_valid",
+                    queue_shape,
+                    torch.bool,
+                    axis="none",
+                    padding_policy=PaddingPolicy.ZERO,
+                ),
+                GraphSlot(
+                    "convreplay_state_capture_queue_row",
+                    queue_shape,
+                    torch.int64,
+                    axis="none",
+                    padding_policy=PaddingPolicy.ZERO,
+                ),
+                GraphSlot(
+                    "convreplay_state_capture_queue_boundary",
+                    queue_shape,
+                    torch.int64,
+                    axis="none",
+                    padding_policy=PaddingPolicy.ZERO,
+                ),
+                GraphSlot(
+                    "convreplay_state_capture_queue_dst_slot",
+                    queue_shape,
+                    torch.int64,
+                    axis="none",
+                    padding_policy=PaddingPolicy.ZERO,
+                ),
+            ]
+        )
     if enable_num_token_non_padded or enable_prefill_moe_padding_mask:
         from sglang.srt.model_executor.forward_batch_info import (
             compute_local_num_token_non_padded_cpu,

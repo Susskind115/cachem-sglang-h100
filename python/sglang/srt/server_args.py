@@ -1900,6 +1900,11 @@ class ServerArgs:
         "Capture planned Factors from selected rows in mixed prefill batches (experimental).",
         NS("exec.mamba"),
     ] = False
+    convreplay_multi_state_capture_kmax: A[
+        int,
+        "Maximum flattened ConvReplay State captures per prefill batch; zero disables the experimental queue.",
+        NS("exec.mamba"),
+    ] = 0
     convreplay_online_state_only: A[
         bool,
         "Use the online ConvReplay planner for matched-prefix States without Factors.",
@@ -6746,6 +6751,21 @@ class ServerArgs:
                 raise ValueError(
                     "--convreplay-install-max-tokens must be within [1, 256]"
                 )
+            if not 0 <= self.convreplay_multi_state_capture_kmax <= 4:
+                raise ValueError(
+                    "--convreplay-multi-state-capture-kmax must be within [0, 4]"
+                )
+            if (
+                self.convreplay_multi_state_capture_kmax > 0
+                and (
+                    self.mamba_cache_chunk_size != 64
+                    or not self.convreplay_mixed_row_capture
+                )
+            ):
+                raise ValueError(
+                    "ConvReplay multi-State capture requires 64-token chunks "
+                    "and mixed-row capture"
+                )
             if not 0 <= self.convreplay_restore_prewarm_max_tokens <= 512:
                 raise ValueError(
                     "--convreplay-restore-prewarm-max-tokens must be within "
@@ -6778,6 +6798,7 @@ class ServerArgs:
             or self.convreplay_install_fallback != "eager"
             or self.enable_convreplay_online_planner
             or self.convreplay_online_state_only
+            or self.convreplay_multi_state_capture_kmax != 0
         ):
             raise ValueError(
                 "A ConvReplay install option requires "

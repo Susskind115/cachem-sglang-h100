@@ -631,6 +631,78 @@ class GDNAttnBackend(MambaAttnBackendBase):
                     forward_batch, self.forward_metadata, self.device
                 )
 
+    def _capture_flattened_conv_states(
+        self,
+        forward_batch: ForwardBatch,
+        mixed_qkv: torch.Tensor,
+        conv_states: torch.Tensor,
+    ) -> None:
+        """Capture raw conv windows for every valid flattened State intent."""
+        valid = forward_batch.convreplay_state_capture_queue_valid
+        if valid is None:
+            return
+        rows = forward_batch.convreplay_state_capture_queue_row.long()
+        boundaries = forward_batch.convreplay_state_capture_queue_boundary.long()
+        destinations = forward_batch.convreplay_state_capture_queue_dst_slot.long()
+        window = int(conv_states.shape[-1])
+        chunk_size = int(get_server_args().mamba_cache_chunk_size)
+
+        relative = boundaries - forward_batch.extend_prefix_lens.long()[rows]
+        aligned = relative.div(chunk_size, rounding_mode="floor") * chunk_size
+        starts = forward_batch.extend_start_loc.long()[rows] + aligned - window
+        indices = starts[:, None] + torch.arange(
+            window, device=mixed_qkv.device, dtype=torch.int64
+        )[None, :]
+        indices.clamp_(0, mixed_qkv.shape[1] - 1)
+        captured = mixed_qkv[:, indices].transpose(0, 1)
+        previous = conv_states[destinations]
+        valid_view = valid.view((valid.shape[0],) + (1,) * (captured.ndim - 1))
+        conv_states[destinations] = torch.where(
+            valid_view, captured, previous
+        )
+
+    def _capture_flattened_ssm_states(
+        self,
+        forward_batch: ForwardBatch,
+        h: Optional[torch.Tensor],
+        ssm_states: torch.Tensor,
+    ) -> None:
+        """Capture recurrent checkpoints for every valid flattened intent."""
+        valid = forward_batch.convreplay_state_capture_queue_valid
+        if valid is None:
+            return
+        if h is None:
+            raise RuntimeError("Flattened State capture requires GDN checkpoints")
+        rows = forward_batch.convreplay_state_capture_queue_row.long()
+        boundaries = forward_batch.convreplay_state_capture_queue_boundary.long()
+        destinations = forward_batch.convreplay_state_capture_queue_dst_slot.long()
+        chunk_size = int(get_server_args().mamba_cache_chunk_size)
+        checkpoint_counts = (
+            (forward_batch.extend_seq_lens.long() - 1)
+            .div(chunk_size, rounding_mode="floor")
+            + 1
+        )
+        checkpoint_starts = torch.zeros(
+            checkpoint_counts.numel() + 1,
+            dtype=torch.int64,
+            device=h.device,
+        )
+        checkpoint_starts[1:] = torch.cumsum(checkpoint_counts, dim=0)
+        relative = boundaries - forward_batch.extend_prefix_lens.long()[rows]
+        encoded_relative = relative + 1
+        sources = checkpoint_starts[rows] + encoded_relative.div(
+            chunk_size, rounding_mode="floor"
+        )
+        sources.clamp_(0, h.shape[1] - 1)
+
+        compact_h = h.squeeze(0)
+        captured = compact_h[sources].to(ssm_states.dtype, copy=False)
+        previous = ssm_states[destinations]
+        valid_view = valid.view((valid.shape[0],) + (1,) * (captured.ndim - 1))
+        ssm_states[destinations] = torch.where(
+            valid_view, captured, previous
+        )
+
     def _forward_decode_with_state(
         self,
         layer: RadixLinearAttention,
@@ -1354,6 +1426,9 @@ class GDNAttnBackend(MambaAttnBackendBase):
                 conv_states[forward_metadata.conv_states_mask_indices] = (
                     mixed_qkv_to_track
                 )
+            self._capture_flattened_conv_states(
+                forward_batch, mixed_qkv, conv_states
+            )
 
             mixed_qkv = causal_conv1d_fn(
                 mixed_qkv,
@@ -1550,7 +1625,11 @@ class GDNAttnBackend(MambaAttnBackendBase):
                 ),
                 num_state_checkpoints=forward_metadata.num_state_checkpoints,
                 fp32_checkpoints=(
-                    forward_metadata.has_mamba_track_mask
+                    (
+                        forward_metadata.has_mamba_track_mask
+                        or forward_batch.convreplay_state_capture_queue_valid
+                        is not None
+                    )
                     and get_server_args().linear_replayssm_prefix_fp32_checkpoints
                 ),
                 state_checkpoint_every_n_tokens=(
@@ -1596,6 +1675,11 @@ class GDNAttnBackend(MambaAttnBackendBase):
                 self._track_mamba_state_extend(
                     forward_batch, h, ssm_states, forward_metadata
                 )
+            self._capture_flattened_ssm_states(
+                forward_batch,
+                h,
+                ssm_states,
+            )
 
         return core_attn_out
 
