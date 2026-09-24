@@ -78,6 +78,8 @@ class _OnlineFamily:
     endpoint_stable_streak: int = 0
     last_endpoint: int | None = None
     native_history: list[int] = field(default_factory=list)
+    natural_tail_source: int = 0
+    speculative_tail_source: int = 0
 
     @property
     def repeated(self) -> bool:
@@ -182,6 +184,8 @@ class ConvReplayOnlinePlanner:
             common_prefix=list(tokens),
             observed_endpoint=len(tokens),
             endpoint_stable_streak=0,
+            natural_tail_source=self._natural_tail_source(len(tokens)),
+            speculative_tail_source=self._speculative_tail_source(len(tokens)),
         )
         self.families[family_id] = family
         self._join_keys.setdefault(self._join_key(tokens), []).append(family_id)
@@ -193,6 +197,16 @@ class ConvReplayOnlinePlanner:
             self.families.pop(victim.family_id)
             self._join_keys[victim.join_key].remove(victim.family_id)
         return family
+
+    @staticmethod
+    def _natural_tail_source(prefix_length: int) -> int:
+        source = prefix_length // STATE_STRIDE * STATE_STRIDE
+        return max(0, source)
+
+    @staticmethod
+    def _speculative_tail_source(prefix_length: int) -> int:
+        source = (prefix_length // STATE_STRIDE - 1) * STATE_STRIDE
+        return max(0, source)
 
     def _build_plan(self, family: _OnlineFamily) -> ConvReplayRuntimePlan | None:
         lattice_source = (
@@ -501,6 +515,8 @@ class ConvReplayOnlinePlanner:
         )
         family.last_endpoint = endpoint
         family.observed_endpoint = endpoint
+        family.natural_tail_source = self._natural_tail_source(endpoint)
+        family.speculative_tail_source = self._speculative_tail_source(endpoint)
         family.state_endpoints = {
             item for item in family.state_endpoints if item <= endpoint
         }
@@ -548,6 +564,8 @@ class ConvReplayOnlinePlanner:
                     * (arrivals / (arrivals + 1.0)),
                     capture_row_available=candidate.family_id
                     == family.family_id,
+                    natural_tail_source=candidate.natural_tail_source,
+                    speculative_tail_source=candidate.speculative_tail_source,
                 )
                 is_current = candidate.family_id == family.family_id
                 if is_current:
@@ -646,15 +664,22 @@ class ConvReplayOnlinePlanner:
                     plans.append(plan)
             selected = allocation.get(family.family_id)
             selected_source = 0
+            producer_source = 0
             if selected is not None:
                 if selected.factors:
                     selected_source = int(selected.factors[0].source)
                 elif selected.states:
                     selected_source = int(max(selected.states))
+                producer_source = selected_source
+                if family.speculative_tail_source in selected.states:
+                    producer_source = int(family.speculative_tail_source)
+                elif family.natural_tail_source in selected.states:
+                    producer_source = int(family.natural_tail_source)
             self.last_event = {
                 "family_id": family.family_id,
                 "observed_endpoint": family.observed_endpoint,
                 "source": selected_source,
+                "producer_source": producer_source,
             }
             if not plans:
                 return None

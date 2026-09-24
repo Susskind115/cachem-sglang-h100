@@ -168,6 +168,8 @@ class FamilyPlanInput:
     effective_sample_size: float
     exploration_score: float
     capture_row_available: bool
+    natural_tail_source: int = 0
+    speculative_tail_source: int = 0
 
 
 def runtime_units(runtime: UnifiedRuntimeFamily) -> float:
@@ -535,6 +537,27 @@ class UnifiedValuePlanner:
                 reverse=True,
             )
         )
+        tail_sources = {
+            int(input_data.natural_tail_source),
+            int(input_data.speculative_tail_source),
+        }
+        tail_sources.discard(0)
+        tail_sources = {
+            source
+            for source in tail_sources
+            if (
+                source >= STATE_LATTICE_STRIDE
+                and source <= input_data.current_prefix_limit
+                and source % STATE_LATTICE_STRIDE == 0
+            )
+        }
+        if tail_sources:
+            # SGLang naturally crosses 64-token boundaries during prefill. Keep
+            # both the exact tail and its one-lattice backoff in the same value
+            # search so cold families need no separate native-route policy.
+            search_sources = tuple(
+                sorted({*search_sources, *tail_sources}, reverse=True)
+            )
 
         options_by_resource: dict[int, LayoutOption] = {}
         factor_candidate_cache: dict[int, FactorCandidate | None] = {}

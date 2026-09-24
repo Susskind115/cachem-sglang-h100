@@ -584,9 +584,10 @@ class ReplaySSMConvReplayRuntimeManager:
             if not 0 <= row < forward_batch.batch_size:
                 raise ValueError("ConvReplay State capture row is outside the batch")
             prefix, extend = self._request_lengths(forward_batch, row)
-            if endpoint > prefix:
-                # Chunked prefill exposes the same request over several forwards.
-                # Keep the request-level intent and wait for the applicable chunk.
+            if endpoint > prefix + extend:
+                # The request-level intent remains alive until a forward covers
+                # the source. In the common non-chunked path this is the first
+                # producer pass itself.
                 self._matched_state_waiting_count += 1
                 batch_waiting += 1
                 continue
@@ -802,6 +803,23 @@ class ReplaySSMConvReplayRuntimeManager:
             custom["convreplay_online_group"] = str(event["family_id"])
             custom["convreplay_online_source"] = int(event["source"])
             custom["convreplay_online_endpoint"] = int(event["observed_endpoint"])
+            producer_source = int(event.get("producer_source", event["source"]))
+            route = self._route_key(event["family_id"], producer_source)
+            if (
+                producer_source > 0
+                and input_ids is not None
+                and producer_source < len(input_ids)
+                and route not in self._states
+            ):
+                custom["convreplay_capture_endpoint"] = producer_source
+                custom["convreplay_capture_group"] = str(event["family_id"])
+                logger.info(
+                    "ConvReplay producer-pass State intent group=%s "
+                    "source=%d request_length=%d",
+                    event["family_id"],
+                    producer_source,
+                    len(input_ids),
+                )
         if custom.get("convreplay_disable_natural_route"):
             return False
         if custom.get("convreplay_restore_endpoint") is not None:
