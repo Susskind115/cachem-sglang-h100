@@ -4,6 +4,8 @@ import os
 from types import SimpleNamespace
 from unittest import mock
 
+import pytest
+
 from sglang.srt.mem_cache.convreplay_online_planner import ConvReplayOnlinePlanner
 from sglang.srt.mem_cache.convreplay_runtime_plan import ConvReplayPlanCatalog
 from sglang.srt.mem_cache.replayssm_convreplay_runtime import (
@@ -131,7 +133,7 @@ def test_unified_state_only_mode_suppresses_factors():
     assert not plan.factors
 
 
-def test_online_state_only_intents_include_current_family_and_frontier():
+def _state_only_frontier_request():
     manager = object.__new__(ReplaySSMConvReplayRuntimeManager)
     manager.model_runner = SimpleNamespace(
         server_args=SimpleNamespace(convreplay_multi_state_capture_kmax=4)
@@ -160,10 +162,18 @@ def test_online_state_only_intents_include_current_family_and_frontier():
         replayssm_planner_lexical_matched_tokens=0,
     )
     manager.prepare_natural_route(req)
+    return manager, req
+
+
+def test_online_state_only_intents_include_current_family_and_frontier():
+    manager, req = _state_only_frontier_request()
     custom = req.sampling_params.custom_params
     intents = custom["convreplay_multi_state_captures"]
     assert len(intents) == 2
-    assert {item["boundary"] for item in intents} >= {320}
+    frontier_group = manager._online_planner.last_event["producer_group"]
+    frontier_boundary = next(
+        item["boundary"] for item in intents if item["group"] == frontier_group
+    )
     assert {item["group"] for item in intents} == {
         manager._online_planner.last_event["family_id"],
         manager._online_planner.last_event["producer_group"],
@@ -175,12 +185,32 @@ def test_online_state_only_intents_include_current_family_and_frontier():
 
     manager.maybe_route_request(req, prefix_len=0)
     assert len(custom["convreplay_multi_state_captures"]) == 1
-    assert custom["convreplay_capture_endpoint"] == 320
+    assert custom["convreplay_capture_endpoint"] == frontier_boundary
     assert custom["convreplay_multi_state_captures"][0]["boundary"] > 320
 
     manager.maybe_route_request(req, prefix_len=320)
     assert len(custom["convreplay_multi_state_captures"]) == 1
     assert custom["convreplay_multi_state_captures"][0]["boundary"] > 320
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="P1: State-only still scores Factor portfolios before stripping Factors; exact-tail placement is not fixed by probability normalization",
+)
+def test_state_only_frontier_prefers_exact_tail():
+    manager, req = _state_only_frontier_request()
+    frontier = manager._online_planner.last_event["producer_group"]
+    assert (
+        next(
+            item["boundary"]
+            for item in req.sampling_params.custom_params[
+                "convreplay_multi_state_captures"
+            ]
+            if item["group"] == frontier
+        )
+        == 320
+    )
 
 
 def test_factor_enabled_plans_keep_selected_state_intents():

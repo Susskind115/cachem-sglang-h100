@@ -8,6 +8,11 @@ from itertools import combinations
 from statistics import median
 from typing import Any, Iterable
 
+from sglang.srt.mem_cache.convreplay_demand_profile import (
+    DemandSnapshot,
+    posterior_probabilities,
+)
+
 from sglang.srt.mem_cache.convreplay_runtime_plan import (
     ARM_C_PAGE_TOKENS,
     ARM_C_PAGES_PER_STATE,
@@ -119,11 +124,11 @@ class UnifiedRuntimeFamily:
 @dataclass(frozen=True)
 class DemandRow:
     endpoint: int
-    suffix: int
+    suffix: float
     weight: float
 
     @property
-    def total_tokens(self) -> int:
+    def total_tokens(self) -> float:
         return self.endpoint + self.suffix
 
 
@@ -170,6 +175,7 @@ class FamilyPlanInput:
     capture_row_available: bool
     natural_tail_source: int = 0
     speculative_tail_source: int = 0
+    demand_snapshot: DemandSnapshot | None = None
 
 
 def runtime_units(runtime: UnifiedRuntimeFamily) -> float:
@@ -271,22 +277,17 @@ class UnifiedValuePlanner:
         self,
         input_data: FamilyPlanInput,
     ) -> tuple[tuple[DemandRow, ...], int]:
-        family = input_data.family
-        endpoint_rows: dict[int, dict[int, float]] = defaultdict(
-            lambda: defaultdict(float)
+        counts = (
+            dict(input_data.demand_snapshot.joint_counts)
+            if input_data.demand_snapshot is not None
+            else input_data.family.endpoint_suffix_counts
         )
-        for (endpoint, suffix), count in family.endpoint_suffix_counts.items():
-            endpoint = int(endpoint)
-            if endpoint <= input_data.current_prefix_limit:
-                endpoint_rows[endpoint][int(suffix)] += int(count)
-
-        observed_weight = sum(
-            sum(rows.values()) for rows in endpoint_rows.values()
-        )
-        empirical_weight = observed_weight / (
-            observed_weight + self.config.prior_strength
-        )
-        cold_weight = 1.0 - empirical_weight
+        counts = {
+            key: float(count)
+            for key, count in counts.items()
+            if 0 < key[0] <= input_data.current_prefix_limit
+        }
+        observed_weight = sum(counts.values())
 
         current_lattice = (
             input_data.current_prefix_limit // STATE_LATTICE_STRIDE
@@ -294,33 +295,46 @@ class UnifiedValuePlanner:
         sigma = self.config.prior_lattice_sigma
         prior_raw: dict[int, float] = {}
         for lattice in range(
-            STATE_LATTICE_STRIDE,
+            max(
+                STATE_LATTICE_STRIDE,
+                current_lattice
+                - self.config.prior_support_lattices * STATE_LATTICE_STRIDE,
+            ),
             current_lattice + 1,
             STATE_LATTICE_STRIDE,
         ):
             shrink_lattices = (current_lattice - lattice) / STATE_LATTICE_STRIDE
-            if shrink_lattices > self.config.prior_support_lattices:
-                break
             prior_raw[lattice] = pow(2.718281828459045, -shrink_lattices / sigma)
-        prior_total = sum(prior_raw.values()) or 1.0
-
-        suffix_values = [
-            int(suffix)
-            for (_endpoint, suffix), count in family.endpoint_suffix_counts.items()
-            for _ in range(int(count))
-        ]
-        default_suffix = max(1, round(median(suffix_values))) if suffix_values else 1
-        for endpoint, weight in prior_raw.items():
-            endpoint_rows[endpoint][default_suffix] += (
-                cold_weight * weight / prior_total
+        default_suffix = (
+            max(
+                1,
+                round(
+                    sum(suffix * count for (_, suffix), count in counts.items())
+                    / observed_weight
+                ),
             )
-
-        scale = observed_weight + self.config.prior_strength
+            if observed_weight
+            else 1
+        )
+        joint = posterior_probabilities(
+            counts,
+            prior={
+                (endpoint, default_suffix): weight
+                for endpoint, weight in prior_raw.items()
+            },
+            prior_strength=self.config.prior_strength,
+        )
+        endpoint_rows: dict[int, list[tuple[int, float]]] = defaultdict(list)
+        for (endpoint, suffix), weight in joint.items():
+            endpoint_rows[endpoint].append((suffix, weight))
+        # The current solver expects one row per endpoint. A conditional mean
+        # preserves linear token expectations; the profile retains the full joint law.
         rows = tuple(
             DemandRow(
                 endpoint=endpoint,
-                suffix=int(max(suffixes, key=lambda suffix: suffixes[suffix])),
-                weight=sum(suffixes.values()) / scale,
+                suffix=sum(suffix * weight for suffix, weight in suffixes)
+                / sum(weight for _, weight in suffixes),
+                weight=sum(weight for _, weight in suffixes),
             )
             for endpoint, suffixes in sorted(endpoint_rows.items())
         )

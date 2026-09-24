@@ -9,6 +9,8 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from sglang.srt.mem_cache.base_prefix_cache import PrefixMatchEvidence
 
+from sglang.srt.mem_cache.convreplay_demand_profile import GroupDemandProfile
+
 from sglang.srt.mem_cache.convreplay_runtime_plan import (
     ARM_C_PAGE_TOKENS,
     ARM_C_PAGES_PER_STATE,
@@ -92,6 +94,7 @@ class _OnlineFamily:
     overlap_miss_count: int = 0
     overlap_unavailable_count: int = 0
     overlap_stop_counts: dict[str, int] = field(default_factory=dict)
+    demand_profile: GroupDemandProfile | None = None
 
     @property
     def repeated(self) -> bool:
@@ -114,13 +117,17 @@ class ConvReplayOnlinePlanner:
         enable_factors: bool = True,
         policy: str = "conservative",
         min_join_tokens: int = MIN_JOIN_TOKENS,
+        demand_decay: float = 0.99,
     ):
         if min_join_tokens <= 0:
             raise ValueError("min_join_tokens must be positive")
         if budget_state_equivalents < 0:
             raise ValueError("budget_state_equivalents must be non-negative")
+        if not 0 < demand_decay <= 1:
+            raise ValueError("demand decay must lie in (0, 1]")
         self.budget_state_equivalents = budget_state_equivalents
         self.min_join_tokens = min_join_tokens
+        self.demand_decay = demand_decay
         self.enable_factors = enable_factors
         self.generation = -1
         self.families: dict[str, _OnlineFamily] = {}
@@ -685,6 +692,16 @@ class ConvReplayOnlinePlanner:
 
         if evidence is None:
             endpoint = len(family.common_prefix)
+        if family.demand_profile is None:
+            family.demand_profile = GroupDemandProfile(gamma=self.demand_decay)
+        family.demand_profile.observe(
+            endpoint
+            if evidence is None
+            else evidence.matched_tokens
+            if evidence.observed
+            else None,
+            len(tokens),
+        )
         if native_depth is not None:
             self.record_native_depth(family.family_id, native_depth)
         if family.last_endpoint is not None and family.last_endpoint != endpoint:
@@ -763,15 +780,20 @@ class ConvReplayOnlinePlanner:
                         arrivals=arrivals,
                         endpoint_suffix_counts=candidate.endpoint_suffix_counts,
                     ),
-                    current_prefix_limit=len(candidate.planning_prefix or candidate.common_prefix),
+                    current_prefix_limit=len(
+                        candidate.planning_prefix or candidate.common_prefix
+                    ),
                     native_history=tuple(candidate.native_history),
                     effective_sample_size=float(arrivals),
-                    exploration_score=cold_weight
-                    * (arrivals / (arrivals + 1.0)),
-                    capture_row_available=candidate.family_id
-                    == family.family_id,
+                    exploration_score=cold_weight * (arrivals / (arrivals + 1.0)),
+                    capture_row_available=candidate.family_id == family.family_id,
                     natural_tail_source=candidate.natural_tail_source,
                     speculative_tail_source=candidate.speculative_tail_source,
+                    demand_snapshot=(
+                        candidate.demand_profile.snapshot()
+                        if candidate.demand_profile is not None
+                        else None
+                    ),
                 )
                 is_current = candidate.family_id == family.family_id or (
                     frontier is not None and candidate.family_id == frontier.family_id
