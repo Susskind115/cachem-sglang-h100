@@ -2332,7 +2332,10 @@ class ReplaySSMConvReplayRuntimeManager:
         groups = getattr(
             forward_batch, "convreplay_state_capture_queue_groups", None
         )
-        if valid is None or not bool(valid.any()) or groups is None:
+        if valid is None or groups is None:
+            return
+        used = getattr(forward_batch, "convreplay_state_capture_queue_used", None)
+        if used == 0 or (used is None and not bool(valid.any())):
             return
         boundaries = forward_batch.convreplay_state_capture_queue_boundary.tolist()
         destinations = (

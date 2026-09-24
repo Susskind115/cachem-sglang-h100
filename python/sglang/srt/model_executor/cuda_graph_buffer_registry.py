@@ -972,6 +972,20 @@ def build_prefill_registry(
                     axis="none",
                     padding_policy=PaddingPolicy.ZERO,
                 ),
+                GraphSlot(
+                    "convreplay_state_capture_queue_conv_end",
+                    queue_shape,
+                    torch.int64,
+                    axis="none",
+                    padding_policy=PaddingPolicy.ZERO,
+                ),
+                GraphSlot(
+                    "convreplay_state_capture_queue_checkpoint_source",
+                    queue_shape,
+                    torch.int64,
+                    axis="none",
+                    padding_policy=PaddingPolicy.ZERO,
+                ),
             ]
         )
     if enable_num_token_non_padded or enable_prefill_moe_padding_mask:

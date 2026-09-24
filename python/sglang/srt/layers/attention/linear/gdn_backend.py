@@ -36,6 +36,9 @@ if is_cuda() or is_hip():
     from sglang.kernels.ops.attention.triton_gdn_fused_proj import (
         fused_qkv_split_gdn_prefill,
     )
+    from sglang.kernels.ops.mamba.flattened_state_capture_triton import (
+        capture_flattened_state,
+    )
 
 MAX_FUSED_QKV_SPLIT_DIM = 8192
 
@@ -631,76 +634,31 @@ class GDNAttnBackend(MambaAttnBackendBase):
                     forward_batch, self.forward_metadata, self.device
                 )
 
-    def _capture_flattened_conv_states(
+    def _capture_flattened_states(
         self,
         forward_batch: ForwardBatch,
-        mixed_qkv: torch.Tensor,
-        conv_states: torch.Tensor,
-    ) -> None:
-        """Capture raw conv windows for every valid flattened State intent."""
-        valid = forward_batch.convreplay_state_capture_queue_valid
-        if valid is None:
-            return
-        rows = forward_batch.convreplay_state_capture_queue_row.long()
-        boundaries = forward_batch.convreplay_state_capture_queue_boundary.long()
-        destinations = forward_batch.convreplay_state_capture_queue_dst_slot.long()
-        window = int(conv_states.shape[-1])
-        chunk_size = int(get_server_args().mamba_cache_chunk_size)
-
-        relative = boundaries - forward_batch.extend_prefix_lens.long()[rows]
-        aligned = relative.div(chunk_size, rounding_mode="floor") * chunk_size
-        starts = forward_batch.extend_start_loc.long()[rows] + aligned - window
-        indices = starts[:, None] + torch.arange(
-            window, device=mixed_qkv.device, dtype=torch.int64
-        )[None, :]
-        indices.clamp_(0, mixed_qkv.shape[1] - 1)
-        captured = mixed_qkv[:, indices].transpose(0, 1)
-        previous = conv_states[destinations]
-        valid_view = valid.view((valid.shape[0],) + (1,) * (captured.ndim - 1))
-        conv_states[destinations] = torch.where(
-            valid_view, captured, previous
-        )
-
-    def _capture_flattened_ssm_states(
-        self,
-        forward_batch: ForwardBatch,
+        raw_mixed_qkv: torch.Tensor,
         h: Optional[torch.Tensor],
+        conv_states: torch.Tensor,
         ssm_states: torch.Tensor,
     ) -> None:
-        """Capture recurrent checkpoints for every valid flattened intent."""
+        """Copy selected conv windows and recurrent checkpoints in one launch."""
         valid = forward_batch.convreplay_state_capture_queue_valid
-        if valid is None:
+        if valid is None or getattr(
+            forward_batch, "convreplay_state_capture_queue_used", None
+        ) == 0:
             return
         if h is None:
             raise RuntimeError("Flattened State capture requires GDN checkpoints")
-        rows = forward_batch.convreplay_state_capture_queue_row.long()
-        boundaries = forward_batch.convreplay_state_capture_queue_boundary.long()
-        destinations = forward_batch.convreplay_state_capture_queue_dst_slot.long()
-        chunk_size = int(get_server_args().mamba_cache_chunk_size)
-        checkpoint_counts = (
-            (forward_batch.extend_seq_lens.long() - 1)
-            .div(chunk_size, rounding_mode="floor")
-            + 1
-        )
-        checkpoint_starts = torch.zeros(
-            checkpoint_counts.numel() + 1,
-            dtype=torch.int64,
-            device=h.device,
-        )
-        checkpoint_starts[1:] = torch.cumsum(checkpoint_counts, dim=0)
-        relative = boundaries - forward_batch.extend_prefix_lens.long()[rows]
-        encoded_relative = relative + 1
-        sources = checkpoint_starts[rows] + encoded_relative.div(
-            chunk_size, rounding_mode="floor"
-        )
-        sources.clamp_(0, h.shape[1] - 1)
-
-        compact_h = h.squeeze(0)
-        captured = compact_h[sources].to(ssm_states.dtype, copy=False)
-        previous = ssm_states[destinations]
-        valid_view = valid.view((valid.shape[0],) + (1,) * (captured.ndim - 1))
-        ssm_states[destinations] = torch.where(
-            valid_view, captured, previous
+        capture_flattened_state(
+            raw_mixed_qkv,
+            h,
+            conv_states,
+            ssm_states,
+            valid,
+            forward_batch.convreplay_state_capture_queue_conv_end,
+            forward_batch.convreplay_state_capture_queue_checkpoint_source,
+            forward_batch.convreplay_state_capture_queue_dst_slot,
         )
 
     def _forward_decode_with_state(
@@ -1419,6 +1377,7 @@ class GDNAttnBackend(MambaAttnBackendBase):
             mixed_qkv = mixed_qkv_processed.transpose(1, 2).view(seq_len, -1)
         else:
             mixed_qkv = mixed_qkv.transpose(0, 1)
+            raw_mixed_qkv = mixed_qkv
             if forward_metadata.has_mamba_track_mask:
                 mixed_qkv_to_track = mixed_qkv[
                     :, forward_metadata.track_conv_indices
@@ -1426,10 +1385,6 @@ class GDNAttnBackend(MambaAttnBackendBase):
                 conv_states[forward_metadata.conv_states_mask_indices] = (
                     mixed_qkv_to_track
                 )
-            self._capture_flattened_conv_states(
-                forward_batch, mixed_qkv, conv_states
-            )
-
             mixed_qkv = causal_conv1d_fn(
                 mixed_qkv,
                 layer.conv_weights,
@@ -1675,9 +1630,11 @@ class GDNAttnBackend(MambaAttnBackendBase):
                 self._track_mamba_state_extend(
                     forward_batch, h, ssm_states, forward_metadata
                 )
-            self._capture_flattened_ssm_states(
+            self._capture_flattened_states(
                 forward_batch,
+                raw_mixed_qkv,
                 h,
+                conv_states,
                 ssm_states,
             )
 

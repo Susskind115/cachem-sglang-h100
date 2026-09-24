@@ -1489,6 +1489,16 @@ class PrefillCudaGraphRunner(BaseCudaGraphRunner):
                     if registry.has_slot("convreplay_state_capture_queue_dst_slot")
                     else None
                 ),
+                convreplay_state_capture_queue_conv_end=(
+                    _slot("convreplay_state_capture_queue_conv_end")
+                    if registry.has_slot("convreplay_state_capture_queue_conv_end")
+                    else None
+                ),
+                convreplay_state_capture_queue_checkpoint_source=(
+                    _slot("convreplay_state_capture_queue_checkpoint_source")
+                    if registry.has_slot("convreplay_state_capture_queue_checkpoint_source")
+                    else None
+                ),
                 encoder_lens=None,
                 return_logprob=False,
                 extend_num_tokens=num_tokens,
@@ -1739,6 +1749,16 @@ class PrefillCudaGraphRunner(BaseCudaGraphRunner):
             if registry.has_slot("convreplay_state_capture_queue_dst_slot")
             else None
         )
+        convreplay_state_capture_queue_conv_end = (
+            _slot("convreplay_state_capture_queue_conv_end")
+            if registry.has_slot("convreplay_state_capture_queue_conv_end")
+            else None
+        )
+        convreplay_state_capture_queue_checkpoint_source = (
+            _slot("convreplay_state_capture_queue_checkpoint_source")
+            if registry.has_slot("convreplay_state_capture_queue_checkpoint_source")
+            else None
+        )
 
         input_ids = _slot("input_ids")
         input_embeds = (
@@ -1792,6 +1812,9 @@ class PrefillCudaGraphRunner(BaseCudaGraphRunner):
             convreplay_state_capture_queue_row=convreplay_state_capture_queue_row,
             convreplay_state_capture_queue_boundary=convreplay_state_capture_queue_boundary,
             convreplay_state_capture_queue_dst_slot=convreplay_state_capture_queue_dst_slot,
+            convreplay_state_capture_queue_conv_end=convreplay_state_capture_queue_conv_end,
+            convreplay_state_capture_queue_checkpoint_source=convreplay_state_capture_queue_checkpoint_source,
+            convreplay_state_capture_queue_used=forward_batch.convreplay_state_capture_queue_used,
             encoder_lens=forward_batch.encoder_lens,
             return_logprob=(
                 forward_batch.return_logprob

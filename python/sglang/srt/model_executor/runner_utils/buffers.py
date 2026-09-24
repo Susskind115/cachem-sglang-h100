@@ -369,6 +369,8 @@ class PrefillInputBuffers(ForwardInputBuffers):
     convreplay_state_capture_queue_row: Optional[torch.Tensor]
     convreplay_state_capture_queue_boundary: Optional[torch.Tensor]
     convreplay_state_capture_queue_dst_slot: Optional[torch.Tensor]
+    convreplay_state_capture_queue_conv_end: Optional[torch.Tensor]
+    convreplay_state_capture_queue_checkpoint_source: Optional[torch.Tensor]
     positions: torch.Tensor
     input_embeds: Optional[torch.Tensor]
     mrope_positions: Optional[torch.Tensor]
@@ -418,11 +420,19 @@ class PrefillInputBuffers(ForwardInputBuffers):
                 convreplay_state_capture_queue_dst_slot = torch.zeros(
                     queue_shape, dtype=torch.int64
                 )
+                convreplay_state_capture_queue_conv_end = torch.zeros(
+                    queue_shape, dtype=torch.int64
+                )
+                convreplay_state_capture_queue_checkpoint_source = torch.zeros(
+                    queue_shape, dtype=torch.int64
+                )
             else:
                 convreplay_state_capture_queue_valid = None
                 convreplay_state_capture_queue_row = None
                 convreplay_state_capture_queue_boundary = None
                 convreplay_state_capture_queue_dst_slot = None
+                convreplay_state_capture_queue_conv_end = None
+                convreplay_state_capture_queue_checkpoint_source = None
             positions = torch.zeros((max_num_tokens,), dtype=torch.int64)
 
             if is_multimodal:
@@ -443,6 +453,8 @@ class PrefillInputBuffers(ForwardInputBuffers):
             convreplay_state_capture_queue_row=convreplay_state_capture_queue_row,
             convreplay_state_capture_queue_boundary=convreplay_state_capture_queue_boundary,
             convreplay_state_capture_queue_dst_slot=convreplay_state_capture_queue_dst_slot,
+            convreplay_state_capture_queue_conv_end=convreplay_state_capture_queue_conv_end,
+            convreplay_state_capture_queue_checkpoint_source=convreplay_state_capture_queue_checkpoint_source,
             positions=positions,
             input_embeds=input_embeds,
             mrope_positions=mrope_positions,
@@ -495,6 +507,8 @@ class PrefillInputBuffers(ForwardInputBuffers):
             "convreplay_state_capture_queue_row",
             "convreplay_state_capture_queue_boundary",
             "convreplay_state_capture_queue_dst_slot",
+            "convreplay_state_capture_queue_conv_end",
+            "convreplay_state_capture_queue_checkpoint_source",
         ):
             destination = getattr(self, queue_field)
             source = getattr(forward_batch, queue_field)

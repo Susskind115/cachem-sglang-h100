@@ -77,6 +77,40 @@ _skip_attn_backend_init_warned = False
 _is_npu = is_npu()
 
 
+def _flattened_state_capture_offsets(
+    prefix_lens: List[int],
+    extend_lens: List[int],
+    rows: List[int],
+    boundaries: List[int],
+    valid: List[bool],
+    chunk_size: int,
+) -> tuple[List[int], List[int]]:
+    """Resolve flattened capture sources once for the whole prefill batch."""
+    token_starts = [0]
+    checkpoint_starts = [0]
+    for extend_len in extend_lens:
+        token_starts.append(token_starts[-1] + int(extend_len))
+        checkpoint_starts.append(
+            checkpoint_starts[-1] + (int(extend_len) - 1) // chunk_size + 1
+        )
+    conv_ends = []
+    checkpoint_sources = []
+    for row, boundary, enabled in zip(rows, boundaries, valid):
+        if not enabled:
+            conv_ends.append(0)
+            checkpoint_sources.append(0)
+            continue
+        relative = boundary - int(prefix_lens[row])
+        conv_ends.append(
+            token_starts[row] + (relative // chunk_size) * chunk_size
+        )
+        # The intermediate h index encodes an aligned non-final boundary as +1.
+        checkpoint_sources.append(
+            checkpoint_starts[row] + (relative + 1) // chunk_size
+        )
+    return conv_ends, checkpoint_sources
+
+
 def _elastic_should_preserve_local_token_counts(
     *,
     model_runner: ModelRunner,
@@ -493,6 +527,9 @@ class ForwardBatch(ForwardBatchDeepSeekMHAMixin):
     convreplay_state_capture_queue_row: Optional[torch.Tensor] = None
     convreplay_state_capture_queue_boundary: Optional[torch.Tensor] = None
     convreplay_state_capture_queue_dst_slot: Optional[torch.Tensor] = None
+    convreplay_state_capture_queue_conv_end: Optional[torch.Tensor] = None
+    convreplay_state_capture_queue_checkpoint_source: Optional[torch.Tensor] = None
+    convreplay_state_capture_queue_used: Optional[int] = None
     convreplay_state_capture_queue_groups: Optional[List[str]] = None
     convreplay_state_capture_audit_label: Optional[str] = None
     convreplay_online_groups: Optional[List[Optional[str]]] = None
@@ -956,6 +993,8 @@ class ForwardBatch(ForwardBatchDeepSeekMHAMixin):
         queue_rows: list[int] = []
         queue_boundaries: list[int] = []
         queue_dst_slots: list[int] = []
+        queue_conv_ends: list[int] = []
+        queue_checkpoint_sources: list[int] = []
         queue_groups: list[str] = []
         for request_row, req in enumerate(batch.reqs):
             custom = req.sampling_params.custom_params
@@ -1015,11 +1054,26 @@ class ForwardBatch(ForwardBatchDeepSeekMHAMixin):
                 0,
             )
         )
+        if queue_rows:
+            queue_conv_ends, queue_checkpoint_sources = (
+                _flattened_state_capture_offsets(
+                    batch.prefix_lens,
+                    batch.extend_lens,
+                    queue_rows,
+                    queue_boundaries,
+                    queue_valid,
+                    int(server_args.mamba_cache_chunk_size),
+                )
+            )
         if queue_kmax > 0:
             queue_valid.extend([False] * (queue_kmax - len(queue_valid)))
             queue_rows.extend([0] * (queue_kmax - len(queue_rows)))
             queue_boundaries.extend([0] * (queue_kmax - len(queue_boundaries)))
             queue_dst_slots.extend([0] * (queue_kmax - len(queue_dst_slots)))
+            queue_conv_ends.extend([0] * (queue_kmax - len(queue_conv_ends)))
+            queue_checkpoint_sources.extend(
+                [0] * (queue_kmax - len(queue_checkpoint_sources))
+            )
             queue_groups.extend([""] * (queue_kmax - len(queue_groups)))
             if len(queue_valid) != queue_kmax:
                 raise RuntimeError("ConvReplay multi-State queue exceeds Kmax")
@@ -1036,12 +1090,20 @@ class ForwardBatch(ForwardBatchDeepSeekMHAMixin):
             queue_dst_slot_tensor = torch.tensor(
                 queue_dst_slots, dtype=torch.int64, device=queue_device
             )
+            queue_conv_end_tensor = torch.tensor(
+                queue_conv_ends, dtype=torch.int64, device=queue_device
+            )
+            queue_checkpoint_source_tensor = torch.tensor(
+                queue_checkpoint_sources, dtype=torch.int64, device=queue_device
+            )
             queue_groups_tensor = queue_groups
         else:
             queue_valid_tensor = None
             queue_row_tensor = None
             queue_boundary_tensor = None
             queue_dst_slot_tensor = None
+            queue_conv_end_tensor = None
+            queue_checkpoint_source_tensor = None
             queue_groups_tensor = None
 
         ret = cls(
@@ -1144,6 +1206,9 @@ class ForwardBatch(ForwardBatchDeepSeekMHAMixin):
             convreplay_state_capture_queue_row=queue_row_tensor,
             convreplay_state_capture_queue_boundary=queue_boundary_tensor,
             convreplay_state_capture_queue_dst_slot=queue_dst_slot_tensor,
+            convreplay_state_capture_queue_conv_end=queue_conv_end_tensor,
+            convreplay_state_capture_queue_checkpoint_source=queue_checkpoint_source_tensor,
+            convreplay_state_capture_queue_used=sum(queue_valid) if queue_kmax else None,
             convreplay_state_capture_queue_groups=queue_groups_tensor,
             convreplay_state_capture_audit_label=next(
                 (

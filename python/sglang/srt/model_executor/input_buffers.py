@@ -56,6 +56,8 @@ INDEX_SEMANTIC_BUFFERS = frozenset(
         "convreplay_state_capture_queue_row",
         "convreplay_state_capture_queue_boundary",
         "convreplay_state_capture_queue_dst_slot",
+        "convreplay_state_capture_queue_conv_end",
+        "convreplay_state_capture_queue_checkpoint_source",
         "mamba_logical_cursor_slots",
     }
 )
