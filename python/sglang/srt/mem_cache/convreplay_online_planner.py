@@ -88,7 +88,10 @@ class _OnlineFamily:
     speculative_tail_source: int = 0
     prefer_exact_tail: bool = False
     planning_prefix: list[int] | None = None
-    censored_endpoint_suffix_counts: dict[tuple[int, int], int] = field(default_factory=dict)
+    last_overlap_tokens: int | None = None
+    overlap_miss_count: int = 0
+    overlap_unavailable_count: int = 0
+    overlap_stop_counts: dict[str, int] = field(default_factory=dict)
 
     @property
     def repeated(self) -> bool:
@@ -240,9 +243,9 @@ class ConvReplayOnlinePlanner:
             match = _lcp(spine, tokens)
             if match < min(self.min_join_tokens, len(spine), len(tokens)):
                 continue
-            # A deeper fork on a different suffix needs its own content identity.
+            # A deeper overlap on a different suffix needs its own content identity.
             if (
-                evidence.exact
+                evidence.has_overlap
                 and evidence.matched_tokens > match
                 and match < len(spine)
             ):
@@ -281,6 +284,8 @@ class ConvReplayOnlinePlanner:
                     best.planning_prefix = list(tokens[:limit])
                     self._unified_options_cache.pop(best.family_id, None)
         best.common_prefix = best.common_prefix[: _lcp(best.common_prefix, tokens)]
+        # This remains a capture-candidate hint; measured demand uses the tree's
+        # overlap directly, including positive tree-end and bounded matches.
         endpoint = (
             evidence.matched_tokens
             if evidence.exact
@@ -707,17 +712,27 @@ class ConvReplayOnlinePlanner:
             family.suffix_counts.get(len(tokens) - endpoint, 0) + 1
         )
         family.prompt_lengths.append(len(tokens))
-        endpoint_suffix = len(tokens) - endpoint
-        if evidence is None or evidence.exact:
-            family.endpoint_suffix_counts[(endpoint, endpoint_suffix)] = (
-                family.endpoint_suffix_counts.get((endpoint, endpoint_suffix), 0) + 1
+        if evidence is None:
+            key = (endpoint, len(tokens) - endpoint)
+            family.endpoint_suffix_counts[key] = (
+                family.endpoint_suffix_counts.get(key, 0) + 1
             )
         else:
-            lower_bound = evidence.matched_tokens
-            key = (lower_bound, len(tokens) - lower_bound)
-            family.censored_endpoint_suffix_counts[key] = (
-                family.censored_endpoint_suffix_counts.get(key, 0) + 1
+            family.overlap_stop_counts[evidence.stop_reason] = (
+                family.overlap_stop_counts.get(evidence.stop_reason, 0) + 1
             )
+            family.last_overlap_tokens = (
+                evidence.matched_tokens if evidence.observed else None
+            )
+            if evidence.has_overlap:
+                key = (evidence.matched_tokens, len(tokens) - evidence.matched_tokens)
+                family.endpoint_suffix_counts[key] = (
+                    family.endpoint_suffix_counts.get(key, 0) + 1
+                )
+            elif evidence.observed:
+                family.overlap_miss_count += 1
+            else:
+                family.overlap_unavailable_count += 1
         available_sources = sorted(
             position
             for position in family.state_endpoints

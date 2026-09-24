@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 import torch
+import pytest
 
 import test_unified_radix_cache_unittest as fixtures
 from sglang.srt.mem_cache.base_prefix_cache import (
@@ -123,14 +124,20 @@ def test_family_b_keeps_eight_endpoints_and_backbone():
     assert len(family.common_prefix) == 320
     assert len(family.planning_prefix) >= 448
     assert family.endpoint_suffix_counts == {
-        (e, 64): 1 if e == 448 else 2 for e in range(336, 449, 16)
+        (320, 128): 1,
+        **{(e, 64): 2 for e in range(336, 449, 16)},
     }
-    assert sum(family.censored_endpoint_suffix_counts.values()) == 3
+    assert family.overlap_miss_count == 1
+    assert (
+        sum(family.endpoint_suffix_counts.values()) + family.overlap_miss_count
+        == family.request_count
+    )
+    assert family.overlap_stop_counts == {"tree_end": 3, "token_divergence": 15}
     assert planner.capture_prefix_matches(group, trunk, 448)
     assert not planner.capture_prefix_matches(group, trunk[:336] + [999] * 128, 384)
 
 
-def test_censored_match_does_not_erase_history_or_invent_demand():
+def test_bounded_overlap_preserves_deeper_history():
     planner = ConvReplayOnlinePlanner(policy="unified", min_join_tokens=256)
     trunk = list(range(512))
     planner.observe(trunk[:448], evidence=PrefixMatchEvidence(0, "tree_end"))
@@ -142,8 +149,9 @@ def test_censored_match_does_not_erase_history_or_invent_demand():
         trunk[:368] + [888] * 64, evidence=PrefixMatchEvidence(320, "tree_end")
     )
     family = planner.families[group]
-    assert family.endpoint_suffix_counts == {(416, 64): 1}
-    assert (320, 112) in family.censored_endpoint_suffix_counts
+    assert family.endpoint_suffix_counts == {(416, 64): 1, (320, 112): 1}
+    assert family.overlap_miss_count == 1
+    assert family.last_overlap_tokens == 320
     assert len(family.planning_prefix) == 448
 
 
@@ -226,3 +234,158 @@ def test_real_request_consumes_one_tree_walk_before_observation():
     match(cache, trunk[:320])
     assert family.request_count == 1
     assert family.native_history == [368]
+
+
+@pytest.mark.parametrize("enable_factors", [False, True])
+def test_complete_prefix_reuse_and_repeated_fork_are_overlap_samples(enable_factors):
+    cache, allocator, _ = make_tree()
+    planner = ConvReplayOnlinePlanner(
+        policy="unified", min_join_tokens=256, enable_factors=enable_factors
+    )
+    trunk = list(range(512))
+    first = trunk[:320]
+    planner.observe(first, evidence=match(cache, first).prefix_match_evidence)
+    family = planner.families[planner.last_event["family_id"]]
+    assert family.endpoint_suffix_counts == {}
+    assert family.overlap_miss_count == 1
+    insert(cache, allocator, first)
+
+    extended = trunk[:448]
+    evidence = match(cache, extended).prefix_match_evidence
+    assert evidence == PrefixMatchEvidence(320, "tree_end")
+    planner.observe(extended, evidence=evidence)
+    assert family.endpoint_suffix_counts == {(320, 128): 1}
+    insert(cache, allocator, extended)
+
+    fork = trunk[:336] + [99999] * 64
+    for count in (1, 2):
+        # Two distinct arrivals see unchanged KV; only the first splits a node.
+        planner.observe(fork, evidence=match(cache, fork).prefix_match_evidence)
+        assert family.endpoint_suffix_counts == {(320, 128): 1, (336, 64): count}
+    assert family.request_count == 4
+    assert family.last_overlap_tokens == 336
+
+
+def test_tree_end_on_another_branch_keeps_separate_histories():
+    cache, allocator, _ = make_tree()
+    planner = ConvReplayOnlinePlanner(policy="unified", min_join_tokens=256)
+    trunk = list(range(448))
+    planner.observe(trunk, evidence=match(cache, trunk).prefix_match_evidence)
+    first_group = planner.last_event["family_id"]
+    insert(cache, allocator, trunk)
+    sibling = trunk[:336] + [99999] * 80
+    insert(cache, allocator, sibling)
+    prompt = sibling + [88888] * 64
+    evidence = match(cache, prompt).prefix_match_evidence
+    assert evidence == PrefixMatchEvidence(416, "tree_end")
+    planner.observe(prompt, evidence=evidence)
+    second_group = planner.last_event["family_id"]
+    assert first_group != second_group
+    assert planner.families[first_group].endpoint_suffix_counts == {}
+    assert planner.families[second_group].endpoint_suffix_counts == {(416, 64): 1}
+
+
+def test_complete_prefix_requests_count_once_each_not_once_per_prompt():
+    cache, allocator, pool = make_tree()
+    insert(cache, allocator, list(range(320)))
+    manager = object.__new__(ReplaySSMConvReplayRuntimeManager)
+    manager.model_runner = SimpleNamespace(
+        server_args=SimpleNamespace(convreplay_multi_state_capture_kmax=4)
+    )
+    manager._online_planner = ConvReplayOnlinePlanner(
+        policy="unified", min_join_tokens=256
+    )
+    manager._runtime_plan_catalog = ConvReplayPlanCatalog()
+    manager._states = {}
+    pool._convreplay_runtime_manager = manager
+    requests = []
+    for rid in ("first", "repeat"):
+        req = fixtures.Req(
+            rid=rid,
+            origin_input_text="",
+            origin_input_ids=array("q", range(448)),
+            sampling_params=fixtures.SamplingParams(temperature=0, max_new_tokens=1),
+        )
+        with mock.patch.object(cache, "match_prefix", wraps=cache.match_prefix) as walk:
+            req.init_next_round_input(cache)
+            assert walk.call_count == 1
+        requests.append(req)
+    for req in requests:
+        req.init_next_round_input(cache)
+    match(cache, list(range(300)))
+    family = next(iter(manager._online_planner.families.values()))
+    assert family.request_count == 2
+    assert family.endpoint_suffix_counts == {(320, 128): 2}
+    assert family.overlap_stop_counts == {"tree_end": 2}
+
+
+def test_unavailable_evidence_is_not_a_cold_miss():
+    planner = ConvReplayOnlinePlanner(policy="unified", min_join_tokens=256)
+    planner.observe(list(range(448)), evidence=PrefixMatchEvidence(0, "unavailable"))
+    family = planner.families[planner.last_event["family_id"]]
+    assert family.endpoint_suffix_counts == {}
+    assert family.overlap_miss_count == 0
+    assert family.overlap_unavailable_count == 1
+    assert family.last_overlap_tokens is None
+
+
+def test_histogram_uses_full_overlap_not_shallower_physical_state():
+    cache, allocator, pool = make_tree(mamba=True)
+    trunk = list(range(448))
+    state = pool.mamba_allocator.alloc(1)
+    cache.insert(
+        InsertParams(
+            key=RadixKey(array("q", trunk[:256])),
+            value=allocator.alloc(256),
+            mamba_value=state,
+        )
+    )
+    spare = pool.mamba_allocator.alloc(1)
+    inserted = cache.insert(
+        InsertParams(
+            key=RadixKey(array("q", trunk)),
+            value=allocator.alloc(448),
+            mamba_value=spare,
+            mamba_prefix_len=256,
+        )
+    )
+    if inserted.mamba_exist:
+        pool.mamba_allocator.free(spare)
+    prompt = trunk[:336] + [99999] * 64
+    result = match(cache, prompt)
+    assert len(result.device_indices) == 256
+    assert result.prefix_match_evidence.matched_tokens == 336
+    planner = ConvReplayOnlinePlanner(policy="unified", min_join_tokens=256)
+    planner.observe(prompt, evidence=result.prefix_match_evidence)
+    family = planner.families[planner.last_event["family_id"]]
+    assert family.endpoint_suffix_counts == {(336, 64): 1}
+
+
+@pytest.mark.parametrize("stop", ["query_limit", "page_boundary", "evicted"])
+def test_bounded_tree_matches_record_effective_overlap_with_reason(stop):
+    cache, allocator, _ = make_tree(page_size=16 if stop == "page_boundary" else 1)
+    trunk = list(range(448))
+    insert(cache, allocator, trunk)
+    if stop == "query_limit":
+        prompt = trunk
+        result = match(cache, prompt, limit=367)
+        expected = 367
+    elif stop == "page_boundary":
+        prompt = trunk[:369] + [99999] * 63
+        result = match(cache, prompt)
+        expected = 368
+    else:
+        prefix = match(cache, trunk, limit=320)
+        node = cache.resolve_node_handle(prefix.last_device_node)
+        tail = next(iter(node.children.values()))
+        tail.component_data[ComponentType.FULL].value = None
+        prompt = trunk[:368] + [99999] * 64
+        result = match(cache, prompt)
+        expected = 320
+    assert result.prefix_match_evidence.stop_reason == stop
+    assert not result.prefix_match_evidence.exact
+    planner = ConvReplayOnlinePlanner(policy="unified", min_join_tokens=256)
+    planner.observe(prompt, evidence=result.prefix_match_evidence)
+    family = planner.families[planner.last_event["family_id"]]
+    assert family.endpoint_suffix_counts == {(expected, len(prompt) - expected): 1}
+    assert family.overlap_stop_counts == {stop: 1}

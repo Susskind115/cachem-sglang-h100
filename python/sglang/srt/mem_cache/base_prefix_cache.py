@@ -194,10 +194,12 @@ class InitLoadBackParams:
 
 @dataclasses.dataclass(frozen=True)
 class PrefixMatchEvidence:
-    """Content evidence from one tree walk, independent of State availability.
+    """Retained Full-KV overlap within the queried, page-aligned range.
 
-    Only token_divergence is an exact endpoint. Other stops are lower bounds
-    imposed by the retained tree, query length, or page/bigram granularity.
+    A tree end is still a measured overlap, even without a token divergence.
+    ``exact`` describes a content fork, not eligibility for overlap statistics.
+    State availability never shortens this measurement. Under HiCache the
+    retained path may include host-backed KV; this is not a device-ready flag.
     """
 
     matched_tokens: int
@@ -206,6 +208,20 @@ class PrefixMatchEvidence:
     @property
     def exact(self) -> bool:
         return self.stop_reason == "token_divergence"
+
+    @property
+    def observed(self) -> bool:
+        return self.stop_reason in (
+            "token_divergence",
+            "tree_end",
+            "query_limit",
+            "page_boundary",
+            "evicted",
+        )
+
+    @property
+    def has_overlap(self) -> bool:
+        return self.observed and self.matched_tokens > 0
 
 
 class MatchResult(NamedTuple):
