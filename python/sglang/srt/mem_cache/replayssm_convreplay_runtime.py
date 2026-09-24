@@ -413,9 +413,16 @@ class ReplaySSMConvReplayRuntimeManager:
             self._mixed_row_capture_enabled or forward_batch.batch_size > 1
         )
         candidates = []
+        restore_groups = getattr(forward_batch, "convreplay_restore_groups", None)
         for row in range(forward_batch.batch_size):
             prefix, extend = self._request_lengths(forward_batch, row)
             token_length = prefix + extend
+            restore_group = (
+                restore_groups[row]
+                if restore_groups is not None
+                and len(restore_groups) == forward_batch.batch_size
+                else None
+            )
             if not use_row_groups:
                 group_ids = tuple(self._runtime_plan_catalog.plans)
             else:
@@ -437,6 +444,14 @@ class ReplaySSMConvReplayRuntimeManager:
                     ):
                         continue
                     if token_length < factor.stop or prefix > factor.source:
+                        continue
+                    if (
+                        restore_group is not None
+                        and restore_group != plan.group_id
+                        and prefix < factor.source
+                    ):
+                        # A frontier-routed producer cannot guarantee Full-KV
+                        # coverage for another family's deeper Factor endpoint.
                         continue
                     if extend < factor.length:
                         continue
