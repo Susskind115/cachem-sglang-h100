@@ -101,14 +101,16 @@ class ConvReplayOnlinePlanner:
     def __init__(
         self,
         *,
-        max_families: int = 96,
+        budget_state_equivalents: int = 96,
         enable_factors: bool = True,
         policy: str = "conservative",
         min_join_tokens: int = MIN_JOIN_TOKENS,
     ):
         if min_join_tokens <= 0:
             raise ValueError("min_join_tokens must be positive")
-        self.max_families = max_families
+        if budget_state_equivalents < 0:
+            raise ValueError("budget_state_equivalents must be non-negative")
+        self.budget_state_equivalents = budget_state_equivalents
         self.min_join_tokens = min_join_tokens
         self.enable_factors = enable_factors
         self.generation = -1
@@ -136,7 +138,7 @@ class ConvReplayOnlinePlanner:
                 restore_table=RESTORE_CURVE,
                 config=UnifiedPlannerConfig(
                     factor_generation="cross" if enable_factors else "prefix",
-                    global_budget_state_equivalents=max_families,
+                    global_budget_state_equivalents=budget_state_equivalents,
                     max_state_count=1 if not enable_factors else 2,
                     max_state_search_candidates=2,
                     prior_support_lattices=16,
@@ -202,13 +204,6 @@ class ConvReplayOnlinePlanner:
         )
         self.families[family_id] = family
         self._join_keys.setdefault(self._join_key(tokens), []).append(family_id)
-        if len(self.families) > self.max_families:
-            victim = min(
-                self.families.values(),
-                key=lambda item: (item.request_count, item.observed_endpoint),
-            )
-            self.families.pop(victim.family_id)
-            self._join_keys[victim.join_key].remove(victim.family_id)
         return family
 
     @staticmethod
@@ -715,7 +710,7 @@ class ConvReplayOnlinePlanner:
                 family_options[candidate.family_id] = options + [empty]
             allocation = allocate_options_globally(
                 family_options,
-                global_budget_state_equivalents=self.max_families,
+                global_budget_state_equivalents=self.budget_state_equivalents,
             )
             plans = []
             for candidate in candidates:

@@ -60,7 +60,7 @@ def test_configurable_family_threshold_recognizes_short_family_b():
     assert len(set(family_ids)) == 1
     assert len(planner.families) == 1
     assert len(default.families) > 1
-    assert planner.max_families == default.max_families == 96
+    assert planner.budget_state_equivalents == default.budget_state_equivalents == 96
     other = base[:255] + [900002] * 65
     planner.observe(other)
     assert len(planner.families) == 2
@@ -74,7 +74,36 @@ def test_runtime_forwards_family_recognition_threshold():
         ),
     ))
     assert manager._online_planner.min_join_tokens == 256
-    assert manager._online_planner.max_families == 96
+    assert manager._online_planner.budget_state_equivalents == 96
+
+
+def test_family_history_is_not_evicted_by_cache_budget():
+    planner = ConvReplayOnlinePlanner(
+        enable_factors=False, budget_state_equivalents=2, min_join_tokens=256,
+    )
+    first_prompt = tokens(320)
+    first_family = None
+    for i in range(128):
+        planner.observe(tokens(320, seed=100 + 1000 * i))
+        if i == 0:
+            first_family = planner.last_event["family_id"]
+    assert len(planner.families) == 128
+    assert first_family in planner.families
+    planner.observe(first_prompt)
+    assert planner.last_event["family_id"] == first_family
+    assert planner.families[first_family].request_count == 2
+    assert len(planner.families) == 128
+
+
+def test_unified_memory_budget_still_limits_placements_without_group_cap():
+    planner = ConvReplayOnlinePlanner(
+        policy="unified", budget_state_equivalents=2, min_join_tokens=256,
+    )
+    for i in range(8):
+        envelope = planner.observe(tokens(320, seed=100 + 1000 * i))
+        if envelope is not None:
+            assert sum(p.used_memory_state_equivalents for p in envelope.plans) <= 2
+    assert len(planner.families) == 8
 
 
 def test_unified_policy_promotes_factor_after_stabilization():

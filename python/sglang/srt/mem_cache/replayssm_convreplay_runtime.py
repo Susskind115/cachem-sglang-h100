@@ -429,7 +429,7 @@ class ReplaySSMConvReplayRuntimeManager:
         server_args = getattr(model_runner, "server_args", None)
         self._online_planner = (
             ConvReplayOnlinePlanner(
-                max_families=96,
+                budget_state_equivalents=96,
                 min_join_tokens=int(getattr(
                     server_args, "convreplay_online_min_join_tokens", 512,
                 )),
