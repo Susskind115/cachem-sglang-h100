@@ -4,8 +4,6 @@ import os
 from types import SimpleNamespace
 from unittest import mock
 
-import pytest
-
 from sglang.srt.mem_cache.convreplay_online_planner import ConvReplayOnlinePlanner
 from sglang.srt.mem_cache.convreplay_runtime_plan import ConvReplayPlanCatalog
 from sglang.srt.mem_cache.replayssm_convreplay_runtime import (
@@ -18,11 +16,11 @@ def tokens(length: int, seed: int = 100):
     return [seed + index for index in range(length)]
 
 
-def observe_stable_family(planner):
+def observe_stable_family(planner, fork_endpoint=576):
     seed = tokens(512)
     long_consumer = tokens(640)
     fork_consumer = tokens(640)
-    fork_consumer[576] = 999999
+    fork_consumer[fork_endpoint] = 999999
     planner.observe(seed)
     planner.observe(long_consumer)
     for _ in range(4):
@@ -108,10 +106,10 @@ def test_unified_memory_budget_still_limits_placements_without_group_cap():
     assert len(planner.families) == 8
 
 
-def test_unified_policy_promotes_factor_after_stabilization():
+def test_unified_policy_promotes_factor_at_nonlattice_endpoint():
     planner = ConvReplayOnlinePlanner(policy="unified")
-    family, envelope = observe_stable_family(planner)
-    assert family.observed_endpoint == 576
+    family, envelope = observe_stable_family(planner, fork_endpoint=568)
+    assert family.observed_endpoint == 568
     plan = next(item for item in envelope.plans if item.group_id == family.family_id)
     assert plan.objective_mode == "strict-online-unified"
     assert plan.factors
@@ -120,6 +118,14 @@ def test_unified_policy_promotes_factor_after_stabilization():
         or view.factor_stop <= plan.factors[0].stop
         for view in plan.endpoint_views
     )
+
+
+def test_aligned_endpoint_can_choose_states_without_factors():
+    planner = ConvReplayOnlinePlanner(policy="unified")
+    family, envelope = observe_stable_family(planner)
+    plan = next(item for item in envelope.plans if item.group_id == family.family_id)
+    assert 576 in plan.selected_lattice_states
+    assert not plan.factors
 
 
 def test_unified_state_only_mode_suppresses_factors():
@@ -193,11 +199,6 @@ def test_online_state_only_intents_include_current_family_and_frontier():
     assert custom["convreplay_multi_state_captures"][0]["boundary"] > 320
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="P1: State-only still scores Factor portfolios before stripping Factors; exact-tail placement is not fixed by probability normalization",
-)
 def test_state_only_frontier_prefers_exact_tail():
     manager, req = _state_only_frontier_request()
     frontier = manager._online_planner.last_event["producer_group"]

@@ -90,6 +90,7 @@ class UnifiedPlannerConfig:
     base_future_consumers: float = 1.25
     illegal_endpoint_penalty_tokens: float = 64.0
     prior_support_lattices: int = 16
+    enable_factors: bool = True
 
     def __post_init__(self) -> None:
         if self.factor_generation not in {"prefix", "greedy", "cross"}:
@@ -107,6 +108,9 @@ class FactorRuntime:
     pages: int
     logical_stops: set[int]
     ready_position: int
+    page_ids: tuple = ()
+    prefix_identity: str | None = None
+    continuous: bool = False
 
 
 @dataclass
@@ -119,6 +123,36 @@ class UnifiedRuntimeFamily:
     factor_endpoint_updates: int = 0
     retired_states: int = 0
     retired_factors: int = 0
+    pending_states: set[int] = field(default_factory=set)
+    pending_factors: dict[tuple[int, int], FactorRuntime] = field(default_factory=dict)
+    state_ids: dict[int, Any] = field(default_factory=dict)
+    allocated_factor_pages: set = field(default_factory=set)
+    state_prefix_identities: dict[int, str | None] = field(default_factory=dict)
+
+    def inventory_key(self) -> tuple:
+        def factors_key(factors):
+            return tuple(
+                (
+                    key,
+                    item.pages,
+                    tuple(sorted(item.logical_stops)),
+                    item.ready_position,
+                    item.page_ids,
+                    item.prefix_identity,
+                    item.continuous,
+                )
+                for key, item in sorted(factors.items())
+            )
+
+        return (
+            tuple(sorted(self.states.items())),
+            tuple(sorted(self.pending_states)),
+            factors_key(self.factors),
+            factors_key(self.pending_factors),
+            tuple(sorted(self.state_ids.items())),
+            frozenset(self.allocated_factor_pages),
+            tuple(sorted(self.state_prefix_identities.items())),
+        )
 
 
 @dataclass(frozen=True)
@@ -179,10 +213,20 @@ class FamilyPlanInput:
 
 
 def runtime_units(runtime: UnifiedRuntimeFamily) -> float:
-    return len(runtime.states) + sum(
-        factor.pages / STATE_RESOURCE_UNITS
-        for factor in runtime.factors.values()
+    states = (
+        len(set(runtime.state_ids.values()))
+        if runtime.state_ids
+        else len(set(runtime.states) | runtime.pending_states)
     )
+    pages = (
+        len(runtime.allocated_factor_pages)
+        if runtime.allocated_factor_pages
+        else sum(
+            factor.pages
+            for factor in (*runtime.factors.values(), *runtime.pending_factors.values())
+        )
+    )
+    return states + pages / STATE_RESOURCE_UNITS
 
 
 def total_runtime_units(runtimes: dict[str, UnifiedRuntimeFamily]) -> float:
@@ -238,12 +282,14 @@ def route_runtime(
             }
 
     for factor in runtime.factors.values():
-        if factor.ready_position > position:
+        if (factor.ready_position > position or factor.source not in runtime.states
+                or runtime.states[factor.source] > position):
             continue
+        candidate_stops = (min(factor.stop, prefix_legal_limit),) if factor.continuous else factor.logical_stops
         legal_stops = sorted(
             stop
-            for stop in factor.logical_stops
-            if baseline_cached_tokens < stop <= prefix_legal_limit
+            for stop in candidate_stops
+            if max(baseline_cached_tokens, factor.source) < stop <= prefix_legal_limit
         )
         if not legal_stops:
             continue
@@ -578,7 +624,7 @@ class UnifiedValuePlanner:
         for state_count in range(1, self.config.max_state_count + 1):
             for states in combinations(search_sources, state_count):
                 factor_choices: list[FactorCandidate | None] = []
-                for source in states:
+                for source in states if self.config.enable_factors else ():
                     if source not in factor_candidate_cache:
                         factor_candidate_cache[source] = self.factor_chain_candidate(
                             rows,
@@ -587,7 +633,7 @@ class UnifiedValuePlanner:
                             future_consumers=future_consumers,
                         )
                     factor_choices.append(factor_candidate_cache[source])
-                for factor_mask in range(1 << len(states)):
+                for factor_mask in range(1 << len(factor_choices)):
                     factors = tuple(
                         candidate
                         for index, candidate in enumerate(factor_choices)
@@ -681,7 +727,7 @@ class UnifiedValuePlanner:
             if not legal_states:
                 active += illegal_endpoint_penalty_tokens
             else:
-                active = max(
+                active = min(
                     active,
                     row.total_tokens - legal_states[-1],
                 )
@@ -705,25 +751,46 @@ class UnifiedValuePlanner:
     ) -> float:
         cost = 0.0
         desired_states = set(states)
-        desired_factors = {factor.key for factor in factors}
+        owned_states = set(runtime.states) | runtime.pending_states
+        owned_factors = {**runtime.factors, **runtime.pending_factors}
+
+        def covered(candidate):
+            return any(
+                item.source == candidate.source and item.stop >= candidate.stop
+                for item in owned_factors.values()
+            )
+
         for source in states:
-            if source not in runtime.states:
+            if source not in owned_states:
                 cost += self.config.state_capture_cost_ms
         for factor in factors:
-            if factor.key not in runtime.factors:
-                cost += (
-                    factor.pages
-                    * self.config.factor_install_cost_ms_per_page
-                )
+            if not covered(factor):
+                cost += factor.pages * self.config.factor_install_cost_ms_per_page
         if capture_row_available:
             # A producer pass exists now, so no extra wait/repair penalty is
             # charged. Otherwise installation remains a planned future action.
             cost += 0.0
         else:
-            cost += 0.05 * (len(desired_states - set(runtime.states)))
+            cost += 0.05 * len(desired_states - owned_states)
+        # Prefix views sharing a chain are one physical retirement candidate.
+        retired_chains = set()
+        for item in runtime.factors.values():
+            if not any(
+                f.source == item.source and f.stop <= item.stop for f in factors
+            ):
+                identity = (
+                    item.page_ids[0] if item.page_ids else (item.source, item.stop)
+                )
+                retired_chains.add(identity)
+        retained_chains = {
+            item.page_ids[0]
+            for item in runtime.factors.values()
+            if item.page_ids
+            and any(f.source == item.source and f.stop <= item.stop for f in factors)
+        }
+        retired_chains.difference_update(retained_chains)
         cost += self.config.retire_cost_ms * (
-            len(set(runtime.states) - desired_states)
-            + len(set(runtime.factors) - desired_factors)
+            len(set(runtime.states) - desired_states) + len(retired_chains)
         )
         return cost
 

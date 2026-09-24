@@ -23,6 +23,7 @@ from sglang.srt.mem_cache.convreplay_runtime_plan import (
 from sglang.srt.mem_cache.convreplay_online_planner import (
     ConvReplayOnlinePlanner,
 )
+from sglang.srt.mem_cache.convreplay_unified_value import FactorRuntime, UnifiedRuntimeFamily
 from sglang.srt.mem_cache.replayssm_convreplay_conv_window import (
     ReplaySSMConvReplayConvWindowPool,
 )
@@ -1099,13 +1100,96 @@ class ReplaySSMConvReplayRuntimeManager:
 
         return False
 
+    def planner_inventory(self) -> dict[str, UnifiedRuntimeFamily]:
+        """Copy CPU-owned registration metadata once per planning update.
+
+        Published objects may still carry stream-wait dependencies. No event is
+        queried here and no GPU payload, tree, or pool-capacity array is scanned.
+        Reserved or captured objects are charged as owned but are not routable.
+        """
+        inventory = {}
+
+        def family(group):
+            if group not in inventory:
+                inventory[group] = UnifiedRuntimeFamily(family_id=group)
+            return inventory[group]
+
+        states = getattr(self, "_states", {})
+        refs = getattr(self, "_state_replica_refs", {})
+        pool = getattr(self, "materialized_state_pool", None)
+        identities = getattr(self, "_state_prefix_identities", {})
+        for (group, endpoint), ref in refs.items():
+            if pool is None or not pool.is_live(ref):
+                continue
+            item = family(group)
+            item.state_ids[endpoint] = (id(pool), ref)
+            item.state_prefix_identities[endpoint] = identities.get((group, endpoint))
+            cache_refs, readers = pool.ref_counts(ref)
+            if cache_refs and (group, endpoint) in states:
+                item.states[endpoint] = 0
+            elif not cache_refs and not readers:
+                item.pending_states.add(endpoint)
+        if pool is None:
+            # Static probes can own tensor States without a replica pool.
+            for (group, endpoint), payload in states.items():
+                item = family(group)
+                item.states[endpoint] = 0
+                item.state_ids[endpoint] = ("unpooled", id(payload))
+                item.state_prefix_identities[endpoint] = identities.get(
+                    (group, endpoint)
+                )
+
+        def record_factor(group, factor_pool, ref, identity, pending=False):
+            if not factor_pool.is_live(ref):
+                return
+            item = family(group)
+            page_ids = tuple((id(factor_pool), page) for page in ref.pages)
+            item.allocated_factor_pages.update(page_ids)
+            factor = FactorRuntime(
+                source=int(ref.source.token_length),
+                stop=int(ref.stop.token_length),
+                pages=len(ref.pages),
+                logical_stops={int(ref.stop.token_length)},
+                ready_position=0,
+                page_ids=page_ids,
+                prefix_identity=identity,
+                continuous=True,
+            )
+            key = factor.source, factor.stop
+            if pending or ref.lifecycle == ReplaySSMConvReplayLifecycle.CAPTURED:
+                item.pending_factors[key] = factor
+            elif factor.source in item.states and ref.lifecycle in (
+                ReplaySSMConvReplayLifecycle.READY,
+                ReplaySSMConvReplayLifecycle.RESTORING,
+                ReplaySSMConvReplayLifecycle.MATERIALIZING,
+                ReplaySSMConvReplayLifecycle.STATE_READY,
+            ):
+                item.factors[key] = factor
+
+        for (group, _), record in getattr(self, "_factors", {}).items():
+            record_factor(group, record.pool, record.ref, record.prefix_identity)
+        factor_pool = getattr(self, "shared_factor_pool", None)
+        if factor_pool is not None:
+            for pending in getattr(self, "_pending_graph_installs", ()):
+                record_factor(
+                    pending.group,
+                    factor_pool,
+                    pending.ref,
+                    pending.prefix_identity,
+                    pending=True,
+                )
+        return inventory
+
     def _observe_online_request(
         self, input_ids, *, evidence=None, native_depth=None
     ) -> None:
         if self._online_planner is None or not input_ids:
             return
         envelope = self._online_planner.observe(
-            list(input_ids), evidence=evidence, native_depth=native_depth
+            list(input_ids),
+            evidence=evidence,
+            native_depth=native_depth,
+            runtimes=self.planner_inventory(),
         )
         if envelope is None:
             return

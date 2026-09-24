@@ -142,6 +142,8 @@ class ConvReplayOnlinePlanner:
         self._join_keys: dict[str, list[str]] = {}
         self.last_event: dict | None = None
         self._unified_options_cache: dict[str, list[LayoutOption]] = {}
+        self._runtime_inventory_keys: dict[str, tuple] = {}
+        self._plan_inventory_keys: dict[tuple, tuple] = {}
         self._unified_plan_cache: dict[
             tuple[str, tuple[int, ...], tuple[tuple[int, int, int], ...]],
             ConvReplayRuntimePlan,
@@ -153,6 +155,7 @@ class ConvReplayOnlinePlanner:
             UnifiedValuePlanner(
                 restore_table=RESTORE_CURVE,
                 config=UnifiedPlannerConfig(
+                    enable_factors=enable_factors,
                     factor_generation="cross" if enable_factors else "prefix",
                     global_budget_state_equivalents=budget_state_equivalents,
                     max_state_count=1 if not enable_factors else 2,
@@ -654,6 +657,7 @@ class ConvReplayOnlinePlanner:
         *,
         evidence: PrefixMatchEvidence | None = None,
         native_depth: int | None = None,
+        runtimes: dict[str, UnifiedRuntimeFamily] | None = None,
     ) -> ConvReplayPlanEnvelope | None:
         """Observe one arrived request and return an updated plan envelope."""
         prompt_hash = _token_hash(tokens)
@@ -772,6 +776,14 @@ class ConvReplayOnlinePlanner:
             if frontier is not None:
                 candidates.append(frontier)
             for candidate in candidates:
+                runtime = (runtimes or {}).get(candidate.family_id)
+                if runtime is None:
+                    runtime = UnifiedRuntimeFamily(family_id=candidate.family_id)
+                inventory_key = runtime.inventory_key()
+                if self._runtime_inventory_keys.get(candidate.family_id) != inventory_key:
+                    self._unified_options_cache.pop(candidate.family_id, None)
+                    self._frontier_options_cache.pop(candidate.family_id, None)
+                    self._runtime_inventory_keys[candidate.family_id] = inventory_key
                 arrivals = max(1, candidate.request_count)
                 cold_weight = 4.0 / (4.0 + arrivals)
                 input_data = FamilyPlanInput(
@@ -803,13 +815,13 @@ class ConvReplayOnlinePlanner:
                     if options is None:
                         options = self._unified_planner.build_family_options(
                             input_data,
-                            UnifiedRuntimeFamily(family_id=candidate.family_id),
+                            runtime,
                         )
                         self._frontier_options_cache[candidate.family_id] = options
                 elif is_current:
                     options = self._unified_planner.build_family_options(
                         input_data,
-                        UnifiedRuntimeFamily(family_id=candidate.family_id),
+                        runtime,
                     )
                     # Current-family options include producer availability and
                     # must not be reused after this arrival changes its stats.
@@ -819,26 +831,9 @@ class ConvReplayOnlinePlanner:
                     if options is None:
                         options = self._unified_planner.build_family_options(
                             input_data,
-                            UnifiedRuntimeFamily(family_id=candidate.family_id),
+                            runtime,
                         )
                         self._unified_options_cache[candidate.family_id] = options
-                if not self.enable_factors:
-                    options = [
-                        LayoutOption(
-                            states=option.states,
-                            factors=(),
-                            resource_state_equivalents=float(
-                                len(option.states)
-                            ),
-                            score_ms=option.score_ms,
-                            baseline_active_tokens=option.baseline_active_tokens,
-                            layout_active_tokens=option.layout_active_tokens,
-                            restore_ms=0.0,
-                            action_cost_ms=option.action_cost_ms,
-                            exploration_bonus_ms=option.exploration_bonus_ms,
-                        )
-                        for option in options
-                    ]
                 empty = LayoutOption(
                     states=(),
                     factors=(),
@@ -869,14 +864,20 @@ class ConvReplayOnlinePlanner:
                     ),
                 )
                 cached_plan = self._unified_plan_cache.get(layout_key)
-                if candidate.family_id == family.family_id:
+                inventory_key = self._runtime_inventory_keys[candidate.family_id]
+                if (
+                    candidate.family_id == family.family_id
+                    or self._plan_inventory_keys.get(layout_key) != inventory_key
+                ):
                     # The current family may add endpoint/suffix views without
                     # changing its State/Factor layout key.
                     cached_plan = self._build_unified_plan(candidate, option)
                     self._unified_plan_cache[layout_key] = cached_plan
+                    self._plan_inventory_keys[layout_key] = inventory_key
                 elif cached_plan is None:
                     cached_plan = self._build_unified_plan(candidate, option)
                     self._unified_plan_cache[layout_key] = cached_plan
+                    self._plan_inventory_keys[layout_key] = inventory_key
                 if cached_plan is None:
                     continue
                 generation = self.generation + 1
@@ -891,10 +892,7 @@ class ConvReplayOnlinePlanner:
                             candidate.family_id,
                             "strict-online-unified",
                             option.states,
-                            tuple(
-                                (item.source, item.stop)
-                                for item in option.factors
-                            ),
+                            tuple((item.source, item.stop) for item in option.factors),
                         ),
                     )
                 )
