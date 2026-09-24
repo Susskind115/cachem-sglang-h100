@@ -74,6 +74,7 @@ class _OnlineFamily:
     state_endpoints: set[int] = field(default_factory=set)
     suffix_counts: dict[int, int] = field(default_factory=dict)
     endpoint_suffix_counts: dict[tuple[int, int], int] = field(default_factory=dict)
+    prompt_lengths: list[int] = field(default_factory=list)
     observed_endpoint: int = 0
     consumer_floor: int | None = None
     endpoint_stable_streak: int = 0
@@ -108,11 +109,13 @@ class ConvReplayOnlinePlanner:
         self.enable_factors = enable_factors
         self.generation = -1
         self.families: dict[str, _OnlineFamily] = {}
-        self._global_common_prefix: list[int] | None = None
+        self._global_common_prefix: list[int] = []
         self._global_request_count = 0
         self._global_endpoint_suffix_counts: dict[tuple[int, int], int] = {}
         self._frontier_options_cache: dict[str, list[LayoutOption]] = {}
         self._frontier_producer_keys: set[tuple[str, tuple[int, ...], tuple[tuple[int, int, int], ...]]] = set()
+        self._discovered_frontier: _OnlineFamily | None = None
+        self._frontier_updated_generation = -2
         self._family_by_prompt: dict[str, str] = {}
         self._join_keys: dict[str, list[str]] = {}
         self.last_event: dict | None = None
@@ -210,27 +213,77 @@ class ConvReplayOnlinePlanner:
         source = prefix_length // STATE_STRIDE * STATE_STRIDE
         return max(0, source)
 
-    def _frontier_family(self) -> _OnlineFamily | None:
-        """Build a cross-family candidate at the observed global prefix."""
-        prefix = self._global_common_prefix
-        if prefix is None or len(self.families) < 2:
+    def _frontier_family(self, current: _OnlineFamily) -> _OnlineFamily | None:
+        """Build a frontier candidate from mature families plus the current one."""
+        if self._frontier_updated_generation == self.generation:
+            return self._discovered_frontier
+
+        def latest_count(prompt_lengths: list[int], endpoint: int):
+            return {
+                (endpoint, length - endpoint): prompt_lengths.count(length)
+                for length in set(prompt_lengths)
+            }
+
+        participants = [
+            family
+            for family in self.families.values()
+            if family.request_count >= 2 or family.family_id == current.family_id
+        ]
+        if len(participants) < 2 and self._discovered_frontier is None:
+            self._frontier_updated_generation = self.generation
             return None
+
+        if len(participants) >= 2:
+            prefix = list(participants[0].common_prefix)
+            prompt_lengths = list(participants[0].prompt_lengths)
+            for family in participants[1:]:
+                prefix = prefix[: _lcp(prefix, family.common_prefix)]
+                prompt_lengths.extend(family.prompt_lengths)
+        else:
+            prefix = list(self._discovered_frontier.common_prefix)
+            prompt_lengths = [
+                *self._discovered_frontier.prompt_lengths,
+                current.prompt_lengths[-1],
+            ]
+
         endpoint = len(prefix)
         if endpoint < STATE_STRIDE:
+            self._frontier_updated_generation = self.generation
+            self._discovered_frontier = None
             return None
+        endpoint_suffix_counts = latest_count(prompt_lengths, endpoint)
+        self._global_common_prefix = prefix
+        self._global_request_count = len(prompt_lengths)
+        self._global_endpoint_suffix_counts = endpoint_suffix_counts
         digest = hashlib.sha256(_token_hash(prefix).encode()).hexdigest()[:16]
-        return _OnlineFamily(
-            family_id=f"online-frontier-{digest}",
-            join_key=_token_hash(prefix),
-            common_prefix=list(prefix),
-            request_count=self._global_request_count,
-            unique_variant_count=len(self.families),
-            endpoint_suffix_counts=dict(self._global_endpoint_suffix_counts),
-            observed_endpoint=endpoint,
-            natural_tail_source=self._natural_tail_source(endpoint),
-            speculative_tail_source=self._speculative_tail_source(endpoint),
-            prefer_exact_tail=True,
-        )
+        family_id = f"online-frontier-{digest}"
+        if (
+            self._discovered_frontier is not None
+            and self._discovered_frontier.family_id == family_id
+        ):
+            frontier = self._discovered_frontier
+            frontier.common_prefix = list(prefix)
+            frontier.request_count = len(prompt_lengths)
+            frontier.unique_variant_count = len(participants)
+            frontier.prompt_lengths = prompt_lengths
+            frontier.endpoint_suffix_counts = endpoint_suffix_counts
+        else:
+            frontier = _OnlineFamily(
+                family_id=family_id,
+                join_key=_token_hash(prefix),
+                common_prefix=list(prefix),
+                request_count=len(prompt_lengths),
+                unique_variant_count=len(participants),
+                endpoint_suffix_counts=endpoint_suffix_counts,
+                prompt_lengths=prompt_lengths,
+                observed_endpoint=endpoint,
+                natural_tail_source=self._natural_tail_source(endpoint),
+                speculative_tail_source=self._speculative_tail_source(endpoint),
+                prefer_exact_tail=True,
+            )
+            self._discovered_frontier = frontier
+        self._frontier_updated_generation = self.generation
+        return frontier
 
     @staticmethod
     def _speculative_tail_source(prefix_length: int) -> int:
@@ -504,21 +557,6 @@ class ConvReplayOnlinePlanner:
 
     def observe(self, tokens: list[int]) -> ConvReplayPlanEnvelope | None:
         """Observe one arrived request and return an updated plan envelope."""
-        self._global_request_count += 1
-        if self._global_common_prefix is None:
-            self._global_common_prefix = list(tokens)
-        else:
-            global_match = _lcp(self._global_common_prefix, tokens)
-            self._global_common_prefix = self._global_common_prefix[:global_match]
-        global_endpoint = len(self._global_common_prefix)
-        global_suffix = len(tokens) - global_endpoint
-        self._global_endpoint_suffix_counts[(global_endpoint, global_suffix)] = (
-            self._global_endpoint_suffix_counts.get(
-                (global_endpoint, global_suffix), 0
-            )
-            + 1
-        )
-
         prompt_hash = _token_hash(tokens)
         exact_repeat = prompt_hash in self._family_by_prompt
         if exact_repeat:
@@ -569,6 +607,7 @@ class ConvReplayOnlinePlanner:
         family.suffix_counts[len(tokens) - endpoint] = (
             family.suffix_counts.get(len(tokens) - endpoint, 0) + 1
         )
+        family.prompt_lengths.append(len(tokens))
         endpoint_suffix = len(tokens) - endpoint
         family.endpoint_suffix_counts[(endpoint, endpoint_suffix)] = (
             family.endpoint_suffix_counts.get((endpoint, endpoint_suffix), 0) + 1
@@ -592,7 +631,7 @@ class ConvReplayOnlinePlanner:
 
         if self._unified_planner is not None:
             family_options = {}
-            frontier = self._frontier_family()
+            frontier = self._frontier_family(family)
             candidates = [*self.families.values()]
             if frontier is not None:
                 candidates.append(frontier)
