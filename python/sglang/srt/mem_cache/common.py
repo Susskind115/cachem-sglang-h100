@@ -130,6 +130,11 @@ def evict_from_tree_cache(tree_cache: BasePrefixCache | None, num_tokens: int):
 
 
 def release_kv_cache(req: Req, tree_cache: BasePrefixCache, is_insert: bool = True):
+    convreplay_runtime = getattr(
+        tree_cache.req_to_token_pool, "_convreplay_runtime_manager", None
+    )
+    if convreplay_runtime is not None:
+        convreplay_runtime.release_route_lease(req.rid)
     # the two resources currently have the same lifecycle, thus simplify logic below
     assert (req.req_pool_idx is None) == (req.kv is None)
     # MambaRadixCache may alloc mamba state before alloc KV cache

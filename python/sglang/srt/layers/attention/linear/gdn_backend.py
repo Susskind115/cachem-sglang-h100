@@ -1,5 +1,6 @@
 import copy
 import os
+import time
 from dataclasses import dataclass
 from typing import Optional, Tuple, Union
 
@@ -650,6 +651,8 @@ class GDNAttnBackend(MambaAttnBackendBase):
             return
         if h is None:
             raise RuntimeError("Flattened State capture requires GDN checkpoints")
+        counter = getattr(forward_batch, "_e107h_capture_host_counter", None)
+        started = time.perf_counter() if counter is not None else 0.0
         capture_flattened_state(
             raw_mixed_qkv,
             h,
@@ -660,6 +663,9 @@ class GDNAttnBackend(MambaAttnBackendBase):
             forward_batch.convreplay_state_capture_queue_checkpoint_source,
             forward_batch.convreplay_state_capture_queue_dst_slot,
         )
+        if counter is not None:
+            counter[0] += (time.perf_counter() - started) * 1000
+            counter[1] += 1
 
     def _forward_decode_with_state(
         self,

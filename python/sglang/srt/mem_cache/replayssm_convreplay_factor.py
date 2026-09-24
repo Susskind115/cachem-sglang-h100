@@ -412,6 +412,21 @@ class ReplaySSMConvReplayFactorPool:
         share one set of immutable physical pages.
         """
         self._validate(parent)
+        parent_lifecycle = self._lifecycle(parent)
+        if parent_lifecycle == ReplaySSMConvReplayLifecycle.CAPTURED:
+            view_lifecycle = ReplaySSMConvReplayLifecycle.CAPTURED
+        elif parent_lifecycle in (
+            ReplaySSMConvReplayLifecycle.READY,
+            ReplaySSMConvReplayLifecycle.RESTORING,
+            ReplaySSMConvReplayLifecycle.MATERIALIZING,
+            ReplaySSMConvReplayLifecycle.STATE_READY,
+        ):
+            # Payload readiness is shared; endpoint work and State bindings are not.
+            view_lifecycle = ReplaySSMConvReplayLifecycle.READY
+        else:
+            raise RuntimeError(
+                f"ConvReplay view cannot be published from {parent_lifecycle.value}"
+            )
         if stop.namespace != parent.source.namespace:
             raise ValueError("ConvReplay view must stay in one namespace")
         if not parent.source.token_length < stop.token_length <= parent.stop.token_length:
@@ -438,7 +453,7 @@ class ReplaySSMConvReplayFactorPool:
             pages=pages,
             source=parent.source,
             stop=stop,
-            lifecycle=self._lifecycle(parent),
+            lifecycle=view_lifecycle,
             source_window=source_window,
         )
         for page in pages:
@@ -450,6 +465,10 @@ class ReplaySSMConvReplayFactorPool:
         self._validate(ref)
         for page in ref.pages:
             self._reader_refs[page] += 1
+
+    def has_readers(self, ref: ReplaySSMConvReplayFactorRef) -> bool:
+        self._validate(ref)
+        return any(self._reader_refs[page] for page in ref.pages)
 
     def release_reader(self, ref: ReplaySSMConvReplayFactorRef) -> None:
         self._validate(ref, allow_retired=True)

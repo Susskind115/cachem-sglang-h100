@@ -531,8 +531,12 @@ class ForwardBatch(ForwardBatchDeepSeekMHAMixin):
     convreplay_state_capture_queue_checkpoint_source: Optional[torch.Tensor] = None
     convreplay_state_capture_queue_used: Optional[int] = None
     convreplay_state_capture_queue_groups: Optional[List[str]] = None
+    convreplay_state_capture_queue_host: Optional[Tuple[Tuple[str, int, int], ...]] = None
+    convreplay_state_capture_queue_host_rows: Optional[Tuple[int, ...]] = None
     convreplay_state_capture_audit_label: Optional[str] = None
     convreplay_online_groups: Optional[List[Optional[str]]] = None
+    convreplay_prefix_tokens: Optional[List[Any]] = None
+    convreplay_kv_keep_ends: Optional[List[int]] = None
     convreplay_restore_endpoints: Optional[List[Optional[int]]] = None
     convreplay_restore_groups: Optional[List[Optional[str]]] = None
     convreplay_capture_source: Optional[int] = None
@@ -984,6 +988,7 @@ class ForwardBatch(ForwardBatchDeepSeekMHAMixin):
             batch.seq_lens_sum = int(seq_lens_cpu.sum())
 
         convreplay_restore_endpoints: list[Optional[int]] = []
+        convreplay_kv_keep_ends: list[int] = []
         convreplay_restore_groups: list[Optional[str]] = []
         convreplay_online_groups: list[Optional[str]] = []
         convreplay_state_capture_rows: list[int] = []
@@ -999,10 +1004,12 @@ class ForwardBatch(ForwardBatchDeepSeekMHAMixin):
         for request_row, req in enumerate(batch.reqs):
             custom = req.sampling_params.custom_params
             if not isinstance(custom, dict):
+                convreplay_kv_keep_ends.append(0)
                 convreplay_restore_endpoints.append(None)
                 convreplay_restore_groups.append(None)
                 convreplay_online_groups.append(None)
                 continue
+            convreplay_kv_keep_ends.append(int(custom.get("convreplay_kv_keep_end") or 0))
             endpoint = custom.get("convreplay_restore_endpoint")
             convreplay_restore_endpoints.append(
                 int(endpoint) if endpoint is not None else None
@@ -1021,7 +1028,10 @@ class ForwardBatch(ForwardBatchDeepSeekMHAMixin):
                 convreplay_state_capture_rows.append(len(convreplay_online_groups) - 1)
                 convreplay_state_capture_endpoints.append(int(state_endpoint))
                 convreplay_state_capture_groups.append(str(state_group))
-            multi_state_captures = custom.get("convreplay_multi_state_captures")
+            multi_state_captures = (
+                custom.get("convreplay_multi_state_captures")
+                if batch.forward_mode.is_extend() else None
+            )
             if multi_state_captures:
                 track_slots = req.convreplay_multi_state_track_slots
                 if track_slots is None or track_slots.numel() < len(
@@ -1053,6 +1063,22 @@ class ForwardBatch(ForwardBatchDeepSeekMHAMixin):
                 "convreplay_multi_state_capture_kmax",
                 0,
             )
+        )
+        queue_host = (
+            tuple(
+                (group, int(boundary), int(slot))
+                for group, boundary, slot, enabled in zip(
+                    queue_groups, queue_boundaries, queue_dst_slots, queue_valid
+                )
+                if enabled
+            )
+            if queue_kmax > 0
+            else None
+        )
+        queue_host_rows = (
+            tuple(int(row) for row, enabled in zip(queue_rows, queue_valid) if enabled)
+            if queue_kmax > 0
+            else None
         )
         if queue_rows:
             queue_conv_ends, queue_checkpoint_sources = (
@@ -1208,8 +1234,10 @@ class ForwardBatch(ForwardBatchDeepSeekMHAMixin):
             convreplay_state_capture_queue_dst_slot=queue_dst_slot_tensor,
             convreplay_state_capture_queue_conv_end=queue_conv_end_tensor,
             convreplay_state_capture_queue_checkpoint_source=queue_checkpoint_source_tensor,
-            convreplay_state_capture_queue_used=sum(queue_valid) if queue_kmax else None,
+            convreplay_state_capture_queue_used=len(queue_host) if queue_kmax else None,
             convreplay_state_capture_queue_groups=queue_groups_tensor,
+            convreplay_state_capture_queue_host=queue_host,
+            convreplay_state_capture_queue_host_rows=queue_host_rows,
             convreplay_state_capture_audit_label=next(
                 (
                     str(req.sampling_params.custom_params[
@@ -1232,6 +1260,16 @@ class ForwardBatch(ForwardBatchDeepSeekMHAMixin):
             convreplay_online_groups=(
                 convreplay_online_groups
                 if any(group is not None for group in convreplay_online_groups)
+                else None
+            ),
+            convreplay_prefix_tokens=(
+                [req.origin_input_ids for req in batch.reqs]
+                if any(group is not None for group in convreplay_online_groups)
+                else None
+            ),
+            convreplay_kv_keep_ends=(
+                convreplay_kv_keep_ends
+                if any(end > 0 for end in convreplay_kv_keep_ends)
                 else None
             ),
             convreplay_restore_groups=(

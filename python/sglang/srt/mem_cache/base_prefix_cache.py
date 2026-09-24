@@ -57,6 +57,26 @@ class MatchPrefixParams:
     convreplay_restore_endpoint: Optional[int] = None
 
 
+@dataclasses.dataclass(frozen=True)
+class ConvReplayLogicalSpanBinding:
+    """A tree-visible range backed by one source State and Factor chain."""
+
+    group: str
+    source: int
+    stop: int
+    generation: int
+    source_generation: int = 0
+
+
+@dataclasses.dataclass(frozen=True)
+class ConvReplaySourceStateBinding:
+    """An external physical State whose Full-KV prefix is tree-owned."""
+
+    group: str
+    endpoint: int
+    generation: int
+
+
 @dataclasses.dataclass
 class InsertParams:
     """Unified parameters for insert across different cache types"""
@@ -211,6 +231,7 @@ class MatchResult(NamedTuple):
     mamba_branching_seqlen: Optional[int] = None
     cache_protected_len: Optional[int] = None
     full_kv_hit_length: int = 0
+    convreplay_restore_accepted: bool = False
     # Actions the Controller applies: CacheActions itself, ComponentActions routed to the owning component.
     cache_actions: Sequence[CacheAction | ComponentAction] = ()
 
@@ -233,6 +254,7 @@ def zero_match_result(
         swa_host_hit_length=0,
         mamba_host_hit_length=0,
         full_kv_hit_length=0,
+        convreplay_restore_accepted=False,
     )
 
 

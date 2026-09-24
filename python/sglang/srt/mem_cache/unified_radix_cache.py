@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import dataclasses
 import logging
 import os
 import threading
@@ -13,6 +14,8 @@ from sglang.srt.distributed.communication_tags import P2PTag
 from sglang.srt.environ import envs
 from sglang.srt.mem_cache.base_prefix_cache import (
     BasePrefixCache,
+    ConvReplayLogicalSpanBinding,
+    ConvReplaySourceStateBinding,
     DecLockRefParams,
     DecLockRefResult,
     EvictParams,
@@ -64,6 +67,10 @@ from sglang.srt.mem_cache.unified_cache.unified_tree_core import (  # noqa: F401
     UnifiedLRUList,
     UnifiedTreeCore,
     UnifiedTreeNode,
+)
+from sglang.srt.mem_cache.unified_cache.components.mamba_component import (
+    _CONVREPLAY_LOGICAL_SPAN_KEY,
+    _CONVREPLAY_SOURCE_STATES_KEY,
 )
 from sglang.srt.observability.metrics_collector import (
     STAT_LOGGER_ROLE_STORAGE,
@@ -445,11 +452,80 @@ class UnifiedRadixCache(BasePrefixCache):
         # Apply the walk's actions (e.g. a pending write-through relocation on
         # a split) before the finalizers, which can evict or raise.
         self._apply_cache_actions(result.cache_actions)
+        if params.convreplay_restore_endpoint is not None and not result.convreplay_restore_accepted:
+            params = dataclasses.replace(params, convreplay_restore_endpoint=None)
         for component in self._components_tuple:
             result = component.finalize_match_result_in_cache(params, result)
         # Finalizers must not emit actions; the walk's were applied above.
         assert not result.cache_actions
         return result
+
+    def register_convreplay_source_state(
+        self, key: RadixKey, *, group: str, endpoint: int, generation: int,
+    ) -> bool:
+        """Publish a physical State on its exact, device-resident KV boundary."""
+        if self.disable or not self.is_mamba_enabled or endpoint <= 0:
+            return False
+        key = key[:endpoint].page_aligned(self.page_size)
+        if len(key) != endpoint:
+            return False
+        match = self.match_prefix(MatchPrefixParams(
+            key=key, convreplay_restore_endpoint=endpoint,
+        ))
+        if not match.convreplay_restore_accepted:
+            return False
+        node = self.tree_core.node_by_id(match.last_device_node)
+        node.component_data[ComponentType.MAMBA].metadata.setdefault(
+            _CONVREPLAY_SOURCE_STATES_KEY, {}
+        )[group] = ConvReplaySourceStateBinding(group, endpoint, generation)
+        return True
+
+    def register_convreplay_logical_span(
+        self,
+        key: RadixKey,
+        *,
+        group: str,
+        source: int,
+        stop: int,
+        generation: int,
+        source_generation: int = 0,
+    ) -> bool:
+        """Bind a Factor range only when its Full-KV endpoint is on device."""
+        if self.disable or not self.is_mamba_enabled or not 0 <= source < stop:
+            return False
+        key = key[:stop].page_aligned(self.page_size)
+        if len(key) != stop:
+            return False
+        match = self.match_prefix(MatchPrefixParams(
+            key=key, convreplay_restore_endpoint=stop
+        ))
+        if not match.convreplay_restore_accepted:
+            return False
+        source_match = self.match_prefix(MatchPrefixParams(
+            key=key[:source], convreplay_restore_endpoint=source
+        ))
+        if not source_match.convreplay_restore_accepted:
+            return False
+        source_node = self.tree_core.node_by_id(source_match.last_device_node)
+        source_node.component_data[ComponentType.MAMBA].metadata.setdefault(
+            _CONVREPLAY_SOURCE_STATES_KEY, {}
+        )[group] = ConvReplaySourceStateBinding(
+            group, source, source_generation
+        )
+        node = self.tree_core.node_by_id(match.last_device_node)
+        node.component_data[ComponentType.MAMBA].metadata[
+            _CONVREPLAY_LOGICAL_SPAN_KEY
+        ] = ConvReplayLogicalSpanBinding(
+            group, source, stop, generation, source_generation
+        )
+        return True
+
+    def _register_convreplay_req_spans(self, req: Req, token_ids) -> None:
+        runtime = getattr(
+            self.req_to_token_pool, "_convreplay_runtime_manager", None
+        )
+        if runtime is not None:
+            runtime.register_tree_spans_for_request(self, req, token_ids)
 
     def insert(self, params: InsertParams) -> InsertResult:
         if self.disable:
@@ -557,10 +633,31 @@ class UnifiedRadixCache(BasePrefixCache):
     ) -> Optional[BackupKV]:
         """Evict one device leaf, consuming its step result; returns the
         deferred write-back BackupKV when one must run before the demote."""
+        node = self.tree_core.node_by_id(node_id)
+        if node.backuped or not self.is_write_back:
+            self._invalidate_convreplay_logical_span(node)
         result = self.tree_core.evict_device_leaf(node_id, self.is_write_back)
         self._free_values(result.device_frees, result.host_frees)
         self._accumulate_tracker(tracker, result.tracker)
         return result.backup_kv
+
+    def _invalidate_convreplay_logical_span(self, node: UnifiedTreeNode) -> None:
+        if not self.is_mamba_enabled:
+            return
+        metadata = node.component_data[ComponentType.MAMBA].metadata
+        binding = metadata.get(_CONVREPLAY_LOGICAL_SPAN_KEY)
+        source_states = metadata.get(_CONVREPLAY_SOURCE_STATES_KEY)
+        if binding is None and not source_states:
+            return
+        runtime = getattr(
+            self.req_to_token_pool, "_convreplay_runtime_manager", None
+        )
+        if runtime is not None:
+            if binding is not None:
+                runtime.invalidate_logical_span(binding)
+            if source_states:
+                for source_binding in source_states.values():
+                    runtime.invalidate_source_state(source_binding)
 
     def _evict_component_device_leaf(
         self,
@@ -575,6 +672,9 @@ class UnifiedRadixCache(BasePrefixCache):
 
     def _demote(self, node_id: NodeId, tracker: dict[ComponentType, int]) -> None:
         """Demote a backed-up node, consuming its step result."""
+        self._invalidate_convreplay_logical_span(
+            self.tree_core.node_by_id(node_id)
+        )
         result = self.tree_core.demote(node_id)
         self._free_values(result.device_frees, result.host_frees)
         self._accumulate_tracker(tracker, result.tracker)
@@ -583,6 +683,12 @@ class UnifiedRadixCache(BasePrefixCache):
         self, node_id: NodeId, tracker: dict[ComponentType, int]
     ) -> bool:
         """Run the write-back drop fallback, consuming its step result."""
+        if self.is_mamba_enabled:
+            pending = [self.tree_core.node_by_id(node_id)]
+            while pending:
+                node = pending.pop()
+                self._invalidate_convreplay_logical_span(node)
+                pending.extend(node.children.values())
         result = self.tree_core.drop_subtree_no_host(node_id)
         self._free_values(result.device_frees, result.host_frees)
         self._accumulate_tracker(tracker, result.tracker)
@@ -791,6 +897,7 @@ class UnifiedRadixCache(BasePrefixCache):
             insert_params.key = radix_key
             insert_params.value = values
             result = self.insert(insert_params)
+            self._register_convreplay_req_spans(req, token_ids)
 
             trace_role, trace_group = _convreplay_trace_context(req)
             if _CONVREPLAY_TREE_TRACE and trace_role:
@@ -908,6 +1015,7 @@ class UnifiedRadixCache(BasePrefixCache):
         insert_params.key = radix_key
         insert_params.value = values
         result = self.insert(insert_params)
+        self._register_convreplay_req_spans(req, token_ids[:effective_cache_len])
 
         # Match prefix
         match_result = self.match_prefix(MatchPrefixParams(key=radix_key))

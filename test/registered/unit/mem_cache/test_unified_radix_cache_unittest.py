@@ -5229,6 +5229,233 @@ class TestUnifiedMambaPreserveFullKv(CustomTestCase):
 
     _rid = 0
 
+    def test_logical_factor_span_matches_intermediate_prefix_and_retires_with_kv(self):
+        cache, allocator, req_to_token_pool = build_fixture(self.cfg)
+        state = req_to_token_pool.mamba_allocator.alloc(1)
+        cache.insert(InsertParams(
+            key=RadixKey(array("q", range(3))),
+            value=allocator.alloc(3), mamba_value=state,
+        ))
+        dummy_state = req_to_token_pool.mamba_allocator.alloc(1)
+        insertion = cache.insert(InsertParams(
+            key=RadixKey(array("q", range(8))),
+            value=allocator.alloc(8), mamba_value=dummy_state, mamba_prefix_len=3,
+        ))
+        if insertion.mamba_exist:
+            req_to_token_pool.mamba_allocator.free(dummy_state)
+        events = []
+        req_to_token_pool._convreplay_runtime_manager = mock.Mock()
+        runtime = req_to_token_pool._convreplay_runtime_manager
+        runtime.has_logical_span.return_value = True
+        self.assertTrue(cache.register_convreplay_logical_span(
+            RadixKey(array("q", range(8))), group="group", source=3,
+            stop=8, generation=1,
+        ))
+        for endpoint, suffix in ((8, [99]), (6, [99])):
+            result = cache.match_prefix(MatchPrefixParams(
+                key=RadixKey(array("q", list(range(endpoint)) + suffix)),
+            ))
+            self.assertEqual(len(result.device_indices), endpoint)
+            self.assertEqual(result.last_device_node, result.best_match_node)
+
+        # Eviction must retire the binding before its KV can be reused.
+        runtime.invalidate_logical_span.side_effect = lambda binding: events.append(binding)
+        cache.evict(EvictParams(num_tokens=2))
+        self.assertTrue(events)
+        runtime.has_logical_span.return_value = False
+        result = cache.match_prefix(MatchPrefixParams(
+            key=RadixKey(array("q", range(9))),
+        ))
+        self.assertLess(len(result.device_indices), 8)
+        cache.evict(EvictParams(num_tokens=20))
+        runtime.invalidate_source_state.assert_called()
+
+    def test_logical_factor_span_populates_request_restore_metadata(self):
+        cache, allocator, req_to_token_pool = build_fixture(self.cfg)
+        state = req_to_token_pool.mamba_allocator.alloc(1)
+        cache.insert(InsertParams(
+            key=RadixKey(array("q", range(3))),
+            value=allocator.alloc(3), mamba_value=state,
+        ))
+        spare = req_to_token_pool.mamba_allocator.alloc(1)
+        insert = cache.insert(InsertParams(
+            key=RadixKey(array("q", range(8))),
+            value=allocator.alloc(8), mamba_value=spare, mamba_prefix_len=3,
+        ))
+        if insert.mamba_exist:
+            req_to_token_pool.mamba_allocator.free(spare)
+        runtime = mock.Mock()
+        runtime.has_logical_span.return_value = True
+        req_to_token_pool._convreplay_runtime_manager = runtime
+        self.assertTrue(cache.register_convreplay_logical_span(
+            RadixKey(array("q", range(8))), group="group", source=3,
+            stop=8, generation=1,
+        ))
+        req = self._make_req(req_to_token_pool)
+        req.origin_input_ids = array("q", range(9))
+        req.sampling_params.custom_params = {}
+
+        req.init_next_round_input(cache)
+
+        self.assertEqual(len(req.prefix_indices), 8)
+        self.assertEqual(req.sampling_params.custom_params["convreplay_restore_endpoint"], 8)
+        self.assertEqual(req.sampling_params.custom_params["convreplay_restore_group"], "group")
+        self.assertIsNotNone(req.mamba_pool_idx)
+
+    def _match_restore_with_full_tail(self, tail_length, *, host_only_tail=False):
+        cache, allocator, req_to_token_pool = build_fixture(self.cfg)
+        state = req_to_token_pool.mamba_allocator.alloc(1)
+        cache.insert(
+            InsertParams(
+                key=RadixKey(array("q", range(3))),
+                value=allocator.alloc(3),
+                mamba_value=state,
+            )
+        )
+        if tail_length:
+            redundant_state = req_to_token_pool.mamba_allocator.alloc(1)
+            insertion = cache.insert(
+                InsertParams(
+                    key=RadixKey(array("q", range(3 + tail_length))),
+                    value=allocator.alloc(3 + tail_length),
+                    mamba_value=redundant_state,
+                    mamba_prefix_len=3,
+                )
+            )
+            if insertion.mamba_exist:
+                req_to_token_pool.mamba_allocator.free(redundant_state)
+        if host_only_tail:
+            leaf = cache.resolve_node_handle(
+                cache.match_prefix(
+                    MatchPrefixParams(
+                        key=RadixKey(array("q", range(3 + tail_length))),
+                        convreplay_restore_endpoint=3 + tail_length,
+                    )
+                ).last_device_node
+            )
+            full_data = leaf.component_data[ComponentType.FULL]
+            full_data.host_value = full_data.value.clone()
+            full_data.value = None
+        result = cache.match_prefix(
+            MatchPrefixParams(
+                key=RadixKey(array("q", range(9))),
+                convreplay_restore_endpoint=8,
+            )
+        )
+        return cache, result
+
+    def test_tree_only_chooses_deepest_then_falls_back_to_physical_state(self):
+        cache, allocator, pool = build_fixture(self.cfg)
+        native = pool.mamba_allocator.alloc(1)
+        cache.insert(InsertParams(
+            key=RadixKey(array("q", range(3))),
+            value=allocator.alloc(3), mamba_value=native,
+        ))
+        spare = pool.mamba_allocator.alloc(1)
+        inserted = cache.insert(InsertParams(
+            key=RadixKey(array("q", range(8))),
+            value=allocator.alloc(8), mamba_value=spare, mamba_prefix_len=3,
+        ))
+        if inserted.mamba_exist:
+            pool.mamba_allocator.free(spare)
+        runtime = mock.Mock()
+        runtime.has_source_state.return_value = True
+        runtime.has_logical_span.return_value = True
+        pool._convreplay_runtime_manager = runtime
+        self.assertTrue(cache.register_convreplay_source_state(
+            RadixKey(array("q", range(8))), group="family", endpoint=5, generation=2,
+        ))
+        self.assertTrue(cache.register_convreplay_logical_span(
+            RadixKey(array("q", range(8))), group="family", source=5,
+            stop=8, generation=1, source_generation=2,
+        ))
+        for match_end in (8, 6):
+            req = self._make_req(pool)
+            req.origin_input_ids = array("q", list(range(match_end)) + [99])
+            req.sampling_params.custom_params = {}
+            req.init_next_round_input(cache)
+            self.assertEqual(len(req.prefix_indices), match_end)
+            self.assertEqual(
+                req.sampling_params.custom_params["convreplay_restore_endpoint"], match_end,
+            )
+        runtime.has_logical_span.return_value = False
+        req = self._make_req(pool)
+        req.origin_input_ids = array("q", list(range(8)) + [99])
+        req.sampling_params.custom_params = {}
+        req.init_next_round_input(cache)
+        self.assertEqual(len(req.prefix_indices), 5)
+        self.assertEqual(req.sampling_params.custom_params["convreplay_restore_endpoint"], 5)
+        runtime.has_source_state.return_value = False
+        matched = cache.match_prefix(MatchPrefixParams(key=RadixKey(array("q", range(9)))))
+        self.assertEqual(len(matched.device_indices), 3)
+
+    def test_factor_match_falls_back_to_hybrid_if_full_kv_is_short(self):
+        cache, result = self._match_restore_with_full_tail(3)
+        self.assertFalse(result.convreplay_restore_accepted)
+        self.assertEqual(len(result.device_indices), 3)
+        self.assertEqual(result.last_device_node, result.best_match_node)
+        self.assertEqual(cache.resolve_node_handle(result.last_device_node).key.token_ids.tolist(), [0, 1, 2])
+        lock = cache.inc_lock_ref(result.last_device_node)
+        cache.dec_lock_ref(result.last_device_node, lock.to_dec_params())
+
+    def test_factor_match_uses_device_full_kv_through_endpoint(self):
+        cache, result = self._match_restore_with_full_tail(5)
+        self.assertTrue(result.convreplay_restore_accepted)
+        self.assertEqual(len(result.device_indices), 8)
+        self.assertEqual(result.last_device_node, result.best_match_node)
+        self.assertEqual(cache.resolve_node_handle(result.last_device_node).key.token_ids.tolist(), [3, 4, 5, 6, 7])
+        lock = cache.inc_lock_ref(result.last_device_node)
+        cache.dec_lock_ref(result.last_device_node, lock.to_dec_params())
+
+    def test_factor_match_rejects_host_only_full_kv_tail(self):
+        cache, result = self._match_restore_with_full_tail(5, host_only_tail=True)
+        self.assertFalse(result.convreplay_restore_accepted)
+        self.assertEqual(result.full_kv_hit_length, 8)
+        self.assertEqual(len(result.device_indices), 3)
+        self.assertEqual(cache.resolve_node_handle(result.last_device_node).key.token_ids.tolist(), [0, 1, 2])
+
+    def test_rejected_factor_match_clears_request_restore_before_forward(self):
+        cache, _ = self._match_restore_with_full_tail(3)
+        req = self._make_req(cache.req_to_token_pool)
+        req.origin_input_ids = array("q", range(9))
+        req.sampling_params.custom_params = {
+            "convreplay_restore_endpoint": 8,
+            "convreplay_restore_group": "family",
+        }
+
+        req.init_next_round_input(cache)
+
+        self.assertEqual(len(req.prefix_indices), 3)
+        self.assertNotIn("convreplay_restore_endpoint", req.sampling_params.custom_params)
+        self.assertNotIn("convreplay_restore_group", req.sampling_params.custom_params)
+
+    def test_accepted_factor_match_preserves_request_restore_and_lock(self):
+        cache, _ = self._match_restore_with_full_tail(5)
+        req = self._make_req(cache.req_to_token_pool)
+        req.origin_input_ids = array("q", range(9))
+        req.sampling_params.custom_params = {
+            "convreplay_restore_endpoint": 8,
+            "convreplay_restore_group": "family",
+        }
+
+        req.init_next_round_input(cache)
+
+        self.assertEqual(len(req.prefix_indices), 8)
+        self.assertEqual(req.sampling_params.custom_params["convreplay_restore_endpoint"], 8)
+        leaf = cache.resolve_node_handle(req.last_node)
+        self.assertEqual(list(leaf.key.token_ids), [3, 4, 5, 6, 7])
+        lock = cache.inc_lock_ref(req.last_node)
+        cache.dec_lock_ref(req.last_node, lock.to_dec_params())
+
+    def test_forced_miss_resets_factor_acceptance(self):
+        cache, result = self._match_restore_with_full_tail(5)
+        self.assertTrue(result.convreplay_restore_accepted)
+
+        zeroed = zero_match_result(cache, result)
+
+        self.assertFalse(zeroed.convreplay_restore_accepted)
+        self.assertEqual(len(zeroed.device_indices), 0)
+
     @staticmethod
     def _make_req(req_to_token_pool):
         sp = SamplingParams(temperature=0, max_new_tokens=1)
@@ -5242,6 +5469,80 @@ class TestUnifiedMambaPreserveFullKv(CustomTestCase):
         req_to_token_pool.alloc([req])
         req.kv = ReqKvInfo(kv_allocated_len=0, swa_evicted_seqlen=0)
         return req
+
+    def test_default_limits_kv_to_mamba_track_length(self):
+        cache, _, req_to_token_pool = build_fixture(self.cfg)
+        req = self._make_req(req_to_token_pool)
+        req.mamba_last_track_seqlen = 3
+        insert_params = InsertParams(key=RadixKey(array("q", range(8))))
+
+        returned_len = cache.components[ComponentType.MAMBA].prepare_for_caching_req(
+            req=req,
+            insert_params=insert_params,
+            token_ids_len=8,
+            is_finished=True,
+        )
+
+        self.assertEqual(returned_len, 3)
+        self.assertIsNone(insert_params.mamba_prefix_len)
+
+    def test_factor_endpoint_keeps_only_required_full_kv_tail(self):
+        cache, _, req_to_token_pool = build_fixture(self.cfg)
+        req = self._make_req(req_to_token_pool)
+        req.sampling_params.custom_params = {"convreplay_kv_keep_end": 6}
+        req.mamba_last_track_seqlen = 3
+        insert_params = InsertParams(key=RadixKey(array("q", range(8))))
+
+        returned_len = cache.components[ComponentType.MAMBA].prepare_for_caching_req(
+            req=req,
+            insert_params=insert_params,
+            token_ids_len=8,
+            is_finished=True,
+        )
+
+        self.assertEqual(returned_len, 6)
+        self.assertEqual(insert_params.mamba_prefix_len, 3)
+
+    def test_factor_endpoint_without_mamba_anchor_does_not_publish_kv(self):
+        cache, _, req_to_token_pool = build_fixture(self.cfg)
+        req = self._make_req(req_to_token_pool)
+        req.sampling_params.custom_params = {"convreplay_kv_keep_end": 6}
+        req.mamba_last_track_seqlen = 0
+        insert_params = InsertParams(key=RadixKey(array("q", range(8))))
+
+        returned_len = cache.components[ComponentType.MAMBA].prepare_for_caching_req(
+            req=req,
+            insert_params=insert_params,
+            token_ids_len=8,
+            is_finished=True,
+        )
+
+        self.assertEqual(returned_len, 0)
+        self.assertIsNone(insert_params.mamba_prefix_len)
+
+    def test_full_only_tail_reusing_mamba_prefix_reports_existing_state(self):
+        cache, allocator, req_to_token_pool = build_fixture(self.cfg)
+        first_state = req_to_token_pool.mamba_allocator.alloc(1)
+        cache.insert(
+            InsertParams(
+                key=RadixKey(array("q", range(3))),
+                value=allocator.alloc(3),
+                mamba_value=first_state,
+            )
+        )
+        redundant_state = req_to_token_pool.mamba_allocator.alloc(1)
+        result = cache.insert(
+            InsertParams(
+                key=RadixKey(array("q", range(8))),
+                value=allocator.alloc(8),
+                mamba_value=redundant_state,
+                mamba_prefix_len=3,
+            )
+        )
+
+        self.assertTrue(result.mamba_exist)
+        req_to_token_pool.mamba_allocator.free(redundant_state)
+        self.assertEqual(cache.mamba_evictable_size(), 1)
 
     def test_prepare_returns_full_length_and_mamba_value(self):
         cache, _, req_to_token_pool = build_fixture(self.cfg)

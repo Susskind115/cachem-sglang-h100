@@ -182,7 +182,7 @@ def test_prefill_registry_allocates_fixed_flattened_queue_buffers():
         assert buffer.dtype == dtype
 
 
-def test_runtime_publishes_flattened_scratch_states():
+def test_runtime_publishes_flattened_scratch_states(monkeypatch):
     temporal = torch.zeros((2, 3, 4, 5, 5), dtype=torch.float32)
     conv = torch.zeros((2, 3, 4, 3), dtype=torch.bfloat16)
     runner = SimpleNamespace(
@@ -210,7 +210,14 @@ def test_runtime_publishes_flattened_scratch_states():
         convreplay_state_capture_queue_groups=["group-a", ""],
         convreplay_state_capture_queue_boundary=torch.tensor([64, 0]),
         convreplay_state_capture_queue_dst_slot=torch.tensor([1, 0]),
+        convreplay_state_capture_queue_used=1,
+        convreplay_state_capture_queue_host=(("group-a", 64, 1),),
     )
+
+    def forbid_d2h(_tensor):
+        raise AssertionError("State publication must use host queue metadata")
+
+    monkeypatch.setattr(torch.Tensor, "tolist", forbid_d2h)
 
     manager._publish_flattened_state_captures(batch)
 
@@ -226,5 +233,17 @@ def test_runtime_skips_empty_capture_without_reading_gpu_valid():
         convreplay_state_capture_queue_valid=torch.tensor([True]),
         convreplay_state_capture_queue_groups=["unused"],
         convreplay_state_capture_queue_used=0,
+        convreplay_state_capture_queue_host=(),
     )
     manager._publish_flattened_state_captures(batch)
+
+
+def test_runtime_rejects_missing_host_queue_for_active_capture():
+    manager = object.__new__(ReplaySSMConvReplayRuntimeManager)
+    batch = SimpleNamespace(
+        convreplay_state_capture_queue_valid=torch.tensor([True]),
+        convreplay_state_capture_queue_groups=["group-a"],
+        convreplay_state_capture_queue_used=1,
+    )
+    with pytest.raises(RuntimeError, match="host queue"):
+        manager._publish_flattened_state_captures(batch)

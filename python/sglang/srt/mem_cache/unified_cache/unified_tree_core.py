@@ -393,6 +393,7 @@ class _InsertWalkState(msgspec.Struct):
     params: InsertParams
     priority: int
     total_prefix_length: int = 0
+    mamba_value_existed: bool = False
     is_new_leaf: bool = False
     target_node: Optional[UnifiedTreeNode] = None
     result: Optional[InsertResult] = None
@@ -653,8 +654,9 @@ class UnifiedTreeCore(UnifiedTreeCoreInterface):
             best_match_device_value_len,
             full_kv_hit_length,
             action,
+            restore_accepted,
         ) = self._match_prefix_helper(
-            key, full_kv_only=params.convreplay_restore_endpoint is not None
+            key, restore_endpoint=params.convreplay_restore_endpoint
         )
         return self._match_post_processor(
             params,
@@ -664,10 +666,11 @@ class UnifiedTreeCore(UnifiedTreeCoreInterface):
             best_match_device_value_len,
             full_kv_hit_length,
             action,
+            restore_accepted,
         )
 
     def _match_prefix_helper(
-        self, key: RadixKey, *, full_kv_only: bool = False
+        self, key: RadixKey, *, restore_endpoint: Optional[int] = None
     ) -> tuple[
         list[torch.Tensor],
         UnifiedTreeNode,
@@ -675,6 +678,7 @@ class UnifiedTreeCore(UnifiedTreeCoreInterface):
         int,
         int,
         Optional[CacheAction | ComponentAction],
+        bool,
     ]:
         # Non-HiCache mode has only device-resident matches, so the scheduler
         # device anchor follows the best match. In HiCache mode, host-backed
@@ -689,7 +693,7 @@ class UnifiedTreeCore(UnifiedTreeCoreInterface):
         full_kv_hit_length = 0
         action: Optional[CacheAction | ComponentAction] = None
         separate_device_match = self.enable_hicache
-        if full_kv_only:
+        if restore_endpoint is not None:
             # ConvReplay supplies its recurrent state separately.  Validation here
             # must protect and lock the Full-KV endpoint leaf, not the shallower
             # hybrid boundary where Mamba happens to remain resident.
@@ -699,6 +703,25 @@ class UnifiedTreeCore(UnifiedTreeCoreInterface):
                 ),
             )
             device_validators = validators
+            hybrid_validators = tuple(
+                comp.create_match_validator(
+                    match_device_only=not separate_device_match
+                )
+                for comp in self.components
+            )
+            hybrid_device_validators = (
+                tuple(
+                    comp.create_match_validator(match_device_only=True)
+                    for comp in self.components
+                )
+                if separate_device_match
+                else hybrid_validators
+            )
+            hybrid_node = node
+            hybrid_device_node = node
+            hybrid_device_value_len = 0
+            full_device_contiguous = True
+            full_device_depth = 0
         elif separate_device_match:
             validators = tuple(
                 comp.create_match_validator() for comp in self.components
@@ -719,16 +742,38 @@ class UnifiedTreeCore(UnifiedTreeCoreInterface):
         def _update_best_if_valid(node):
             nonlocal best_match_node
             nonlocal best_match_device_value_len, best_match_device_node
+            nonlocal full_device_contiguous, full_device_depth
             matched = _all_valid(validators, node)
+            if restore_endpoint is not None:
+                nonlocal hybrid_node, hybrid_device_node, hybrid_device_value_len
+                full_device_contiguous = full_device_contiguous and matched
+                matched = full_device_contiguous
+                hybrid_valid = _all_valid(hybrid_validators, node)
+                if hybrid_valid:
+                    hybrid_node = node
+                if separate_device_match:
+                    hybrid_device_valid = _all_valid(hybrid_device_validators, node)
+                else:
+                    hybrid_device_valid = hybrid_valid
+                if hybrid_device_valid:
+                    hybrid_device_node = node
+                    hybrid_device_value_len = len(value)
             if matched:
                 best_match_node = node
+                if restore_endpoint is not None:
+                    full_device_depth = matched_length
 
             if not separate_device_match:
                 if matched:
                     best_match_device_value_len = len(value)
                     best_match_device_node = node
                 return
-            if _all_valid(device_validators, node):
+            device_matched = (
+                matched
+                if restore_endpoint is not None
+                else _all_valid(device_validators, node)
+            )
+            if device_matched:
                 best_match_device_value_len = len(value)
                 best_match_device_node = node
 
@@ -741,6 +786,7 @@ class UnifiedTreeCore(UnifiedTreeCoreInterface):
 
             prefix_len = child.key.match(key, page_size=self.page_size)
             full_kv_hit_length += prefix_len
+            matched_length = full_kv_hit_length
             if prefix_len < len(child.key):
                 node, action = self._split_node(child.key, child, prefix_len)
                 if not node.evicted:
@@ -756,6 +802,14 @@ class UnifiedTreeCore(UnifiedTreeCoreInterface):
             if len(key):
                 child_key = key.child_key(self.page_size)
 
+        restore_accepted = (
+            restore_endpoint is not None and full_device_depth >= restore_endpoint
+        )
+        if restore_endpoint is not None and not restore_accepted:
+            best_match_node = hybrid_node
+            best_match_device_node = hybrid_device_node
+            best_match_device_value_len = hybrid_device_value_len
+
         return (
             value,
             best_match_node,
@@ -763,6 +817,7 @@ class UnifiedTreeCore(UnifiedTreeCoreInterface):
             best_match_device_value_len,
             full_kv_hit_length,
             action,
+            restore_accepted,
         )
 
     def _match_post_processor(
@@ -774,6 +829,7 @@ class UnifiedTreeCore(UnifiedTreeCoreInterface):
         best_match_device_value_len: int,
         full_kv_hit_length: int,
         action: Optional[CacheAction | ComponentAction],
+        restore_accepted: bool,
     ) -> MatchResult:
         trace_role, trace_group = _convreplay_trace_context(params)
         if _CONVREPLAY_TREE_TRACE and trace_role:
@@ -810,12 +866,7 @@ class UnifiedTreeCore(UnifiedTreeCoreInterface):
         )
 
         convreplay_endpoint = params.convreplay_restore_endpoint
-        if convreplay_endpoint is not None:
-            if full_kv_hit_length < convreplay_endpoint:
-                raise RuntimeError(
-                    "ConvReplay restore requires Full-KV coverage through the endpoint: "
-                    f"endpoint={convreplay_endpoint}, full_kv_hit_length={full_kv_hit_length}"
-                )
+        if restore_accepted:
             full_indices = (
                 torch.cat(value) if value else self._empty_match_result.device_indices
             )
@@ -831,6 +882,7 @@ class UnifiedTreeCore(UnifiedTreeCoreInterface):
             best_match_node=best_match_node,
             host_hit_length=0,
             full_kv_hit_length=full_kv_hit_length,
+            convreplay_restore_accepted=restore_accepted,
         )
 
         for component in self.components:
@@ -1061,16 +1113,18 @@ class UnifiedTreeCore(UnifiedTreeCoreInterface):
         ):
             mamba = self.components_by_type.get(ComponentType.MAMBA)
             if mamba is not None:
+                boundary_result = InsertResult(
+                    prefix_len=state.total_prefix_length,
+                    last_device_node=node.id,
+                )
                 mamba.commit_insert_component_data(
                     node=node,
                     is_new_leaf=False,
                     params=state.params,
-                    result=InsertResult(
-                        prefix_len=state.total_prefix_length,
-                        last_device_node=node.id,
-                    ),
+                    result=boundary_result,
                     cache_actions=step_actions,
                 )
+                state.mamba_value_existed = boundary_result.mamba_exist
                 state.params.mamba_value_attached = True
 
     def _insert_commit_step(self, state: _InsertWalkState) -> None:
@@ -1126,6 +1180,7 @@ class UnifiedTreeCore(UnifiedTreeCoreInterface):
         state.result = InsertResult(
             prefix_len=state.total_prefix_length,
             last_device_node=state.target_node.id,
+            mamba_exist=state.mamba_value_existed,
         )
         for component in self.components:
             if (

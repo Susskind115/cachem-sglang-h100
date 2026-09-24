@@ -43,6 +43,7 @@ import logging
 import os
 import re
 import sys
+import time
 from array import array
 from concurrent.futures import Future
 from enum import Enum, auto
@@ -1420,8 +1421,24 @@ class Req(ReqDllmMixin):
             )
             if convreplay_runtime is not None:
                 convreplay_runtime.maybe_route_request(
-                    self, len(self.prefix_indices)
+                    self,
+                    len(self.prefix_indices),
+                    restore_accepted=match_result.convreplay_restore_accepted,
                 )
+            if (
+                convreplay_restore_endpoint is not None
+                and not match_result.convreplay_restore_accepted
+            ):
+                custom.pop("convreplay_restore_endpoint", None)
+                custom.pop("convreplay_restore_group", None)
+            if convreplay_runtime is not None and isinstance(custom, dict):
+                endpoint = custom.get("convreplay_restore_endpoint")
+                if endpoint is not None:
+                    convreplay_runtime.acquire_route_lease(
+                        self.rid,
+                        custom.get("convreplay_restore_group"),
+                        int(endpoint),
+                    )
 
             if self.is_dllm():
                 self._update_block_offset_for_dllm()
@@ -2807,9 +2824,30 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
                     raise ValueError(
                         "ConvReplay multi-State capture exceeds configured Kmax"
                     )
+                diag = os.environ.get("CONVREPLAY_DIAG") == "1"
+                if diag:
+                    runtime = getattr(
+                        self.req_to_token_pool, "_convreplay_runtime_manager", None
+                    )
+                    before = [
+                        int(runtime is not None and runtime._route_key(
+                            str(item["group"]), int(item["boundary"])
+                        ) in runtime._state_replica_refs)
+                        for item in multi_state_captures
+                    ]
+                    started = time.perf_counter()
                 slots = self.req_to_token_pool.alloc_convreplay_multi_state_track_slots(
                     req, len(multi_state_captures)
                 )
+                if diag:
+                    logger.info(
+                        "[E107H-DIAG] stage=alloc rid=%s intents=%s resident_before=%s "
+                        "cpu_ms=%.4f",
+                        req.rid,
+                        [(item["group"], item["boundary"]) for item in multi_state_captures],
+                        before,
+                        (time.perf_counter() - started) * 1000,
+                    )
                 if slots is None:
                     raise RuntimeError(
                         "ConvReplay multi-State track slots are exhausted"

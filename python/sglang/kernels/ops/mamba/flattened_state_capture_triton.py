@@ -5,7 +5,7 @@ import triton
 import triton.language as tl
 
 
-@triton.jit
+@triton.jit(do_not_specialize=["raw_tokens"])
 def _capture_flattened_state(
     raw_conv,
     checkpoints,
@@ -33,7 +33,7 @@ def _capture_flattened_state(
     ssm_heads: tl.constexpr,
     ssm_dim_1: tl.constexpr,
     ssm_dim_2: tl.constexpr,
-    raw_tokens: tl.constexpr,
+    raw_tokens,
     BLOCK: tl.constexpr,
 ):
     item = tl.program_id(0)

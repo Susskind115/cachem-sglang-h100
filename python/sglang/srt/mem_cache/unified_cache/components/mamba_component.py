@@ -64,6 +64,8 @@ _REPLAYSSM_RECOVERY_BUNDLE_KEY = "replayssm_recovery_bundle"
 _REPLAYSSM_VIRTUAL_STATE_KEY = "replayssm_virtual_state"
 _REPLAYSSM_PREFIX_STATE_BINDING_KEY = "replayssm_prefix_state_binding"
 _REPLAYSSM_DEFERRED_PREFIX_BINDING_KEY = "replayssm_deferred_prefix_binding"
+_CONVREPLAY_LOGICAL_SPAN_KEY = "convreplay_logical_span"
+_CONVREPLAY_SOURCE_STATES_KEY = "convreplay_source_states"
 
 
 def _convreplay_trace_context(req: Req) -> tuple[str, str]:
@@ -232,6 +234,25 @@ class MambaComponent(TreeComponent):
 
         def has_device_state(node: UnifiedTreeNode) -> bool:
             cd = node.component_data[ct]
+            logical_span = cd.metadata.get(_CONVREPLAY_LOGICAL_SPAN_KEY)
+            if logical_span is not None:
+                runtime = getattr(
+                    self.cache.req_to_token_pool, "_convreplay_runtime_manager", None
+                )
+                if runtime is not None and runtime.has_logical_span(
+                    logical_span, self._node_prefix_len(node)
+                ):
+                    return True
+            source_states = cd.metadata.get(_CONVREPLAY_SOURCE_STATES_KEY)
+            if source_states:
+                runtime = getattr(
+                    self.cache.req_to_token_pool, "_convreplay_runtime_manager", None
+                )
+                if runtime is not None and any(
+                    runtime.has_source_state(binding)
+                    for binding in source_states.values()
+                ):
+                    return True
             binding = cd.metadata.get(_REPLAYSSM_PREFIX_STATE_BINDING_KEY)
             if binding is not None:
                 runtime = getattr(
@@ -301,6 +322,62 @@ class MambaComponent(TreeComponent):
                 req.mamba_pool_idx = self._alloc_mamba_slot()[0]
             req.mamba_needs_clear = False
             return result
+        node = self.tree_core.node_by_id(result.best_match_node)
+        cd = node.component_data[self.component_type]
+        logical_span = cd.metadata.get(
+            _CONVREPLAY_LOGICAL_SPAN_KEY
+        )
+        if logical_span is not None and cd.value is None:
+            endpoint = len(result.device_indices)
+            runtime = getattr(
+                self.cache.req_to_token_pool, "_convreplay_runtime_manager", None
+            )
+            if runtime is not None and runtime.has_logical_span(
+                logical_span, endpoint
+            ):
+                if not runtime.ensure_logical_factor_view(logical_span, endpoint):
+                    raise RuntimeError("ConvReplay logical State lost its Factor view")
+                req = params.req
+                assert req is not None
+                if req.mamba_pool_idx is None:
+                    req.mamba_pool_idx = self._alloc_mamba_slot()[0]
+                req.mamba_needs_clear = False
+                custom = req.sampling_params.custom_params
+                if not isinstance(custom, dict):
+                    custom = {}
+                    req.sampling_params.custom_params = custom
+                custom["convreplay_restore_endpoint"] = endpoint
+                custom["convreplay_restore_group"] = logical_span.group
+                logger.info(
+                    "ConvReplay tree logical State route group=%s source=%d "
+                    "endpoint=%d stop=%d",
+                    logical_span.group,
+                    logical_span.source,
+                    endpoint,
+                    logical_span.stop,
+                )
+                return result._replace(convreplay_restore_accepted=True)
+        if cd.value is None:
+            source_states = cd.metadata.get(_CONVREPLAY_SOURCE_STATES_KEY)
+            runtime = getattr(
+                self.cache.req_to_token_pool, "_convreplay_runtime_manager", None
+            )
+            if source_states and runtime is not None:
+                for binding in source_states.values():
+                    if not runtime.has_source_state(binding):
+                        continue
+                    req = params.req
+                    assert req is not None
+                    if req.mamba_pool_idx is None:
+                        req.mamba_pool_idx = self._alloc_mamba_slot()[0]
+                    req.mamba_needs_clear = False
+                    custom = req.sampling_params.custom_params
+                    if not isinstance(custom, dict):
+                        custom = {}
+                        req.sampling_params.custom_params = custom
+                    custom["convreplay_restore_endpoint"] = binding.endpoint
+                    custom["convreplay_restore_group"] = binding.group
+                    return result._replace(convreplay_restore_accepted=True)
         src_index = self.tree_core.get_component_device_value(
             result.best_match_node, self.component_type
         )
@@ -308,7 +385,6 @@ class MambaComponent(TreeComponent):
             return result
         req = params.req
         assert req is not None
-        node = self.tree_core.node_by_id(result.best_match_node)
         recovery_bundle = node.component_data[self.component_type].metadata.get(
             _REPLAYSSM_RECOVERY_BUNDLE_KEY
         )
@@ -547,6 +623,15 @@ class MambaComponent(TreeComponent):
         parent_cd.metadata.pop(_REPLAYSSM_VIRTUAL_STATE_KEY, None)
         parent_cd.metadata.pop(_REPLAYSSM_PREFIX_STATE_BINDING_KEY, None)
         parent_cd.metadata.pop(_REPLAYSSM_DEFERRED_PREFIX_BINDING_KEY, None)
+        parent_cd.metadata.pop(_CONVREPLAY_LOGICAL_SPAN_KEY, None)
+        parent_cd.metadata.pop(_CONVREPLAY_SOURCE_STATES_KEY, None)
+        logical_span = child_cd.metadata.get(_CONVREPLAY_LOGICAL_SPAN_KEY)
+        if (
+            logical_span is not None
+            and logical_span.source < self._node_prefix_len(new_parent)
+            <= logical_span.stop
+        ):
+            parent_cd.metadata[_CONVREPLAY_LOGICAL_SPAN_KEY] = logical_span
         # HiCache: mamba host_value stays on child (mamba = leaf-only data)
         parent_cd.host_value = None
         parent_cd.host_lock_ref = 0
@@ -1205,8 +1290,15 @@ class MambaComponent(TreeComponent):
             preserve_full_kv = isinstance(custom, dict) and bool(
                 custom.get("convreplay_preserve_full_kv")
             )
+            kv_keep_end = (
+                int(custom.get("convreplay_kv_keep_end") or 0)
+                if isinstance(custom, dict)
+                else 0
+            )
+            if cache_len <= 0:
+                kv_keep_end = 0
             if (
-                preserve_full_kv
+                (preserve_full_kv or kv_keep_end > cache_len > 0)
                 and cache_len < token_ids_len
                 and insert_params.mamba_prefix_len is None
             ):
@@ -1232,7 +1324,7 @@ class MambaComponent(TreeComponent):
                 insert_params.mamba_value = active_value
             if preserve_full_kv:
                 return token_ids_len
-            return cache_len
+            return max(cache_len, min(token_ids_len, kv_keep_end))
         else:
             if cache_len is None:
                 return 0

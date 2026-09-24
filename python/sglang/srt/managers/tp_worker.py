@@ -16,6 +16,8 @@
 from __future__ import annotations
 
 import logging
+import os
+import time
 from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, List, Optional, Tuple
 
@@ -572,6 +574,13 @@ class TpModelWorker(BaseTpWorker):
         *,
         capture_hidden_mode: Optional[CaptureHiddenMode] = None,
     ) -> GenerationBatchResult:
+        attr = (
+            os.environ.get("CONVREPLAY_ATTRIBUTION") == "1"
+            and batch is not None
+            and batch.forward_mode.is_extend()
+            and self.model_runner.gpu_id == 0
+        )
+        attr_start = time.perf_counter() if attr else 0.0
         # Get forward batch from schedule batch
         if batch is not None:
             # update the consumer index of hicache to the running batch
@@ -589,6 +598,15 @@ class TpModelWorker(BaseTpWorker):
             assert (
                 capture_hidden_mode is None
             ), "capture_hidden_mode override requires a ScheduleBatch input"
+        if attr:
+            logger.info(
+                "[E107H-ATTR] stage=init_new rids=%s used=%s "
+                "ts_start=%.9f ts_end=%.9f",
+                forward_batch.rids,
+                forward_batch.convreplay_state_capture_queue_used,
+                attr_start,
+                time.perf_counter(),
+            )
 
         runtime = getattr(self.model_runner.req_to_token_pool, "replayssm_prefix_runtime", None)
         planner = None if runtime is None else runtime.online_planner
@@ -609,6 +627,11 @@ class TpModelWorker(BaseTpWorker):
                 forward_batch,
                 pp_proxy_tensors=pp_proxy_tensors,
             )
+            if attr:
+                logger.info(
+                    "[E107H-ATTR] stage=model_forward rids=%s ts_end=%.9f",
+                    forward_batch.rids, time.perf_counter(),
+                )
             logits_output, can_run_cuda_graph = out.logits_output, out.can_run_graph
             batch_result = GenerationBatchResult(
                 logits_output=logits_output,

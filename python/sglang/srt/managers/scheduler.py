@@ -3888,6 +3888,12 @@ class Scheduler(
         pp_proxy_tensors: Optional[PPProxyTensors] = None,
     ) -> Union[GenerationBatchResult, EmbeddingBatchResult]:
         """Run a batch."""
+        attr = (
+            os.environ.get("CONVREPLAY_ATTRIBUTION") == "1"
+            and self.ps.attn_tp_rank == 0
+            and batch.forward_mode.is_extend()
+        )
+        attr_start = time.perf_counter() if attr else 0.0
         self.forward_ct += 1
         if self.replayssm_online_planner is not None:
             on_scheduler_busy = getattr(
@@ -4115,6 +4121,17 @@ class Scheduler(
 
         self._maybe_report_active_ranks()
 
+        if attr:
+            logger.info(
+                "[E107H-ATTR] stage=run_batch iter=%d rids=%s tokens=%d "
+                "ts_start=%.9f ts_end=%.9f",
+                batch.forward_iter,
+                [req.rid for req in batch.reqs],
+                batch.extend_num_tokens,
+                attr_start,
+                time.perf_counter(),
+            )
+
         return ret
 
     def _maybe_report_active_ranks(self) -> None:
@@ -4191,6 +4208,12 @@ class Scheduler(
         batch: ScheduleBatch,
         result: Union[GenerationBatchResult, EmbeddingBatchResult],
     ):
+        attr = (
+            os.environ.get("CONVREPLAY_ATTRIBUTION") == "1"
+            and self.ps.attn_tp_rank == 0
+            and batch.forward_mode.is_extend()
+        )
+        attr_start = time.perf_counter() if attr else 0.0
         self.publish_load_snapshot(force=batch.forward_mode.is_extend())
         replayssm_observations = self._snapshot_replayssm_planner_observations(batch)
 
@@ -4221,6 +4244,15 @@ class Scheduler(
         self._maybe_clear_mm_inputs(batch)
         self.maybe_send_health_check_signal()
         self.metrics_reporter.update_device_timer()
+        if attr:
+            logger.info(
+                "[E107H-ATTR] stage=result iter=%d rids=%s "
+                "ts_start=%.9f ts_end=%.9f",
+                batch.forward_iter,
+                [req.rid for req in batch.reqs],
+                attr_start,
+                time.perf_counter(),
+            )
 
     def _snapshot_replayssm_planner_observations(self, batch: ScheduleBatch):
         if self.replayssm_online_planner is None or not batch.forward_mode.is_extend():

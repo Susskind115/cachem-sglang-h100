@@ -1540,11 +1540,44 @@ class PrefillCudaGraphRunner(BaseCudaGraphRunner):
         # Warm up + autotune kernels once before capture (run-once across the
         # decode + prefill runners; see BaseRunner.warmup).
         self.warmup()
+        self._prewarm_flattened_state_capture()
         with freeze_gc(self.model_runner.server_args.enable_cudagraph_gc):
             with graph_capture() as graph_capture_context:
                 self.stream = graph_capture_context.stream
                 with self.backend.capture_session(self.stream):
                     self._capture_one_stream()
+
+    def _prewarm_flattened_state_capture(self) -> None:
+        kmax = self.model_runner.server_args.convreplay_multi_state_capture_kmax
+        if kmax <= 0:
+            return
+        from sglang.srt.layers.attention.linear.gdn_backend import GDNAttnBackend
+
+        backend = getattr(self.model_runner.attn_backend, "linear_attn_backend", None)
+        if not isinstance(backend, GDNAttnBackend):
+            return
+        from sglang.kernels.ops.mamba.flattened_state_capture_triton import (
+            capture_flattened_state,
+        )
+
+        cache = self.model_runner.req_to_token_pool.mamba_pool.mamba_cache
+        conv_pool = cache.conv[0][0]
+        ssm_pool = cache.temporal[0]
+        channels = conv_pool.shape[1]
+        raw = conv_pool.new_empty((1, channels)).transpose(0, 1)
+        checkpoints = torch.empty(
+            (1, 1, *ssm_pool.shape[1:]),
+            device=raw.device,
+            dtype=self.model_runner.dtype,
+        )
+        valid = torch.zeros(kmax, dtype=torch.bool, device=raw.device)
+        offsets = torch.zeros(kmax, dtype=torch.int64, device=raw.device)
+        capture_flattened_state(
+            raw, checkpoints, conv_pool, ssm_pool,
+            valid, offsets, offsets, offsets,
+        )
+        torch.cuda.synchronize(raw.device)
+        logger.info("ConvReplay flattened State generic capture prewarmed Kmax=%d", kmax)
 
     def _capture_one_stream(self) -> None:
         avail_mem = get_available_gpu_memory(
@@ -2067,6 +2100,9 @@ class PrefillCudaGraphRunner(BaseCudaGraphRunner):
         self._validate_capture_hidden_mode(forward_batch)
         with self.backend.replay_session():
             static_forward_batch = self.load_batch(forward_batch, **kwargs)
+            counter = getattr(forward_batch, "_e107h_capture_host_counter", None)
+            if counter is not None:
+                static_forward_batch._e107h_capture_host_counter = counter
             static_num_tokens = len(static_forward_batch.input_ids)
             self.last_replay_num_tokens = static_num_tokens
             if self.enable_prefill_gdn_graph:

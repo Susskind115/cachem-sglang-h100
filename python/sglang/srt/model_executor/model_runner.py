@@ -19,6 +19,7 @@ import contextlib
 import inspect
 import logging
 import time
+import os
 from dataclasses import dataclass
 from typing import Optional, Union
 
@@ -1938,15 +1939,55 @@ class ModelRunner:
             # forward all run the live batch and need this first — it sets
             # global_dp_buffer_len / padded token counts that graph eligibility
             # and the collectives depend on.
+            tp_timing = (
+                os.environ.get("CONVREPLAY_TP_TIMING") == "1"
+                and forward_batch.forward_mode.is_extend()
+            )
+            tp_before_prepare = time.perf_counter() if tp_timing else 0.0
             self._prepare_eager_forward_batch(forward_batch)
 
             # Deferred mamba COW/clear on the forward stream, before the extend
             # dispatch below reads the pool.
+            attr = (
+                os.environ.get("CONVREPLAY_ATTRIBUTION") == "1"
+                and forward_batch.forward_mode.is_extend()
+                and (self.gpu_id == 0 or tp_timing)
+            )
+            attr_start = time.perf_counter() if attr else 0.0
+            if attr:
+                forward_batch._e107h_capture_host_counter = [0.0, 0]
+            diag_probe = (
+                os.environ.get("CONVREPLAY_DIAG") == "1"
+                and (
+                    any(
+                        group.startswith("diag-")
+                        for group in (
+                            forward_batch.convreplay_state_capture_queue_groups or ()
+                        )
+                    )
+                    or (
+                        os.environ.get("CONVREPLAY_NSYS_RID") is not None
+                        and os.environ["CONVREPLAY_NSYS_RID"]
+                        in (forward_batch.rids or ())
+                    )
+                )
+            )
+            if diag_probe:
+                if os.environ.get("CONVREPLAY_NSYS_OUTPUT"):
+                    torch.cuda.cudart().cudaProfilerStart()
+                torch.cuda.nvtx.range_push("e107h.probe_request")
             if not forward_batch.forward_mode.is_decode():
                 self._maybe_execute_deferred_mamba_cow_and_clear(forward_batch)
                 self._maybe_execute_replayssm_prefix_restore(forward_batch)
-                self._get_convreplay_runtime_manager().begin_capture(forward_batch)
+                with (
+                    torch.cuda.nvtx.range("e107h.begin_capture")
+                    if os.environ.get("CONVREPLAY_DIAG") == "1"
+                    else contextlib.nullcontext()
+                ):
+                    self._get_convreplay_runtime_manager().begin_capture(forward_batch)
+                tp_after_capture = time.perf_counter() if tp_timing else 0.0
                 self._get_convreplay_runtime_manager().restore(forward_batch)
+            attr_before_model = time.perf_counter() if attr else 0.0
 
             dwdp_mgr = get_global_dwdp_manager()
             if dwdp_mgr is not None:
@@ -1989,9 +2030,14 @@ class ModelRunner:
                 # load_batch time. Move it into the prefill cuda graph runner
                 # to capture only the model.forward part.
                 with device_timer_ctx(self.device_timer, category):
-                    ret = self.prefill_cuda_graph_runner.execute(
-                        forward_batch, **kwargs
-                    )
+                    with (
+                        torch.cuda.nvtx.range("e107h.graph_forward")
+                        if os.environ.get("CONVREPLAY_DIAG") == "1"
+                        else contextlib.nullcontext()
+                    ):
+                        ret = self.prefill_cuda_graph_runner.execute(
+                            forward_batch, **kwargs
+                        )
                 can_run_graph = True
             else:
                 # Eager: decode / extend / idle dispatched inside the runner.
@@ -2001,10 +2047,50 @@ class ModelRunner:
                     )
                 finally:
                     self._reap_replayssm_async_factor_restores()
+            attr_after_model = time.perf_counter() if attr else 0.0
 
             self._maybe_execute_replayssm_segmented_factor_capture(forward_batch)
             self._finalize_mamba_factor_continuation(forward_batch)
-            self._get_convreplay_runtime_manager().capture(forward_batch)
+            with (
+                torch.cuda.nvtx.range("e107h.capture_publish")
+                if os.environ.get("CONVREPLAY_DIAG") == "1"
+                else contextlib.nullcontext()
+            ):
+                self._get_convreplay_runtime_manager().capture(forward_batch)
+            if attr:
+                logger.info(
+                    "[E107H-ATTR] stage=runner rids=%s used=%s graph=%s "
+                    "ts_start=%.9f ts_before_model=%.9f ts_after_model=%.9f "
+                    "ts_after_publish=%.9f flattened_host_ms=%.4f flattened_layers=%d",
+                    forward_batch.rids,
+                    forward_batch.convreplay_state_capture_queue_used,
+                    can_run_graph,
+                    attr_start,
+                    attr_before_model,
+                    attr_after_model,
+                    time.perf_counter(),
+                    forward_batch._e107h_capture_host_counter[0],
+                    forward_batch._e107h_capture_host_counter[1],
+                )
+            if tp_timing:
+                logger.info(
+                    "[E107H-TP-TIMING] rids=%s rank=%d "
+                    "before_prepare=%.9f after_prepare=%.9f "
+                    "after_capture=%.9f before_model=%.9f "
+                    "after_model=%.9f after_publish=%.9f",
+                    forward_batch.rids,
+                    self.gpu_id,
+                    tp_before_prepare,
+                    attr_start,
+                    tp_after_capture,
+                    attr_before_model,
+                    attr_after_model,
+                    time.perf_counter(),
+                )
+            if diag_probe:
+                torch.cuda.nvtx.range_pop()
+                if os.environ.get("CONVREPLAY_NSYS_OUTPUT"):
+                    torch.cuda.cudart().cudaProfilerStop()
 
             if (
                 forward_batch.global_num_tokens_cpu is not None

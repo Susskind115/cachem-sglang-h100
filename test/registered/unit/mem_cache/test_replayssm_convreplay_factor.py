@@ -366,7 +366,14 @@ def test_convreplay_prepare_natural_route_keeps_row_family_identity():
     assert custom["convreplay_online_endpoint"] == 576
 
 
-def test_convreplay_mixed_batch_prepares_multiple_factor_rows():
+@pytest.mark.parametrize("skip_eager_materialize", [False, True])
+def test_convreplay_mixed_batch_prepares_multiple_factor_rows(
+    monkeypatch, skip_eager_materialize
+):
+    if skip_eager_materialize:
+        monkeypatch.setenv("CONVREPLAY_SKIP_EAGER_FACTOR_MATERIALIZATION", "1")
+    else:
+        monkeypatch.delenv("CONVREPLAY_SKIP_EAGER_FACTOR_MATERIALIZATION", raising=False)
     temporal = torch.zeros((2, 4, 8, 8, 8), dtype=torch.float32)
     conv = torch.zeros((2, 4, 8, 3), dtype=torch.bfloat16)
     runner = SimpleNamespace(
@@ -453,9 +460,11 @@ def test_convreplay_mixed_batch_prepares_multiple_factor_rows():
         "group-a",
         "group-b",
     ]
-    assert all(
-        pending.materialize_endpoints
-        for pending in manager._pending_graph_installs
+    assert [pending.endpoints for pending in manager._pending_graph_installs] == [
+        (112,), (212,)
+    ]
+    assert [pending.materialize_endpoints for pending in manager._pending_graph_installs] == (
+        [(), ()] if skip_eager_materialize else [(112,), (212,)]
     )
 
 
@@ -1359,3 +1368,88 @@ def test_convreplay_endpoint_views_share_pages_but_keep_lifecycles():
     second_restoring = pool.begin_restore(second)
     assert second_restoring.restore_count == 1
     assert pool.memory_report().factor_pages == 8
+
+
+@pytest.mark.parametrize("parent_lifecycle", [
+    ReplaySSMConvReplayLifecycle.CAPTURED,
+    ReplaySSMConvReplayLifecycle.READY,
+    ReplaySSMConvReplayLifecycle.RESTORING,
+    ReplaySSMConvReplayLifecycle.MATERIALIZING,
+    ReplaySSMConvReplayLifecycle.STATE_READY,
+])
+def test_new_endpoint_view_does_not_inherit_parent_endpoint_work(parent_lifecycle):
+    pool = ReplaySSMConvReplayFactorPool(page_capacity=2)
+    original = pool.reserve(ReplaySSMConvReplayFactorDescriptor(
+        source=_node(2304), stop=_node(2323),
+    ))
+    parent = original
+    if parent_lifecycle != ReplaySSMConvReplayLifecycle.CAPTURED:
+        parent = pool.mark_ready(parent)
+    if parent_lifecycle in (
+        ReplaySSMConvReplayLifecycle.RESTORING,
+        ReplaySSMConvReplayLifecycle.MATERIALIZING,
+        ReplaySSMConvReplayLifecycle.STATE_READY,
+    ):
+        parent = pool.begin_restore(parent)
+    if parent_lifecycle in (
+        ReplaySSMConvReplayLifecycle.MATERIALIZING,
+        ReplaySSMConvReplayLifecycle.STATE_READY,
+    ):
+        parent = pool.begin_materialization(
+            parent, state_binding=_state_binding(_node(2323)), state_ref=123,
+        )
+    if parent_lifecycle == ReplaySSMConvReplayLifecycle.STATE_READY:
+        parent = pool.finish_materialization(
+            parent, state_binding=_state_binding(_node(2323)), state_ref=123,
+        )
+
+    # The canonical pool state must govern readiness, even with an older handle.
+    view = pool.publish_view(original, _node(2322))
+    assert view.pages == parent.pages
+    assert pool.available_pages == 0
+    assert view.restore_count == 0
+    assert view.materialized_state is None
+    assert view.materialized_state_ref is None
+    if parent_lifecycle == ReplaySSMConvReplayLifecycle.CAPTURED:
+        assert view.lifecycle == ReplaySSMConvReplayLifecycle.CAPTURED
+        with pytest.raises(RuntimeError, match="cannot start restore"):
+            pool.begin_restore(view)
+        view = pool.mark_ready(view)
+    else:
+        assert view.lifecycle == ReplaySSMConvReplayLifecycle.READY
+    restoring = pool.begin_restore(view)
+    restored = pool.finish_restore(restoring)
+    assert restored.lifecycle == ReplaySSMConvReplayLifecycle.READY
+    assert restored.restore_count == 1
+    assert pool._lifecycle(parent) == parent_lifecycle
+
+
+def test_runtime_endpoint_view_keeps_payload_ready_event(monkeypatch):
+    from unittest.mock import Mock
+    from sglang.srt.mem_cache.base_prefix_cache import ConvReplayLogicalSpanBinding
+
+    pool = _physical_pool(capacity=2)
+    parent = pool.publish(ReplaySSMConvReplayFactorDescriptor(
+        source=_node(320), stop=_node(352),
+    ))
+    parent = pool.begin_materialization(
+        pool.begin_restore(parent), state_binding=_state_binding(_node(352)),
+    )
+    ready_event = Mock()
+    ready_event.query.return_value = False
+    stream = Mock()
+    monkeypatch.setattr(torch.cuda, "current_stream", lambda **kwargs: stream)
+    manager = ReplaySSMConvReplayRuntimeManager(SimpleNamespace())
+    manager.has_logical_span = lambda binding, endpoint: True
+    manager._factors[("group", 352)] = convreplay_runtime._ReadyConvReplayFactor(
+        pool=pool, ref=parent, ready_event=ready_event, prefix_identity="prefix",
+    )
+    binding = ConvReplayLogicalSpanBinding("group", 320, 352, parent.pages[0].generation)
+    assert manager.ensure_logical_factor_view(binding, 351)
+    view = manager._factors[("group", 351)]
+    assert view.ref.lifecycle == ReplaySSMConvReplayLifecycle.READY
+    assert view.ready_event is ready_event
+    consumed = manager._ensure_factor_ready(("group", 351), view)
+    stream.wait_event.assert_called_once_with(ready_event)
+    assert consumed.ready_event is ready_event
+    assert manager._factors[("group", 352)].ref.lifecycle == ReplaySSMConvReplayLifecycle.MATERIALIZING
