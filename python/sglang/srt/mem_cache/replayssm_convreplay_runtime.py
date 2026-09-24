@@ -403,8 +403,19 @@ class ReplaySSMConvReplayRuntimeManager:
             return int(forward_batch.extend_start_loc[row])
         return int(forward_batch.extend_seq_lens[:row].sum().item())
 
+    def _frontier_plan_active(self) -> bool:
+        return any(
+            plan.group_id.startswith("online-frontier-")
+            for plan in self._runtime_plan_catalog.plans.values()
+        )
+
     def _maybe_begin_planned_capture(self, forward_batch) -> None:
         if forward_batch.extend_seq_lens is None:
+            return
+        if self._frontier_plan_active():
+            # Factor endpoints need a separate Full-KV coverage contract when
+            # a shallow frontier State routes their producer. Defer new Factor
+            # installs while measuring the frontier State in isolation.
             return
         online_groups = getattr(forward_batch, "convreplay_online_groups", None)
         if online_groups is None and forward_batch.batch_size != 1:
@@ -731,12 +742,18 @@ class ReplaySSMConvReplayRuntimeManager:
                         prefix_len,
                     )
                     return False
+        frontier_active = self._frontier_plan_active()
         for plan in self._runtime_plan_catalog.plans.values():
             for view in plan.endpoint_views:
                 if (
                     view.route_method.value
                     not in ("CONVREPLAY_THEN_RECOMPUTE", "MATERIALIZED_STATE")
                     or view.endpoint != prefix_len
+                ):
+                    continue
+                if (
+                    frontier_active
+                    and view.route_method.value == "CONVREPLAY_THEN_RECOMPUTE"
                 ):
                     continue
                 if (
@@ -848,6 +865,7 @@ class ReplaySSMConvReplayRuntimeManager:
         request_length = len(input_ids) if input_ids is not None else 0
         if request_length <= 0:
             return False
+        frontier_active = self._frontier_plan_active()
 
         for plan in self._runtime_plan_catalog.plans.values():
             for view in plan.endpoint_views:
@@ -856,6 +874,11 @@ class ReplaySSMConvReplayRuntimeManager:
                     not in ("CONVREPLAY_THEN_RECOMPUTE", "MATERIALIZED_STATE")
                     or view.endpoint + view.suffix_tokens
                     != request_length
+                ):
+                    continue
+                if (
+                    frontier_active
+                    and view.route_method.value == "CONVREPLAY_THEN_RECOMPUTE"
                 ):
                     continue
                 if (
