@@ -507,11 +507,25 @@ class ReplaySSMConvReplayRuntimeManager:
         server_args = getattr(model_runner, "server_args", None)
         self._online_planner = (
             ConvReplayOnlinePlanner(
-                budget_state_equivalents=(getattr(server_args, "convreplay_online_cache_budget", None) or 96),
-                max_factor_tokens=int(getattr(server_args, "convreplay_install_max_tokens", 256)),
-                min_join_tokens=int(getattr(
-                    server_args, "convreplay_online_min_join_tokens", 512,
-                )),
+                refresh_interval=int(
+                    getattr(server_args, "convreplay_online_refresh_interval", 1)
+                ),
+                refresh_warmup_requests=int(
+                    getattr(server_args, "convreplay_online_refresh_warmup_requests", 8)
+                ),
+                budget_state_equivalents=(
+                    getattr(server_args, "convreplay_online_cache_budget", None) or 96
+                ),
+                max_factor_tokens=int(
+                    getattr(server_args, "convreplay_install_max_tokens", 256)
+                ),
+                min_join_tokens=int(
+                    getattr(
+                        server_args,
+                        "convreplay_online_min_join_tokens",
+                        512,
+                    )
+                ),
                 enable_factors=not getattr(
                     server_args,
                     "convreplay_online_state_only",
@@ -1296,6 +1310,15 @@ class ReplaySSMConvReplayRuntimeManager:
         )
         planner_cpu_ms = (time.perf_counter()-planner_started)*1000
         if envelope is None:
+            event = self._online_planner.last_event
+            if event is not None:
+                logger.info(
+                    "ConvReplay deferred observation group=%s observation=%s "
+                    "matched=%d planner_cpu_ms=%.4f",
+                    event["family_id"], evidence.stop_reason if evidence else "legacy",
+                    evidence.matched_tokens if evidence else event["observed_endpoint"],
+                    planner_cpu_ms,
+                )
             return
         self._runtime_plan_catalog.apply(envelope)
         transition = self._get_state_transition()

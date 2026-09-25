@@ -119,6 +119,8 @@ class ConvReplayOnlinePlanner:
         min_join_tokens: int = MIN_JOIN_TOKENS,
         demand_decay: float = 0.99,
         max_factor_tokens: int | None = None,
+        refresh_interval: int = 1,
+        refresh_warmup_requests: int = 8,
     ):
         if min_join_tokens <= 0:
             raise ValueError("min_join_tokens must be positive")
@@ -126,6 +128,17 @@ class ConvReplayOnlinePlanner:
             raise ValueError("budget_state_equivalents must be non-negative")
         if not 0 < demand_decay <= 1:
             raise ValueError("demand decay must lie in (0, 1]")
+        if refresh_interval < 1 or refresh_warmup_requests < 0:
+            raise ValueError("planning interval must be positive and warmup nonnegative")
+        if refresh_interval != 1 and policy != "unified":
+            raise ValueError("periodic planning requires the unified policy")
+        self.refresh_interval = refresh_interval
+        self.refresh_warmup_requests = refresh_warmup_requests
+        self._last_refresh_counts = {}
+        self._refresh_inputs = {}
+        self._selected_sources = {}
+        self.refresh_count = 0
+        self.deferred_count = 0
         self.budget_state_equivalents = budget_state_equivalents
         self.min_join_tokens = min_join_tokens
         self.demand_decay = demand_decay
@@ -652,6 +665,36 @@ class ConvReplayOnlinePlanner:
             cost_table_revision="unified-v1-sigma0.1",
         )
 
+    def _planning_input(self, candidate, *, is_current, is_frontier):
+        if self.refresh_interval > 1 and not is_frontier and not is_current:
+            frozen = self._refresh_inputs.get(candidate.family_id)
+            if frozen is not None:
+                return replace(frozen, capture_row_available=False)
+        arrivals = max(1, candidate.request_count)
+        cold_weight = 4.0 / (4.0 + arrivals)
+        data = FamilyPlanInput(
+            family=UnifiedFamilyStats(
+                family_id=candidate.family_id,
+                arrivals=arrivals,
+                endpoint_suffix_counts=dict(candidate.endpoint_suffix_counts),
+            ),
+            current_prefix_limit=len(
+                candidate.planning_prefix or candidate.common_prefix
+            ),
+            native_history=tuple(candidate.native_history),
+            effective_sample_size=float(arrivals),
+            exploration_score=cold_weight * (arrivals / (arrivals + 1.0)),
+            capture_row_available=is_current,
+            natural_tail_source=candidate.natural_tail_source,
+            speculative_tail_source=candidate.speculative_tail_source,
+            demand_snapshot=candidate.demand_profile.snapshot()
+            if candidate.demand_profile
+            else None,
+        )
+        if self.refresh_interval > 1 and not is_frontier:
+            self._refresh_inputs[candidate.family_id] = data
+        return data
+
     def observe(
         self,
         tokens: list[int],
@@ -771,6 +814,23 @@ class ConvReplayOnlinePlanner:
         }
 
         if self._unified_planner is not None:
+            last_refresh = self._last_refresh_counts.get(family.family_id)
+            due = (
+                last_refresh is None
+                or family.request_count <= self.refresh_warmup_requests
+                or family.request_count - last_refresh >= self.refresh_interval
+            )
+            if not due:
+                source = self._selected_sources.get(family.family_id, 0)
+                self.last_event.update(
+                    source=source,
+                    producer_source=source,
+                    producer_group=family.family_id,
+                )
+                self.deferred_count += 1
+                return None
+            self._last_refresh_counts[family.family_id] = family.request_count
+            self.refresh_count += 1
             family_options = {}
             frontier = self._frontier_family(family)
             candidates = [*self.families.values()]
@@ -785,29 +845,9 @@ class ConvReplayOnlinePlanner:
                     self._unified_options_cache.pop(candidate.family_id, None)
                     self._frontier_options_cache.pop(candidate.family_id, None)
                     self._runtime_inventory_keys[candidate.family_id] = inventory_key
-                arrivals = max(1, candidate.request_count)
-                cold_weight = 4.0 / (4.0 + arrivals)
-                input_data = FamilyPlanInput(
-                    family=UnifiedFamilyStats(
-                        family_id=candidate.family_id,
-                        arrivals=arrivals,
-                        endpoint_suffix_counts=candidate.endpoint_suffix_counts,
-                    ),
-                    current_prefix_limit=len(
-                        candidate.planning_prefix or candidate.common_prefix
-                    ),
-                    native_history=tuple(candidate.native_history),
-                    effective_sample_size=float(arrivals),
-                    exploration_score=cold_weight * (arrivals / (arrivals + 1.0)),
-                    capture_row_available=candidate.family_id == family.family_id,
-                    natural_tail_source=candidate.natural_tail_source,
-                    speculative_tail_source=candidate.speculative_tail_source,
-                    demand_snapshot=(
-                        candidate.demand_profile.snapshot()
-                        if candidate.demand_profile is not None
-                        else None
-                    ),
-                )
+                input_data = self._planning_input(candidate,
+                    is_current=candidate.family_id==family.family_id,
+                    is_frontier=candidate is frontier)
                 is_current = candidate.family_id == family.family_id or (
                     frontier is not None and candidate.family_id == frontier.family_id
                 )
@@ -900,6 +940,10 @@ class ConvReplayOnlinePlanner:
                 if plan is not None:
                     plans.append(plan)
             self.last_family_options = family_options[family.family_id]
+            self._selected_sources = {
+                group: int(option.factors[0].source if option.factors else max(option.states, default=0))
+                for group, option in allocation.items()
+            }
             selected = allocation.get(family.family_id)
             frontier_selected = (
                 allocation.get(frontier.family_id)

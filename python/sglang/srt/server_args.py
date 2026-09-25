@@ -1921,6 +1921,16 @@ class ServerArgs:
         "Minimum shared prefix tokens for online ConvReplay family recognition.",
         NS("exec.mamba"),
     ] = 512
+    convreplay_online_refresh_interval: A[
+        int,
+        "Replan after this many new group observations, following warmup.",
+        NS("exec.mamba"),
+    ] = 1
+    convreplay_online_refresh_warmup_requests: A[
+        int,
+        "Initial per-group requests replanned on every arrival.",
+        NS("exec.mamba"),
+    ] = 8
     convreplay_online_planner_policy: A[
         str,
         "Online ConvReplay planner policy: conservative or unified.",
@@ -6709,6 +6719,16 @@ class ServerArgs:
             )
 
     def _handle_linear_attn_backend(self):
+        if (
+            self.convreplay_online_refresh_interval < 1
+            or self.convreplay_online_refresh_warmup_requests < 0
+        ):
+            raise ValueError("ConvReplay planning interval must be positive and warmup nonnegative")
+        if self.convreplay_online_refresh_interval != 1 and (
+            not self.enable_convreplay_online_planner
+            or self.convreplay_online_planner_policy != "unified"
+        ):
+            raise ValueError("periodic ConvReplay planning requires the unified online planner")
         if self.enable_convreplay_install_graph:
             if self.convreplay_online_cache_budget is not None:
                 if (
