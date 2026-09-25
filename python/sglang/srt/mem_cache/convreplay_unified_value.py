@@ -9,6 +9,8 @@ from math import comb, floor
 from statistics import median
 from typing import Any, Iterable
 
+import numpy as np
+
 from sglang.srt.mem_cache.convreplay_demand_profile import (
     DemandSnapshot,
     posterior_probabilities,
@@ -332,6 +334,7 @@ class UnifiedValuePlanner:
         self.config = config
         # Bound cached numerical results, not the number of observed families.
         self._family_option_cache = OrderedDict()
+        self._factor_geometry_cache = OrderedDict()
 
     def posterior_demand(
         self,
@@ -722,7 +725,9 @@ class UnifiedValuePlanner:
             else (input_data.capture_row_available,)
         )
         options_by_mode = {mode: {} for mode in producer_modes}
-        segment_cache = {}
+        segment_cache = self._prepare_factor_geometry(
+            rows, skeletons, input_data, runtime, expected_native, future_consumers
+        ) if self.config.enable_factors and self.config.factor_generation != "greedy" else {}
         for state_count in sorted(skeletons):
             for states in skeletons[state_count]:
                 states = tuple(sorted(states))
@@ -837,6 +842,170 @@ class UnifiedValuePlanner:
             for option in options
         ]
 
+    def _prepare_factor_geometry(self, rows, skeletons, data, runtime, native, future):
+        """Reuse fixed endpoint effects, then weight them with current demand.
+
+        Tables omit demand weights, suffix lengths, inventory ownership and
+        action costs. Those quantities are refreshed on every numerical solve.
+        Oversized searches keep the scalar path instead of caching dense tables.
+        """
+        states_list = tuple(
+            states for count in sorted(skeletons) for states in skeletons[count]
+        )
+        endpoints = tuple(row.endpoint for row in rows)
+        page_budget = int(
+            (self.config.max_local_budget_state_equivalents - 1) * STATE_RESOURCE_UNITS
+        )
+        if page_budget < 1:
+            return {}
+        partial = tuple(
+            sorted(
+                {
+                    (item.source, item.stop, item.pages)
+                    for item in (
+                        *runtime.factors.values(),
+                        *runtime.pending_factors.values(),
+                    )
+                }
+            )
+        )
+        key = (
+            states_list,
+            endpoints,
+            native,
+            data.current_prefix_limit,
+            page_budget,
+            self.config.max_factor_tokens,
+            partial,
+            tuple(RESTORE_CURVE),
+            tuple(self.restore_table),
+        )
+        geometry = self._factor_geometry_cache.get(key)
+        if geometry is None:
+            domains = tuple(
+                dict.fromkeys(
+                    (
+                        source,
+                        states[i + 1] if i + 1 < len(states) else None,
+                        min(
+                            data.current_prefix_limit,
+                            states[i + 1]
+                            if i + 1 < len(states)
+                            else data.current_prefix_limit,
+                        ),
+                    )
+                    for states in states_list
+                    if len(states) < self.config.max_local_budget_state_equivalents
+                    for i, source in enumerate(states)
+                )
+            )
+            bound = len(states_list) + len(domains) * (page_budget + len(partial))
+            if bound * len(rows) > 262144:
+                return {}
+            candidates, domain_slices = [], []
+            for source, next_state, limit in domains:
+                begin = len(candidates)
+                local = self.factor_prefix_candidates(
+                    rows, source, limit, page_budget, runtime
+                )
+                candidates.extend(local)
+                domain_slices.append((begin, len(candidates)))
+            savings = np.zeros((len(candidates), len(rows)), dtype=np.float64)
+            restores = np.zeros_like(savings)
+            for (source, next_state, _), (begin, end) in zip(domains, domain_slices):
+                for index in range(begin, end):
+                    stop = candidates[index].stop
+                    for column, endpoint in enumerate(endpoints):
+                        if next_state is not None and endpoint >= next_state:
+                            continue
+                        target = min(endpoint, stop)
+                        if target > max(source, native):
+                            savings[index, column] = target - max(source, native)
+                            restores[index, column] = restore_ms(
+                                self.restore_table, target - source
+                            )
+            sources = np.asarray(
+                [
+                    [
+                        max((s for s in states if s <= endpoint), default=-1)
+                        for endpoint in endpoints
+                    ]
+                    for states in states_list
+                ],
+                dtype=np.int64,
+            ).reshape(len(states_list), len(rows))
+            # Store immutable descriptions; callers receive their own candidates.
+            descriptions = tuple(
+                (f.source, f.stop, f.pages, f.logical_stops) for f in candidates
+            )
+            geometry = (
+                domains,
+                domain_slices,
+                descriptions,
+                savings,
+                restores,
+                sources,
+            )
+            self._factor_geometry_cache[key] = geometry
+            while len(self._factor_geometry_cache) > 8:
+                self._factor_geometry_cache.popitem(last=False)
+        self._factor_geometry_cache.move_to_end(key)
+        domains, domain_slices, descriptions, savings, restores, sources = geometry
+        weights = np.asarray([row.weight for row in rows], dtype=np.float64)
+        total = np.asarray([row.total_tokens for row in rows], dtype=np.float64)
+        # cumsum preserves the scalar left-to-right accumulation order, including
+        # near ties; a BLAS dot/reduction can change which equal-cost plan wins.
+        active_delta = -np.cumsum(savings * weights, axis=1)[:, -1]
+        restore_total = np.cumsum(restores * weights, axis=1)[:, -1]
+        baseline = np.maximum(0, total - native)
+        state_active = np.where(
+            sources < 0,
+            baseline + self.config.illegal_endpoint_penalty_tokens,
+            np.minimum(baseline, total - sources),
+        )
+        base_active = np.cumsum(state_active * weights, axis=1)[:, -1]
+        cache = {
+            ("base", states): float(active)
+            for states, active in zip(states_list, base_active)
+        }
+        action_cache = {}
+        empty_action = self._action_cost(
+            runtime, (), (), capture_row_available=data.capture_row_available
+        )
+        candidates = [FactorCandidate(*description) for description in descriptions]
+        for domain, (begin, end) in zip(domains, domain_slices):
+            choices = [(0, 0.0, 0.0, (), 0.0, 0.0)]
+            for index in range(begin, end):
+                candidate = candidates[index]
+                if candidate.key not in action_cache:
+                    action_cache[candidate.key] = (
+                        self._action_cost(
+                            runtime,
+                            (),
+                            (candidate,),
+                            capture_row_available=data.capture_row_available,
+                        )
+                        - empty_action
+                    )
+                action = action_cache[candidate.key]
+                active, restore = (
+                    float(active_delta[index]),
+                    float(restore_total[index]),
+                )
+                choices.append(
+                    (
+                        candidate.pages,
+                        active,
+                        future * restore + action,
+                        (candidate,),
+                        restore,
+                        action,
+                    )
+                )
+            cache[domain] = choices
+        cache["actions"] = action_cache
+        return cache
+
     def factor_prefix_candidates(self, rows, source, stop_limit, page_budget, runtime):
         """Enumerate physical page prefixes; never stop at a local demand gap."""
         if self.config.max_factor_tokens is not None:
@@ -904,13 +1073,12 @@ class UnifiedValuePlanner:
             (self.config.max_local_budget_state_equivalents - len(states))
             * STATE_RESOURCE_UNITS
         )
-        base_active = self._portfolio_active(
-            rows,
-            states,
-            (),
-            expected_native=native,
-            illegal_endpoint_penalty_tokens=self.config.illegal_endpoint_penalty_tokens,
-        )
+        base_active = None if cache is None else cache.get(("base",states))
+        if base_active is None:
+            base_active = self._portfolio_active(
+                rows,states,(),expected_native=native,
+                illegal_endpoint_penalty_tokens=self.config.illegal_endpoint_penalty_tokens,
+            )
         base_action = self._action_cost(
             runtime, states, (), capture_row_available=data.capture_row_available
         )
