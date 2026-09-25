@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import defaultdict
 from dataclasses import dataclass, field
 from itertools import combinations
+from math import comb, floor
 from statistics import median
 from typing import Any, Iterable
 
@@ -12,6 +13,7 @@ from sglang.srt.mem_cache.convreplay_demand_profile import (
     DemandSnapshot,
     posterior_probabilities,
 )
+from sglang.srt.mem_cache.convreplay_state_skeleton import state_skeleton_frontier
 
 from sglang.srt.mem_cache.convreplay_runtime_plan import (
     ARM_C_PAGE_TOKENS,
@@ -80,7 +82,8 @@ class UnifiedPlannerConfig:
     global_budget_state_equivalents: int = 96
     prior_strength: float = 4.0
     prior_lattice_sigma: float = 0.1
-    max_state_count: int = 3
+    max_state_count: int | None = None
+    # Kept for old experiment configs; no longer prunes legal State sites.
     max_state_search_candidates: int = 12
     max_local_budget_state_equivalents: int = 4
     state_capture_cost_ms: float = 2.0
@@ -91,14 +94,22 @@ class UnifiedPlannerConfig:
     illegal_endpoint_penalty_tokens: float = 64.0
     prior_support_lattices: int = 16
     enable_factors: bool = True
+    max_exact_factor_skeletons: int = 2048
 
     def __post_init__(self) -> None:
         if self.factor_generation not in {"prefix", "greedy", "cross"}:
             raise ValueError("factor_generation must be prefix, greedy, or cross")
         if self.prior_lattice_sigma <= 0:
             raise ValueError("prior_lattice_sigma must be positive")
-        if self.max_state_count > self.max_state_search_candidates:
-            raise ValueError("state count cannot exceed search candidates")
+        if self.max_state_count is not None and self.max_state_count < 0:
+            raise ValueError("State budget cannot be negative")
+        if (
+            self.max_local_budget_state_equivalents < 0
+            or self.global_budget_state_equivalents < 0
+        ):
+            raise ValueError("memory budget cannot be negative")
+        if self.max_exact_factor_skeletons < 1:
+            raise ValueError("exact Factor skeleton work limit must be positive")
 
 
 @dataclass
@@ -444,7 +455,7 @@ class UnifiedValuePlanner:
         elif self.config.factor_generation == "greedy":
             maximum_pages = min(
                 maximum_pages,
-                STATE_RESOURCE_UNITS * self.config.max_state_count,
+                STATE_RESOURCE_UNITS * self._state_budget(),
             )
 
         state_base = self.state_active(
@@ -551,6 +562,117 @@ class UnifiedValuePlanner:
             if source < row.endpoint <= stop
         )
 
+    def _state_budget(self) -> int:
+        budget = floor(
+            min(
+                self.config.max_local_budget_state_equivalents,
+                self.config.global_budget_state_equivalents,
+            )
+        )
+        if self.config.max_state_count is not None:
+            budget = min(budget, self.config.max_state_count)
+        return budget
+
+    def _state_skeletons(self, rows, input_data, runtime, expected_native):
+        sources = tuple(
+            range(
+                STATE_LATTICE_STRIDE,
+                input_data.current_prefix_limit + 1,
+                STATE_LATTICE_STRIDE,
+            )
+        )
+        budget = min(self._state_budget(), len(sources))
+        if any(right[1] < left[1] for left, right in zip(BATCH_CURVE, BATCH_CURVE[1:])):
+            raise ValueError("State DP requires a nondecreasing batch-time curve")
+        linear_token_cost = None
+        upper_active = self.baseline_active(
+            rows, expected_native=expected_native
+        ) + max(0, self.config.illegal_endpoint_penalty_tokens) * sum(
+            row.weight for row in rows
+        )
+        if not self.config.enable_factors and upper_active <= BATCH_CURVE[1][0]:
+            slope = (BATCH_CURVE[1][1] - BATCH_CURVE[0][1]) / (
+                BATCH_CURVE[1][0] - BATCH_CURVE[0][0]
+            )
+            linear_token_cost = (
+                self.config.base_future_consumers + input_data.effective_sample_size
+            ) * slope
+        candidates = set(
+            state_skeleton_frontier(
+                rows,
+                sources,
+                max_states=budget,
+                expected_native=expected_native,
+                illegal_endpoint_penalty_tokens=self.config.illegal_endpoint_penalty_tokens,
+                ready_states=set(runtime.states),
+                pending_states=runtime.pending_states,
+                linear_token_cost=linear_token_cost,
+                new_state_cost=self.config.state_capture_cost_ms
+                + (0 if input_data.capture_row_available else 0.05),
+                retained_state_credit=self.config.retire_cost_ms,
+            )
+        )
+        algorithm = (
+            "state_dp_linear"
+            if linear_token_cost is not None
+            else "state_dp_action_frontier"
+        )
+        if self.config.enable_factors and budget:
+            combinations_count = sum(
+                comb(len(sources), k) for k in range(1, budget + 1)
+            )
+            if combinations_count <= self.config.max_exact_factor_skeletons:
+                candidates = {
+                    states
+                    for k in range(1, budget + 1)
+                    for states in combinations(sources, k)
+                }
+                algorithm = "factor_exhaustive_skeletons"
+            else:
+                # A State-only winner is not necessarily the best Factor anchor.
+                # Keep every singleton plus inventory-related alternatives. This
+                # is polynomial candidate generation, not a joint optimality claim.
+                candidates.update((s,) for s in sources)
+                owned = (
+                    set(runtime.states)
+                    | runtime.pending_states
+                    | {
+                        f.source
+                        for f in (
+                            *runtime.factors.values(),
+                            *runtime.pending_factors.values(),
+                        )
+                    }
+                ) & set(sources)
+                resident = tuple(sorted(owned))
+                if resident and len(resident) <= budget:
+                    candidates.add(resident)
+                if budget >= 2:
+                    candidates.update(
+                        tuple(sorted({old, new})) for old in owned for new in sources
+                    )
+                for states in tuple(candidates):
+                    if len(states) >= budget:
+                        continue
+                    # Complete a proposed skeleton with the full resident layout
+                    # where it fits, without exponentially expanding subsets.
+                    combined = tuple(sorted(set(states) | owned))
+                    if len(combined) <= budget:
+                        candidates.add(combined)
+                algorithm = "factor_dp_and_inventory_frontier"
+        self.last_state_search = {
+            "algorithm": algorithm,
+            "legal_sources": len(sources),
+            "state_budget": budget,
+            "skeletons": len(candidates),
+            "state_only_exact_for_current_cost": not self.config.enable_factors,
+            "factor_joint_optimality_claimed": False,
+        }
+        by_size = defaultdict(list)
+        for states in sorted(candidates, reverse=True):
+            by_size[len(states)].append(states)
+        return by_size
+
     def build_family_options(
         self,
         input_data: FamilyPlanInput,
@@ -563,66 +685,14 @@ class UnifiedValuePlanner:
         future_consumers = (
             self.config.base_future_consumers + input_data.effective_sample_size
         )
-        source_candidates = list(
-            range(
-                STATE_LATTICE_STRIDE,
-                input_data.current_prefix_limit + 1,
-                STATE_LATTICE_STRIDE,
-            )
-        )
-        if not source_candidates:
-            return []
-
-        scored_sources = []
-        for source in source_candidates:
-            active = self.state_active(
-                rows,
-                (source,),
-                expected_native=expected_native,
-                illegal_endpoint_penalty_tokens=(
-                    self.config.illegal_endpoint_penalty_tokens
-                ),
-            )
-            scored_sources.append((active, source))
-        scored_sources.sort(key=lambda item: (item[0], -item[1]))
-        search_sources = tuple(
-            source
-            for source in sorted(
-                {
-                    item[1]
-                    for item in scored_sources[
-                        : self.config.max_state_search_candidates
-                    ]
-                },
-                reverse=True,
-            )
-        )
-        tail_sources = {
-            int(input_data.natural_tail_source),
-            int(input_data.speculative_tail_source),
-        }
-        tail_sources.discard(0)
-        tail_sources = {
-            source
-            for source in tail_sources
-            if (
-                source >= STATE_LATTICE_STRIDE
-                and source <= input_data.current_prefix_limit
-                and source % STATE_LATTICE_STRIDE == 0
-            )
-        }
-        if tail_sources:
-            # SGLang naturally crosses 64-token boundaries during prefill. Keep
-            # both the exact tail and its one-lattice backoff in the same value
-            # search so cold families need no separate native-route policy.
-            search_sources = tuple(
-                sorted({*search_sources, *tail_sources}, reverse=True)
-            )
+        if future_consumers < 0:
+            raise ValueError("expected consumers cannot be negative")
+        skeletons = self._state_skeletons(rows, input_data, runtime, expected_native)
 
         options_by_resource: dict[int, LayoutOption] = {}
         factor_candidate_cache: dict[int, FactorCandidate | None] = {}
-        for state_count in range(1, self.config.max_state_count + 1):
-            for states in combinations(search_sources, state_count):
+        for state_count in sorted(skeletons):
+            for states in skeletons[state_count]:
                 factor_choices: list[FactorCandidate | None] = []
                 for source in states if self.config.enable_factors else ():
                     if source not in factor_candidate_cache:
@@ -632,7 +702,8 @@ class UnifiedValuePlanner:
                             expected_native=expected_native,
                             future_consumers=future_consumers,
                         )
-                    factor_choices.append(factor_candidate_cache[source])
+                    if factor_candidate_cache[source] is not None:
+                        factor_choices.append(factor_candidate_cache[source])
                 for factor_mask in range(1 << len(factor_choices)):
                     factors = tuple(
                         candidate

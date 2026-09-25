@@ -1,6 +1,7 @@
 """Resident-aware action costs and consistent State-only valuation."""
 
 from types import SimpleNamespace
+from dataclasses import replace
 from unittest import mock
 
 import pytest
@@ -237,6 +238,10 @@ def test_runtime_observation_passes_real_registered_inventory():
 def test_online_solver_receives_supplied_inventory_and_invalidates_cached_costs():
     planner = ConvReplayOnlinePlanner(
         policy="unified", min_join_tokens=256, enable_factors=False
+    )
+    # Fix the test budget so inventory changes affect fees, not layout size.
+    planner._unified_planner.config = replace(
+        planner._unified_planner.config, max_state_count=1
     )
     first = list(range(448))
     planner.observe(first)

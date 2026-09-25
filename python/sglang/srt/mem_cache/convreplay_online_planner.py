@@ -158,8 +158,6 @@ class ConvReplayOnlinePlanner:
                     enable_factors=enable_factors,
                     factor_generation="cross" if enable_factors else "prefix",
                     global_budget_state_equivalents=budget_state_equivalents,
-                    max_state_count=1 if not enable_factors else 2,
-                    max_state_search_candidates=2,
                     prior_support_lattices=16,
                 ),
             )
