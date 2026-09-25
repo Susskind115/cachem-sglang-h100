@@ -1987,6 +1987,7 @@ class ModelRunner:
                     self._get_convreplay_runtime_manager().begin_capture(forward_batch)
                 tp_after_capture = time.perf_counter() if tp_timing else 0.0
                 self._get_convreplay_runtime_manager().restore(forward_batch)
+                self._get_convreplay_runtime_manager().capture_restored_prefix_states(forward_batch)
             attr_before_model = time.perf_counter() if attr else 0.0
 
             dwdp_mgr = get_global_dwdp_manager()

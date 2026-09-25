@@ -1424,6 +1424,14 @@ class Req(ReqDllmMixin):
             )
             if convreplay_runtime is not None:
                 if convreplay_runtime._online_planner is not None:
+                    matched_custom = getattr(self.sampling_params, "custom_params", None)
+                    if isinstance(matched_custom, dict) and match_result.convreplay_restore_accepted:
+                        endpoint = matched_custom.get("convreplay_restore_endpoint")
+                        if endpoint is not None:
+                            convreplay_runtime.acquire_route_lease(
+                                self.rid, matched_custom.get("convreplay_restore_group"),
+                                int(endpoint),
+                            )
                     # Select this request's resident route before updating future
                     # placement plans. Observation consumes this same tree walk.
                     convreplay_runtime.prepare_natural_route(self, match_result=match_result)
@@ -2520,6 +2528,10 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
                 "planner_v3_cluster_manual",
             )
         )
+
+        convreplay_runtime = getattr(self.req_to_token_pool, "_convreplay_runtime_manager", None)
+        if convreplay_runtime is not None:
+            convreplay_runtime.prepare_state_only_batch(reqs)
 
         for i, (req, seq_len, pre_len) in enumerate(zip(reqs, seq_lens, prefix_lens)):
             assert seq_len - pre_len == req.extend_range.length

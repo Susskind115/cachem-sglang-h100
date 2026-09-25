@@ -962,7 +962,7 @@ class ConvReplayOnlinePlanner:
                 "producer_source": producer_source,
                 "producer_group": producer_family.family_id,
             }
-            if not plans:
+            if not plans and self.enable_factors:
                 return None
             self.generation += 1
             envelope = ConvReplayPlanEnvelope(
@@ -978,7 +978,7 @@ class ConvReplayOnlinePlanner:
             plan = self._build_plan(candidate)
             if plan is not None:
                 plans.append(plan)
-        if not plans:
+        if not plans and self.enable_factors:
             return None
         self.generation += 1
         envelope = ConvReplayPlanEnvelope(

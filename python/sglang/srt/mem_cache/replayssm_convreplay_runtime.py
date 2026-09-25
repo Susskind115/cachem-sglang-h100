@@ -23,6 +23,7 @@ from sglang.srt.mem_cache.convreplay_runtime_plan import (
 from sglang.srt.mem_cache.convreplay_online_planner import (
     ConvReplayOnlinePlanner,
 )
+from sglang.srt.mem_cache.convreplay_plan_transition import StatePlanTransition
 from sglang.srt.mem_cache.convreplay_unified_value import FactorRuntime, UnifiedRuntimeFamily
 from sglang.srt.mem_cache.replayssm_convreplay_conv_window import (
     ReplaySSMConvReplayConvWindowPool,
@@ -146,6 +147,11 @@ class ReplaySSMConvReplayRuntimeManager:
 
     def has_source_state(self, binding: ConvReplaySourceStateBinding) -> bool:
         route = self._route_key(binding.group, binding.endpoint)
+        transition = getattr(self, "_state_transition", None)
+        if transition is not None:
+            ticket = transition.entries.get(route)
+            if ticket is None or ticket.phase != "ready":
+                return False
         state_ref = self._state_replica_refs.get(route)
         return bool(
             route in self._states
@@ -158,6 +164,12 @@ class ReplaySSMConvReplayRuntimeManager:
     def invalidate_source_state(
         self, binding: ConvReplaySourceStateBinding
     ) -> None:
+        transition = getattr(self, "_state_transition", None)
+        if transition is not None:
+            ticket = transition.entries.get((binding.group, binding.endpoint))
+            if ticket is not None and ticket.ref.generation == binding.generation:
+                transition.retire(ticket)
+            return
         if not self.has_source_state(binding):
             return
         for route, record in tuple(self._factors.items()):
@@ -236,6 +248,11 @@ class ReplaySSMConvReplayRuntimeManager:
         if request_id in self._active_route_leases:
             return True
         route = self._route_key(group, endpoint)
+        transition = getattr(self, "_state_transition", None)
+        if transition is not None:
+            ticket = transition.entries.get(route)
+            if ticket is None or ticket.phase != "ready":
+                return False
         record = self._factors.get(route)
         source = record.ref.source.token_length if record is not None else endpoint
         state_ref = self._state_replica_refs.get(self._route_key(group, source))
@@ -266,6 +283,8 @@ class ReplaySSMConvReplayRuntimeManager:
             factor_pool.release_reader(factor_ref)
         if state_ref is not None:
             self.materialized_state_pool.release_reader(state_ref)
+        if getattr(self, "_state_transition", None) is not None:
+            self._state_transition.settle()
 
     def register_tree_spans_for_request(self, tree_cache, request, token_ids) -> None:
         custom = getattr(request.sampling_params, "custom_params", None)
@@ -335,6 +354,12 @@ class ReplaySSMConvReplayRuntimeManager:
         endpoint = custom.get("convreplay_capture_endpoint")
         if endpoint is not None:
             routes.add(self._route_key(custom.get("convreplay_capture_group"), endpoint))
+        transition = getattr(self, "_state_transition", None)
+        if transition is not None:
+            routes.update(
+                ticket.route for ticket in transition.entries.values()
+                if ticket.owner == request.rid and ticket.phase == "captured"
+            )
         for group, endpoint in sorted(routes):
             ref = self._state_replica_refs.get((group, endpoint))
             if ref is None or endpoint <= 0 or endpoint > len(token_ids):
@@ -343,8 +368,13 @@ class ReplaySSMConvReplayRuntimeManager:
             if key in self._tree_registered_state_routes:
                 continue
             binding = ConvReplaySourceStateBinding(group, endpoint, ref.generation)
+            ticket = transition.entries.get((group, endpoint)) if transition else None
             if (
-                not self.has_source_state(binding)
+                not (
+                    ticket is not None and transition.current(ticket)
+                    and ticket.phase == "captured"
+                    or self.has_source_state(binding)
+                )
                 or self._state_prefix_identities.get((group, endpoint))
                 != _token_prefix_identity(token_ids[:endpoint])
             ):
@@ -354,6 +384,9 @@ class ReplaySSMConvReplayRuntimeManager:
                 group=group, endpoint=endpoint, generation=ref.generation,
             ):
                 self._tree_registered_state_routes.add(key)
+                if ticket is not None:
+                    self._state_tree_caches[ticket.route] = tree_cache
+                    transition.publish(ticket)
                 logger.info(
                     "ConvReplay tree physical State registered group=%s "
                     "endpoint=%d generation=%d",
@@ -393,6 +426,8 @@ class ReplaySSMConvReplayRuntimeManager:
 
     def __init__(self, model_runner) -> None:
         self.model_runner = model_runner
+        self._state_transition = None
+        self._state_tree_caches = {}
         self._tree_registered_state_routes: set[tuple[str, int, int]] = set()
         self._states: dict[
             ReplaySSMConvReplayRuntimeManager.RouteKey,
@@ -1025,6 +1060,8 @@ class ReplaySSMConvReplayRuntimeManager:
                 self._touch_group(custom.get("convreplay_restore_group"))
                 self.natural_route_count += 1
             return False
+        if self._get_state_transition() is not None:
+            return False
         if self._online_planner is not None and input_ids:
             event = getattr(
                 request, "_convreplay_online_event", self._online_planner.last_event
@@ -1125,7 +1162,16 @@ class ReplaySSMConvReplayRuntimeManager:
             item.state_ids[endpoint] = (id(pool), ref)
             item.state_prefix_identities[endpoint] = identities.get((group, endpoint))
             cache_refs, readers = pool.ref_counts(ref)
-            if cache_refs and (group, endpoint) in states:
+            ticket = (
+                self._state_transition.entries.get((group, endpoint))
+                if self._state_transition is not None else None
+            )
+            if ticket is not None:
+                if ticket.phase == "ready":
+                    item.states[endpoint] = 0
+                elif ticket.phase in ("reserved", "captured"):
+                    item.pending_states.add(endpoint)
+            elif cache_refs and (group, endpoint) in states:
                 item.states[endpoint] = 0
             elif not cache_refs and not readers:
                 item.pending_states.add(endpoint)
@@ -1194,6 +1240,22 @@ class ReplaySSMConvReplayRuntimeManager:
         if envelope is None:
             return
         self._runtime_plan_catalog.apply(envelope)
+        transition = self._get_state_transition()
+        if transition is not None:
+            desired = {}
+            for plan in envelope.plans:
+                family = self._online_planner.families.get(plan.group_id)
+                if family is None:
+                    family = self._online_planner._discovered_frontier
+                if family is None or family.family_id != plan.group_id:
+                    raise ValueError("State plan has no matching content family")
+                tokens = family.planning_prefix or family.common_prefix
+                for boundary in plan.selected_lattice_states:
+                    if 0 < boundary <= len(tokens):
+                        desired[(plan.group_id, boundary)] = _token_prefix_identity(
+                            tokens[:boundary]
+                        )
+            transition.update(envelope.generation, desired)
         event = self._online_planner.last_event
         family = self._online_planner.families[event["family_id"]]
         logger.info(
@@ -1211,13 +1273,208 @@ class ReplaySSMConvReplayRuntimeManager:
             family.family_id,
         )
 
+    def _get_state_transition(self):
+        if (
+            self._online_planner is None
+            or self._online_planner.enable_factors
+            or getattr(self, "materialized_state_pool", None) is None
+        ):
+            return None
+        if self._state_transition is None:
+            self._state_transition = StatePlanTransition(
+                self.materialized_state_pool,
+                self._online_planner.budget_state_equivalents,
+                detach=self._detach_state_install,
+                release=self._release_state_install,
+            )
+        return self._state_transition
+
+    def _detach_state_install(self, ticket):
+        group, endpoint = ticket.route
+        binding = ConvReplaySourceStateBinding(group, endpoint, ticket.ref.generation)
+        tree = self._state_tree_caches.pop(ticket.route, None)
+        if tree is not None:
+            tree.unregister_convreplay_source_state(binding)
+        self._tree_registered_state_routes.discard(
+            (group, endpoint, ticket.ref.generation)
+        )
+
+    def _release_state_install(self, ticket):
+        event = self._state_ready_events.pop(ticket.route, None)
+        if event is not None:
+            torch.cuda.current_stream(
+                device=self.materialized_state_pool.temporal.device
+            ).wait_event(event)
+        self._states.pop(ticket.route, None)
+        self._state_replica_refs.pop(ticket.route, None)
+        self._state_prefix_identities.pop(ticket.route, None)
+
+    def finish_state_installs(self, request_id):
+        """Cancel unpublished work after the request's last tree insertion."""
+        if self._state_transition is not None:
+            self._state_transition.cancel_owner(request_id)
+            self._state_transition.settle()
+
+    def prepare_state_only_batch(self, requests):
+        transition = self._get_state_transition()
+        if transition is None:
+            return
+        args = self.model_runner.server_args
+        kmax = int(getattr(args, "convreplay_multi_state_capture_kmax", 0))
+        chunk = int(getattr(args, "mamba_cache_chunk_size", 64))
+        used = 0
+        for request in requests:
+            custom = request.sampling_params.custom_params
+            if not isinstance(custom, dict):
+                custom = {}
+                request.sampling_params.custom_params = custom
+            for name in (
+                "convreplay_capture_endpoint",
+                "convreplay_capture_group",
+                "convreplay_multi_state_captures",
+                "convreplay_kv_keep_end",
+            ):
+                custom.pop(name, None)
+            if custom.get("convreplay_disable_online_observation"):
+                continue
+            prefix = len(request.prefix_indices)
+            end = prefix + request.extend_range.length
+            tokens = request.origin_input_ids
+            groups = {custom.get("convreplay_online_group")}
+            event = getattr(request, "_convreplay_online_event", None)
+            if event:
+                groups.add(event.get("producer_group"))
+            groups.update(
+                g
+                for g in self._runtime_plan_catalog.plans
+                if g.startswith("online-frontier-")
+            )
+            legacy_used = False
+            for route, identity in sorted(transition.desired.items()):
+                group, boundary = route
+                if group not in groups or not prefix <= boundary <= min(
+                    end, len(tokens)
+                ):
+                    continue
+                middle = prefix < boundary < end
+                if middle and ((boundary - prefix) % chunk or boundary % 64):
+                    continue
+                if middle and (used >= kmax if kmax else legacy_used):
+                    continue
+                if _token_prefix_identity(tokens[:boundary]) != identity:
+                    continue
+                ticket = transition.reserve(route, identity, request.rid)
+                if ticket is None:
+                    continue
+                self._state_replica_refs[route] = ticket.ref
+                self._state_prefix_identities[route] = identity
+                custom["convreplay_kv_keep_end"] = max(
+                    boundary, custom.get("convreplay_kv_keep_end", 0)
+                )
+                if middle:
+                    if kmax:
+                        custom.setdefault("convreplay_multi_state_captures", []).append(
+                            {"group": group, "boundary": boundary}
+                        )
+                        used += 1
+                    else:
+                        custom["convreplay_capture_endpoint"] = boundary
+                        custom["convreplay_capture_group"] = group
+                        legacy_used = True
+
+    def _begin_state_only_capture(self, forward_batch):
+        transition = self._state_transition
+        rids = getattr(forward_batch, "rids", ()) or ()
+        rows = {rid: row for row, rid in enumerate(rids)}
+        queue = {
+            (rids[row], group, boundary): slot
+            for (group, boundary, slot), row in zip(
+                getattr(forward_batch, "convreplay_state_capture_queue_host", ()) or (),
+                getattr(forward_batch, "convreplay_state_capture_queue_host_rows", ())
+                or (),
+            )
+        }
+        jobs = []
+        active_slots = None
+        track_slots = None
+        for ticket in tuple(transition.entries.values()):
+            if ticket.owner not in rows or ticket.phase != "reserved":
+                continue
+            row = rows[ticket.owner]
+            prefix = int(forward_batch.extend_prefix_lens_cpu[row])
+            extend = int(forward_batch.extend_seq_lens_cpu[row])
+            group, boundary = ticket.route
+            if boundary in (prefix, prefix + extend):
+                if active_slots is None:
+                    active_slots = self._restore_slots(forward_batch).tolist()
+                jobs.append((ticket, active_slots[row], boundary == prefix))
+            elif (ticket.owner, group, boundary) in queue:
+                jobs.append((ticket, queue[(ticket.owner, group, boundary)], False))
+            elif (
+                int(
+                    getattr(
+                        self.model_runner.server_args,
+                        "convreplay_multi_state_capture_kmax",
+                        0,
+                    )
+                )
+                == 0
+            ):
+                if track_slots is None:
+                    track_slots = self._capture_slots(forward_batch).tolist()
+                jobs.append((ticket, track_slots[row], False))
+            else:
+                transition.retire(ticket)
+        forward_batch.convreplay_state_install_jobs = jobs
+
+    def capture_restored_prefix_states(self, forward_batch):
+        if self._state_transition is not None:
+            self._capture_state_only_batch(forward_batch, prefix_only=True)
+
+    def _capture_state_only_batch(self, forward_batch, *, prefix_only):
+        transition = self._state_transition
+        cache = self.model_runner.req_to_token_pool.mamba_pool.mamba_cache
+        pool = self.materialized_state_pool
+        for ticket, slot, at_prefix in getattr(
+            forward_batch, "convreplay_state_install_jobs", ()
+        ):
+            if (
+                at_prefix != prefix_only
+                or not transition.current(ticket)
+                or ticket.phase != "reserved"
+            ):
+                continue
+            try:
+                pool.copy_into_reserved(
+                    ticket.ref,
+                    temporal=cache.temporal,
+                    conv=cache.conv,
+                    source_slot=slot,
+                )
+                pool.publish_reserved(ticket.ref)
+                storage = pool.storage_index(ticket.ref)
+                self._states[ticket.route] = (
+                    pool.temporal[:, storage].detach(),
+                    pool.conv[0][:, storage].detach(),
+                )
+                if cache.temporal.is_cuda:
+                    event = torch.cuda.Event()
+                    event.record()
+                    self._state_ready_events[ticket.route] = event
+                transition.captured(ticket)
+                self.capture_count += 1
+            except Exception:
+                # Order any partial asynchronous copies before recycling slots.
+                if cache.temporal.is_cuda:
+                    event = torch.cuda.Event()
+                    event.record()
+                    self._state_ready_events[ticket.route] = event
+                transition.retire(ticket)
+                raise
+
     def _online_state_capture_intents(self, input_ids, event) -> list[dict]:
         planner = self._online_planner
-        if (
-            planner is None
-            or not input_ids
-            or event is None
-        ):
+        if planner is None or not input_ids or event is None:
             return []
         kmax = int(getattr(
             getattr(self.model_runner, "server_args", None),
@@ -1355,6 +1612,11 @@ class ReplaySSMConvReplayRuntimeManager:
                 return False
             custom = {}
             request.sampling_params.custom_params = custom
+        if self._get_state_transition() is not None:
+            if event is not None:
+                custom["convreplay_online_group"] = str(event["family_id"])
+            # Assign installs after admission from the actual forward interval.
+            return False
         if event is not None:
             # Keep row-aligned family identity even before an object is READY;
             # mixed-batch capture consumes this binding rather than guessing by
@@ -1876,6 +2138,11 @@ class ReplaySSMConvReplayRuntimeManager:
         """
         if self._pending_graph_installs:
             raise RuntimeError("cannot flush during a pending ConvReplay install")
+        if self._active_route_leases:
+            raise RuntimeError("cannot flush while ConvReplay routes have readers")
+        if self._state_transition is not None:
+            for ticket in tuple(self._state_transition.entries.values()):
+                self._state_transition.retire(ticket)
 
         retired = 0
         for endpoint in sorted(
@@ -2604,6 +2871,9 @@ class ReplaySSMConvReplayRuntimeManager:
         )
 
     def begin_capture(self, forward_batch) -> None:
+        if self._get_state_transition() is not None:
+            self._begin_state_only_capture(forward_batch)
+            return
         diag = os.environ.get("CONVREPLAY_DIAG") == "1"
         groups = getattr(forward_batch, "convreplay_state_capture_queue_groups", None)
         if diag and groups and any(groups):
@@ -2635,6 +2905,9 @@ class ReplaySSMConvReplayRuntimeManager:
         self._begin_selected_captures(forward_batch)
 
     def capture(self, forward_batch) -> None:
+        if self._get_state_transition() is not None:
+            self._capture_state_only_batch(forward_batch, prefix_only=False)
+            return
         self._publish_flattened_state_captures(forward_batch)
         self._audit_flattened_state_capture(forward_batch)
         pendings = list(self._pending_graph_installs)

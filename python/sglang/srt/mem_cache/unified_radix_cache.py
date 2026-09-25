@@ -327,6 +327,7 @@ class UnifiedRadixCache(BasePrefixCache):
 
     def _reset_full(self) -> None:
         """Full reset: destroy entire tree and all state."""
+        self._convreplay_source_binding_owners = {}
         self.tree_core.reset()
         self.session_refs.reset()
 
@@ -475,10 +476,28 @@ class UnifiedRadixCache(BasePrefixCache):
         if not match.convreplay_restore_accepted:
             return False
         node = self.tree_core.node_by_id(match.last_device_node)
-        node.component_data[ComponentType.MAMBA].metadata.setdefault(
+        bindings = node.component_data[ComponentType.MAMBA].metadata.setdefault(
             _CONVREPLAY_SOURCE_STATES_KEY, {}
-        )[group] = ConvReplaySourceStateBinding(group, endpoint, generation)
+        )
+        binding = ConvReplaySourceStateBinding(group, endpoint, generation)
+        old = bindings.get(group)
+        if old is not None:
+            getattr(self, "_convreplay_source_binding_owners", {}).pop(
+                (old.group, old.endpoint, old.generation), None
+            )
+        bindings[group] = binding
+        if not hasattr(self, "_convreplay_source_binding_owners"):
+            self._convreplay_source_binding_owners = {}
+        self._convreplay_source_binding_owners[(group, endpoint, generation)] = bindings
         return True
+
+    def unregister_convreplay_source_state(self, binding) -> None:
+        """Detach only this generation without another prefix-tree traversal."""
+        bindings = getattr(self, "_convreplay_source_binding_owners", {}).pop(
+            (binding.group, binding.endpoint, binding.generation), None
+        )
+        if bindings is not None and bindings.get(binding.group) == binding:
+            del bindings[binding.group]
 
     def register_convreplay_logical_span(
         self,
@@ -656,8 +675,9 @@ class UnifiedRadixCache(BasePrefixCache):
             if binding is not None:
                 runtime.invalidate_logical_span(binding)
             if source_states:
-                for source_binding in source_states.values():
+                for source_binding in tuple(source_states.values()):
                     runtime.invalidate_source_state(source_binding)
+                    self.unregister_convreplay_source_state(source_binding)
 
     def _evict_component_device_leaf(
         self,

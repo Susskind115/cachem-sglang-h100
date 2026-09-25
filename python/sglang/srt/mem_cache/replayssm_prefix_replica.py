@@ -118,31 +118,32 @@ class ReplaySSMStateReplicaPool:
         if reserved is None:
             return None
         try:
-            storage_index = self.storage_index(reserved)
-            if getattr(self.shared_store, "layout", None) == "buddy_slab":
-                from sglang.srt.mem_cache.replayssm_paged_tensor import (
-                    copy_component_layers,
-                )
-
-                copy_component_layers(
-                    temporal, self.temporal, source_slot, storage_index
-                )
-                for destination, source in zip(self.conv, conv):
-                    copy_component_layers(
-                        source, destination, source_slot, storage_index
-                    )
-                return self.publish_reserved(reserved)
-            self.temporal[:, storage_index].copy_(
-                temporal[:, source_slot], non_blocking=True
+            self.copy_into_reserved(
+                reserved, temporal=temporal, conv=conv, source_slot=source_slot
             )
-            for destination, source in zip(self.conv, conv):
-                destination[:, storage_index].copy_(
-                    source[:, source_slot], non_blocking=True
-                )
             return self.publish_reserved(reserved)
         except Exception:
             self.discard_reserved(reserved)
             raise
+
+    def copy_into_reserved(self, ref, *, temporal, conv, source_slot):
+        """Fill a caller-owned reservation without allocating or publishing it."""
+        self._validate(ref, allow_orphan=True)
+        if self.ref_counts(ref) != (0, 0):
+            raise ValueError("State copy requires an unpublished reservation")
+        if len(conv) != len(self.conv):
+            raise ValueError("State source has the wrong conv tensor count")
+        storage_index = self.storage_index(ref)
+        if getattr(self.shared_store, "layout", None) == "buddy_slab":
+            from sglang.srt.mem_cache.replayssm_paged_tensor import copy_component_layers
+
+            copy_component_layers(temporal, self.temporal, source_slot, storage_index)
+            for destination, source in zip(self.conv, conv):
+                copy_component_layers(source, destination, source_slot, storage_index)
+            return
+        self.temporal[:, storage_index].copy_(temporal[:, source_slot], non_blocking=True)
+        for destination, source in zip(self.conv, conv):
+            destination[:, storage_index].copy_(source[:, source_slot], non_blocking=True)
 
     def reserve(self) -> ReplaySSMStateReplicaRef | None:
         """Reserve an unpublished slot for a transactional transfer."""
