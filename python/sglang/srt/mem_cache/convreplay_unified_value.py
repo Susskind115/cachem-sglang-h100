@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from collections import defaultdict
-from dataclasses import dataclass, field
+from collections import OrderedDict, defaultdict
+from dataclasses import dataclass, field, replace
 from itertools import combinations
 from math import comb, floor
 from statistics import median
@@ -330,6 +330,8 @@ class UnifiedValuePlanner:
     ):
         self.restore_table = restore_table
         self.config = config
+        # Bound cached numerical results, not the number of observed families.
+        self._family_option_cache = OrderedDict()
 
     def posterior_demand(
         self,
@@ -688,14 +690,44 @@ class UnifiedValuePlanner:
         )
         if future_consumers < 0:
             raise ValueError("expected consumers cannot be negative")
+        cache_key = None
+        if self.config.enable_factors:
+            cache_key = (
+                rows,
+                expected_native,
+                input_data.current_prefix_limit,
+                future_consumers,
+                input_data.exploration_score,
+                runtime.inventory_key(),
+                self.config,
+                tuple(BATCH_CURVE),
+                tuple(RESTORE_CURVE),
+                tuple(self.restore_table),
+            )
+            cached = self._family_option_cache.get(input_data.family.family_id)
+            if cached is not None and cached[0] == cache_key:
+                self._family_option_cache.move_to_end(input_data.family.family_id)
+                self.last_state_search = dict(cached[2])
+                return self._copy_options(cached[1][input_data.capture_row_available])
         skeletons = self._state_skeletons(rows, input_data, runtime, expected_native)
+        baseline_time = batch_ms(baseline_active)
+        exploration_bonus = min(
+            self.config.exploration_bonus_ms,
+            self.config.exploration_bonus_ms * input_data.exploration_score,
+        )
 
-        options_by_resource: dict[int, LayoutOption] = {}
+        producer_modes = (
+            (True, False)
+            if cache_key is not None
+            else (input_data.capture_row_available,)
+        )
+        options_by_mode = {mode: {} for mode in producer_modes}
         segment_cache = {}
         for state_count in sorted(skeletons):
             for states in skeletons[state_count]:
-                portfolios = (
-                    self._factor_portfolios(
+                states = tuple(sorted(states))
+                if self.config.enable_factors:
+                    base_active, base_action, frontier = self._factor_frontier(
                         rows,
                         states,
                         input_data,
@@ -703,76 +735,107 @@ class UnifiedValuePlanner:
                         expected_native,
                         future_consumers,
                         cache=segment_cache,
-                        with_costs=True,
+                        scalar=True,
                     )
-                    if self.config.enable_factors
-                    else [
-                        (
-                            (),
-                            self._portfolio_active(
-                                rows,
-                                states,
-                                (),
-                                expected_native=expected_native,
-                                illegal_endpoint_penalty_tokens=self.config.illegal_endpoint_penalty_tokens,
-                            ),
-                            0.0,
-                            self._action_cost(
-                                runtime,
-                                states,
-                                (),
-                                capture_row_available=input_data.capture_row_available,
-                            ),
-                        )
-                    ]
-                )
-                for factors, layout_active, restore_total, action_cost in portfolios:
-                    resource = len(states) + sum(
-                        candidate.resource_state_equivalents for candidate in factors
+                else:
+                    base_active = self._portfolio_active(
+                        rows,
+                        states,
+                        (),
+                        expected_native=expected_native,
+                        illegal_endpoint_penalty_tokens=self.config.illegal_endpoint_penalty_tokens,
+                    )
+                    base_action = self._action_cost(
+                        runtime,
+                        states,
+                        (),
+                        capture_row_available=input_data.capture_row_available,
+                    )
+                    frontier = {0: [(0.0, 0.0, (), 0.0, 0.0)]}
+                base_actions = {input_data.capture_row_available: base_action}
+                if cache_key is not None:
+                    other_mode = not input_data.capture_row_available
+                    # Producer availability changes only a per-skeleton State
+                    # wait charge. Factor choices/DP are shared across modes.
+                    base_actions[other_mode] = self._action_cost(
+                        runtime,
+                        states,
+                        (),
+                        capture_row_available=other_mode,
+                    )
+                for pages, entries in frontier.items():
+                    resource_eighths = len(states) * STATE_RESOURCE_UNITS + pages
+                    resource = (
+                        len(states)
+                        if not pages
+                        else resource_eighths / STATE_RESOURCE_UNITS
                     )
                     if resource > self.config.max_local_budget_state_equivalents + 1e-9:
                         continue
-                    gross_benefit = future_consumers * (
-                        batch_ms(baseline_active) - batch_ms(layout_active)
-                    )
-                    exploration_bonus = min(
-                        self.config.exploration_bonus_ms,
-                        self.config.exploration_bonus_ms * input_data.exploration_score,
-                    )
-                    score = (
-                        -gross_benefit
-                        + future_consumers * restore_total
-                        + action_cost
-                        - exploration_bonus
-                    )
-                    option = LayoutOption(
-                        states=tuple(sorted(states)),
-                        factors=factors,
-                        resource_state_equivalents=resource,
-                        score_ms=score,
-                        baseline_active_tokens=baseline_active,
-                        layout_active_tokens=layout_active,
-                        restore_ms=restore_total,
-                        action_cost_ms=action_cost,
-                        exploration_bonus_ms=exploration_bonus,
-                    )
-                    resource_eighths = option.resource_eighths
-                    current = options_by_resource.get(resource_eighths)
-                    if (
-                        current is None
-                        or option.score_ms < current.score_ms - 1e-12
-                        or (
-                            abs(option.score_ms - current.score_ms) <= 1e-12
-                            and option.resource_state_equivalents
-                            < current.resource_state_equivalents
+                    for (
+                        active_delta,
+                        _,
+                        factors,
+                        restore_total,
+                        action_delta,
+                    ) in entries:
+                        layout_active = base_active + active_delta
+                        gross_benefit = future_consumers * (
+                            baseline_time - batch_ms(layout_active)
                         )
-                    ):
-                        options_by_resource[resource_eighths] = option
+                        for mode in producer_modes:
+                            action_cost = base_actions[mode] + action_delta
+                            score = (
+                                -gross_benefit
+                                + future_consumers * restore_total
+                                + action_cost
+                                - exploration_bonus
+                            )
+                            options_by_resource = options_by_mode[mode]
+                            current = options_by_resource.get(resource_eighths)
+                            # Preserve the first winner on equal-resource ties.
+                            if (
+                                current is not None
+                                and not score < current.score_ms - 1e-12
+                            ):
+                                continue
+                            options_by_resource[resource_eighths] = LayoutOption(
+                                states=states,
+                                factors=factors,
+                                resource_state_equivalents=resource,
+                                score_ms=score,
+                                baseline_active_tokens=baseline_active,
+                                layout_active_tokens=layout_active,
+                                restore_ms=restore_total,
+                                action_cost_ms=action_cost,
+                                exploration_bonus_ms=exploration_bonus,
+                            )
 
-        return sorted(
-            options_by_resource.values(),
-            key=lambda item: (item.resource_eighths, item.score_ms),
-        )
+        results = {
+            mode: sorted(
+                options.values(),
+                key=lambda item: (item.resource_eighths, item.score_ms),
+            )
+            for mode, options in options_by_mode.items()
+        }
+        if cache_key is not None:
+            self._family_option_cache[input_data.family.family_id] = (
+                cache_key,
+                results,
+                dict(self.last_state_search),
+            )
+            self._family_option_cache.move_to_end(input_data.family.family_id)
+            while len(self._family_option_cache) > 64:
+                self._family_option_cache.popitem(last=False)
+            return self._copy_options(results[input_data.capture_row_available])
+        return results[input_data.capture_row_available]
+
+    @staticmethod
+    def _copy_options(options):
+        return [
+            replace(option, factors=tuple(replace(factor) for factor in option.factors))
+            for option in options
+        ]
 
     def factor_prefix_candidates(self, rows, source, stop_limit, page_budget, runtime):
         """Enumerate physical page prefixes; never stop at a local demand gap."""
@@ -814,11 +877,28 @@ class UnifiedValuePlanner:
         cache=None,
         with_costs=False,
     ):
-        """Pareto DP over disjoint State segments and a shared page budget.
+        base_active, base_action, frontier = self._factor_frontier(
+            rows, states, data, runtime, native, future, cache=cache
+        )
+        if with_costs:
+            return [
+                (factors, base_active + a, r, base_action + c)
+                for entries in frontier.values()
+                for a, _, factors, r, c in entries
+            ]
+        return [
+            factors for entries in frontier.values() for _, _, factors, _, _ in entries
+        ]
+
+    def _factor_frontier(
+        self, rows, states, data, runtime, native, future, *, cache=None, scalar=False
+    ):
+        """Budget DP over disjoint State segments.
 
         At equal bytes, lower active tokens AND lower additive restore/action
-        cost dominate for the monotone batch-cost function. No scalar local
-        winner is chosen before the full portfolio is evaluated.
+        cost dominate for the monotone batch-cost function. On a proven affine
+        interval, retain scalar winners (and numerical ties); otherwise keep
+        the full Pareto frontier. Local page prefixes are never greedily cut.
         """
         page_budget = int(
             (self.config.max_local_budget_state_equivalents - len(states))
@@ -835,23 +915,44 @@ class UnifiedValuePlanner:
             runtime, states, (), capture_row_available=data.capture_row_available
         )
         if page_budget <= 0:
-            return [((), base_active, 0.0, base_action)] if with_costs else [()]
+            return base_active, base_action, {0: [(0.0, 0.0, (), 0.0, 0.0)]}
         cache = {} if cache is None else cache
         action_cache = cache.setdefault("actions", {})
         empty_action = self._action_cost(
             runtime, (), (), capture_row_available=data.capture_row_available
         )
         frontier = {0: [(0.0, 0.0, (), 0.0, 0.0)]}
+        linear_cost = None
+        if (
+            scalar
+            and self.config.illegal_endpoint_penalty_tokens >= 0
+            and 0 <= base_active <= BATCH_CURVE[1][0]
+        ):
+            # Factor coverage only reduces active tokens. The entire reachable
+            # interval is in the first affine piece, including extrapolation.
+            linear_cost = (
+                future
+                * (BATCH_CURVE[1][1] - BATCH_CURVE[0][1])
+                / (BATCH_CURVE[1][0] - BATCH_CURVE[0][0])
+            )
         for index, source in enumerate(states):
             next_state = states[index + 1] if index + 1 < len(states) else None
             limit = min(
                 data.current_prefix_limit, next_state or data.current_prefix_limit
             )
-            key = source, next_state, limit, page_budget
+            # Compute each domain once; the merge enforces remaining capacity.
+            key = source, next_state, limit
             choices = cache.get(key)
             if choices is None:
                 candidates = self.factor_prefix_candidates(
-                    rows, source, limit, page_budget, runtime
+                    rows,
+                    source,
+                    limit,
+                    int(
+                        (self.config.max_local_budget_state_equivalents - 1)
+                        * STATE_RESOURCE_UNITS
+                    ),
+                    runtime,
                 )
                 if self.config.factor_generation == "greedy":
                     candidate = self.factor_chain_candidate(
@@ -900,22 +1001,71 @@ class UnifiedValuePlanner:
                         )
                     )
                 cache[key] = choices
-            combined = defaultdict(list)
-            for used, entries in frontier.items():
-                for pages, active, extra, factors, restore, action in choices:
-                    if used + pages <= page_budget:
-                        combined[used + pages].extend(
-                            (
-                                a + active,
-                                b + extra,
+            merge_key = (
+                "merge",
+                states[: index + 1],
+                next_state,
+                page_budget,
+                linear_cost,
+            )
+            cached_frontier = cache.get(merge_key)
+            if cached_frontier is not None:
+                frontier = cached_frontier
+                continue
+            if linear_cost is not None:
+                combined = {}
+                best_scores = {}
+                for used, entries in frontier.items():
+                    for pages, active, extra, factors, restore, action in choices:
+                        total_pages = used + pages
+                        if total_pages > page_budget:
+                            continue
+                        for a, b, f, r, c in entries:
+                            new_active, new_extra = a + active, b + extra
+                            score = linear_cost * new_active + new_extra
+                            best = best_scores.get(total_pages)
+                            tolerance = 1e-9 + abs(score) * 1e-12
+                            if best is not None and score > best + tolerance:
+                                continue
+                            entry = (
+                                new_active,
+                                new_extra,
                                 f + factors,
                                 r + restore,
                                 c + action,
                             )
-                            for a, b, f, r, c in entries
-                        )
+                            if best is None or score < best - tolerance:
+                                combined[total_pages] = [entry]
+                                best_scores[total_pages] = score
+                            else:
+                                combined[total_pages].append(entry)
+                                best_scores[total_pages] = min(best, score)
+            else:
+                combined = defaultdict(list)
+                for used, entries in frontier.items():
+                    for pages, active, extra, factors, restore, action in choices:
+                        if used + pages <= page_budget:
+                            combined[used + pages].extend(
+                                (
+                                    a + active,
+                                    b + extra,
+                                    f + factors,
+                                    r + restore,
+                                    c + action,
+                                )
+                                for a, b, f, r, c in entries
+                            )
             frontier = {}
             for pages, entries in combined.items():
+                if linear_cost is not None:
+                    best = min(linear_cost * entry[0] + entry[1] for entry in entries)
+                    # Keep numerical ties for the existing stable Pareto order.
+                    tolerance = 1e-9 + abs(best) * 1e-12
+                    entries = [
+                        entry
+                        for entry in entries
+                        if linear_cost * entry[0] + entry[1] <= best + tolerance
+                    ]
                 best_extra = float("inf")
                 kept = []
                 for entry in sorted(entries, key=lambda x: (x[0], x[1])):
@@ -923,15 +1073,8 @@ class UnifiedValuePlanner:
                         kept.append(entry)
                         best_extra = entry[1]
                 frontier[pages] = kept
-        if with_costs:
-            return [
-                (factors, base_active + a, r, base_action + c)
-                for entries in frontier.values()
-                for a, _, factors, r, c in entries
-            ]
-        return [
-            factors for entries in frontier.values() for _, _, factors, _, _ in entries
-        ]
+            cache[merge_key] = frontier
+        return base_active, base_action, frontier
 
     def _portfolio_restore(self, rows, states, factors, *, expected_native):
         total = 0.0
