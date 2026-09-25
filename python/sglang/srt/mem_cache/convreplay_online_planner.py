@@ -118,6 +118,7 @@ class ConvReplayOnlinePlanner:
         policy: str = "conservative",
         min_join_tokens: int = MIN_JOIN_TOKENS,
         demand_decay: float = 0.99,
+        max_factor_tokens: int | None = None,
     ):
         if min_join_tokens <= 0:
             raise ValueError("min_join_tokens must be positive")
@@ -159,6 +160,7 @@ class ConvReplayOnlinePlanner:
                     factor_generation="cross" if enable_factors else "prefix",
                     global_budget_state_equivalents=budget_state_equivalents,
                     prior_support_lattices=16,
+                    max_factor_tokens=max_factor_tokens,
                 ),
             )
             if policy == "unified"
@@ -962,8 +964,6 @@ class ConvReplayOnlinePlanner:
                 "producer_source": producer_source,
                 "producer_group": producer_family.family_id,
             }
-            if not plans and self.enable_factors:
-                return None
             self.generation += 1
             envelope = ConvReplayPlanEnvelope(
                 schema_version=PLAN_SCHEMA_VERSION,
@@ -978,8 +978,6 @@ class ConvReplayOnlinePlanner:
             plan = self._build_plan(candidate)
             if plan is not None:
                 plans.append(plan)
-        if not plans and self.enable_factors:
-            return None
         self.generation += 1
         envelope = ConvReplayPlanEnvelope(
             schema_version=PLAN_SCHEMA_VERSION,

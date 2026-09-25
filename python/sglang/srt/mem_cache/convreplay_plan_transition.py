@@ -1,4 +1,4 @@
-"""State-only desired/inventory reconciliation, using the replica pool's leases."""
+"""State desired/inventory reconciliation with reader and Factor dependencies."""
 
 from dataclasses import dataclass
 import logging
@@ -23,11 +23,26 @@ class StatePlanTransition:
     A captured payload remains pending until its Full-KV binding succeeds.
     """
 
-    def __init__(self, pool, budget: int, *, detach: Callable, release: Callable):
+    def __init__(
+        self,
+        pool,
+        budget: int,
+        *,
+        detach: Callable,
+        release: Callable,
+        extra_units=lambda: 0,
+        waiting_groups=lambda: set(),
+        can_release=lambda ticket: True,
+        reclaim=lambda: None,
+    ):
         self.pool = pool
-        self.budget = min(budget, pool.capacity)
+        self.budget = budget
         self.detach = detach
         self.release = release
+        self.extra_units = extra_units
+        self.waiting_groups = waiting_groups
+        self.can_release = can_release
+        self.reclaim = reclaim
         self.desired: dict[tuple[str, int], str] = {}
         self.entries: dict[tuple[str, int], StateInstall] = {}
         self.generation = -1
@@ -66,6 +81,10 @@ class StatePlanTransition:
             )
         ref = self._reserve_slot()
         if ref is None:
+            self.reclaim()
+            self.settle()
+            ref = self._reserve_slot()
+        if ref is None:
             # Under pressure only obsolete objects may yield space. A reader
             # can delay reclamation, even when its object stops accepting hits.
             for old in tuple(self.entries.values()):
@@ -96,7 +115,10 @@ class StatePlanTransition:
         )
 
     def _reserve_slot(self):
-        if self.pool.capacity - self.pool.available_size() >= self.budget:
+        if (
+            self.pool.capacity - self.pool.available_size() + self.extra_units() + 1
+            > self.budget
+        ):
             return None
         return self.pool.reserve()
 
@@ -127,7 +149,7 @@ class StatePlanTransition:
             ticket.phase = "retiring"
             self.detach(ticket)
             self._record("retired", ticket)
-        if self.pool.ref_counts(ticket.ref)[1] == 0:
+        if self.pool.ref_counts(ticket.ref)[1] == 0 and self.can_release(ticket):
             self.release(ticket)
             if self.pool.ref_counts(ticket.ref)[0]:
                 self.pool.release_cache(ticket.ref)
@@ -136,16 +158,17 @@ class StatePlanTransition:
             del self.entries[ticket.route]
             self._record("released", ticket)
 
-    def settle(self):
+    def settle(self, *, pressure=False):
         ready = {
             route
             for route, ticket in self.entries.items()
             if ticket.phase == "ready" and self.desired.get(route) == ticket.identity
         }
         waiting_groups = {route[0] for route in self.desired.keys() - ready}
+        waiting_groups.update(self.waiting_groups())
         for ticket in tuple(self.entries.values()):
             if ticket.phase == "retiring" or (
                 self.desired.get(ticket.route) != ticket.identity
-                and ticket.route[0] not in waiting_groups
+                and (pressure or ticket.route[0] not in waiting_groups)
             ):
                 self.retire(ticket)

@@ -95,6 +95,7 @@ class UnifiedPlannerConfig:
     prior_support_lattices: int = 16
     enable_factors: bool = True
     max_exact_factor_skeletons: int = 2048
+    max_factor_tokens: int | None = None
 
     def __post_init__(self) -> None:
         if self.factor_generation not in {"prefix", "greedy", "cross"}:
@@ -690,60 +691,53 @@ class UnifiedValuePlanner:
         skeletons = self._state_skeletons(rows, input_data, runtime, expected_native)
 
         options_by_resource: dict[int, LayoutOption] = {}
-        factor_candidate_cache: dict[int, FactorCandidate | None] = {}
+        segment_cache = {}
         for state_count in sorted(skeletons):
             for states in skeletons[state_count]:
-                factor_choices: list[FactorCandidate | None] = []
-                for source in states if self.config.enable_factors else ():
-                    if source not in factor_candidate_cache:
-                        factor_candidate_cache[source] = self.factor_chain_candidate(
-                            rows,
-                            source,
-                            expected_native=expected_native,
-                            future_consumers=future_consumers,
-                        )
-                    if factor_candidate_cache[source] is not None:
-                        factor_choices.append(factor_candidate_cache[source])
-                for factor_mask in range(1 << len(factor_choices)):
-                    factors = tuple(
-                        candidate
-                        for index, candidate in enumerate(factor_choices)
-                        if factor_mask & (1 << index) and candidate is not None
+                portfolios = (
+                    self._factor_portfolios(
+                        rows,
+                        states,
+                        input_data,
+                        runtime,
+                        expected_native,
+                        future_consumers,
+                        cache=segment_cache,
+                        with_costs=True,
                     )
+                    if self.config.enable_factors
+                    else [
+                        (
+                            (),
+                            self._portfolio_active(
+                                rows,
+                                states,
+                                (),
+                                expected_native=expected_native,
+                                illegal_endpoint_penalty_tokens=self.config.illegal_endpoint_penalty_tokens,
+                            ),
+                            0.0,
+                            self._action_cost(
+                                runtime,
+                                states,
+                                (),
+                                capture_row_available=input_data.capture_row_available,
+                            ),
+                        )
+                    ]
+                )
+                for factors, layout_active, restore_total, action_cost in portfolios:
                     resource = len(states) + sum(
-                        candidate.resource_state_equivalents
-                        for candidate in factors
+                        candidate.resource_state_equivalents for candidate in factors
                     )
                     if resource > self.config.max_local_budget_state_equivalents + 1e-9:
                         continue
-                    layout_active = self._portfolio_active(
-                        rows,
-                        states,
-                        factors,
-                        expected_native=expected_native,
-                        illegal_endpoint_penalty_tokens=(
-                            self.config.illegal_endpoint_penalty_tokens
-                        ),
-                    )
-                    restore_total = sum(
-                        self._factor_restore(
-                            rows, candidate.source, candidate.stop
-                        )
-                        for candidate in factors
-                    )
-                    action_cost = self._action_cost(
-                        runtime,
-                        states,
-                        factors,
-                        capture_row_available=input_data.capture_row_available,
-                    )
                     gross_benefit = future_consumers * (
                         batch_ms(baseline_active) - batch_ms(layout_active)
                     )
                     exploration_bonus = min(
                         self.config.exploration_bonus_ms,
-                        self.config.exploration_bonus_ms
-                        * input_data.exploration_score,
+                        self.config.exploration_bonus_ms * input_data.exploration_score,
                     )
                     score = (
                         -gross_benefit
@@ -780,6 +774,180 @@ class UnifiedValuePlanner:
             key=lambda item: (item.resource_eighths, item.score_ms),
         )
 
+    def factor_prefix_candidates(self, rows, source, stop_limit, page_budget, runtime):
+        """Enumerate physical page prefixes; never stop at a local demand gap."""
+        if self.config.max_factor_tokens is not None:
+            stop_limit = min(stop_limit, source + self.config.max_factor_tokens)
+        pages = min(page_budget, max(0, (stop_limit - source) // PAGE_TOKENS))
+        stops = {source + n * PAGE_TOKENS for n in range(1, pages + 1)}
+        # Preserve old partial-page chains as retention alternatives.
+        stops.update(
+            item.stop
+            for item in (*runtime.factors.values(), *runtime.pending_factors.values())
+            if item.source == source
+            and source < item.stop <= stop_limit
+            and item.pages <= page_budget
+        )
+        return [
+            FactorCandidate(
+                source,
+                stop,
+                (stop - source + PAGE_TOKENS - 1) // PAGE_TOKENS,
+                tuple(
+                    sorted(
+                        {row.endpoint for row in rows if source < row.endpoint <= stop}
+                    )
+                ),
+            )
+            for stop in sorted(stops)
+        ]
+
+    def _factor_portfolios(
+        self,
+        rows,
+        states,
+        data,
+        runtime,
+        native,
+        future,
+        *,
+        cache=None,
+        with_costs=False,
+    ):
+        """Pareto DP over disjoint State segments and a shared page budget.
+
+        At equal bytes, lower active tokens AND lower additive restore/action
+        cost dominate for the monotone batch-cost function. No scalar local
+        winner is chosen before the full portfolio is evaluated.
+        """
+        page_budget = int(
+            (self.config.max_local_budget_state_equivalents - len(states))
+            * STATE_RESOURCE_UNITS
+        )
+        base_active = self._portfolio_active(
+            rows,
+            states,
+            (),
+            expected_native=native,
+            illegal_endpoint_penalty_tokens=self.config.illegal_endpoint_penalty_tokens,
+        )
+        base_action = self._action_cost(
+            runtime, states, (), capture_row_available=data.capture_row_available
+        )
+        if page_budget <= 0:
+            return [((), base_active, 0.0, base_action)] if with_costs else [()]
+        cache = {} if cache is None else cache
+        action_cache = cache.setdefault("actions", {})
+        empty_action = self._action_cost(
+            runtime, (), (), capture_row_available=data.capture_row_available
+        )
+        frontier = {0: [(0.0, 0.0, (), 0.0, 0.0)]}
+        for index, source in enumerate(states):
+            next_state = states[index + 1] if index + 1 < len(states) else None
+            limit = min(
+                data.current_prefix_limit, next_state or data.current_prefix_limit
+            )
+            key = source, next_state, limit, page_budget
+            choices = cache.get(key)
+            if choices is None:
+                candidates = self.factor_prefix_candidates(
+                    rows, source, limit, page_budget, runtime
+                )
+                if self.config.factor_generation == "greedy":
+                    candidate = self.factor_chain_candidate(
+                        rows, source, expected_native=native, future_consumers=future
+                    )
+                    candidates = (
+                        [candidate]
+                        if candidate is not None and candidate.stop <= limit
+                        else []
+                    )
+                affected = [
+                    row
+                    for row in rows
+                    if source < row.endpoint
+                    and (next_state is None or row.endpoint < next_state)
+                ]
+                choices = [(0, 0.0, 0.0, (), 0.0, 0.0)]
+                for candidate in candidates:
+                    active, restore = 0.0, 0.0
+                    for row in affected:
+                        end = min(row.endpoint, candidate.stop)
+                        if end > max(source, native):
+                            active -= row.weight * (end - max(source, native))
+                            restore += row.weight * restore_ms(
+                                self.restore_table, end - source
+                            )
+                    if candidate.key not in action_cache:
+                        action_cache[candidate.key] = (
+                            self._action_cost(
+                                runtime,
+                                (),
+                                (candidate,),
+                                capture_row_available=data.capture_row_available,
+                            )
+                            - empty_action
+                        )
+                    action = action_cache[candidate.key]
+                    choices.append(
+                        (
+                            candidate.pages,
+                            active,
+                            future * restore + action,
+                            (candidate,),
+                            restore,
+                            action,
+                        )
+                    )
+                cache[key] = choices
+            combined = defaultdict(list)
+            for used, entries in frontier.items():
+                for pages, active, extra, factors, restore, action in choices:
+                    if used + pages <= page_budget:
+                        combined[used + pages].extend(
+                            (
+                                a + active,
+                                b + extra,
+                                f + factors,
+                                r + restore,
+                                c + action,
+                            )
+                            for a, b, f, r, c in entries
+                        )
+            frontier = {}
+            for pages, entries in combined.items():
+                best_extra = float("inf")
+                kept = []
+                for entry in sorted(entries, key=lambda x: (x[0], x[1])):
+                    if entry[1] < best_extra:
+                        kept.append(entry)
+                        best_extra = entry[1]
+                frontier[pages] = kept
+        if with_costs:
+            return [
+                (factors, base_active + a, r, base_action + c)
+                for entries in frontier.values()
+                for a, _, factors, r, c in entries
+            ]
+        return [
+            factors for entries in frontier.values() for _, _, factors, _, _ in entries
+        ]
+
+    def _portfolio_restore(self, rows, states, factors, *, expected_native):
+        total = 0.0
+        for row in rows:
+            endpoint = max([expected_native, *(s for s in states if s <= row.endpoint)])
+            cost = 0.0
+            for factor in factors:
+                end = min(row.endpoint, factor.stop)
+                if end <= factor.source:
+                    continue
+                candidate_cost = restore_ms(self.restore_table, end - factor.source)
+                if end > endpoint or (end == endpoint and candidate_cost < cost):
+                    endpoint, cost = end, candidate_cost
+            total += row.weight * cost
+        return total
+
     def _portfolio_active(
         self,
         rows: tuple[DemandRow, ...],
@@ -802,13 +970,9 @@ class UnifiedValuePlanner:
                     active,
                     row.total_tokens - legal_states[-1],
                 )
-            factor_covered = False
             for factor in factors:
-                if factor.source < row.endpoint <= factor.stop:
-                    factor_covered = True
-                    active = min(active, row.suffix)
-            if factor_covered:
-                active = min(active, row.suffix)
+                if factor.source < row.endpoint:
+                    active = min(active, row.total_tokens-min(row.endpoint, factor.stop))
             total += row.weight * active
         return total
 

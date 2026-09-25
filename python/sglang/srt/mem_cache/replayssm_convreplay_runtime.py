@@ -8,6 +8,7 @@ import time
 import hashlib
 import os
 import contextlib
+from array import array
 from collections import defaultdict
 from dataclasses import dataclass
 
@@ -24,6 +25,7 @@ from sglang.srt.mem_cache.convreplay_online_planner import (
     ConvReplayOnlinePlanner,
 )
 from sglang.srt.mem_cache.convreplay_plan_transition import StatePlanTransition
+from sglang.srt.mem_cache.convreplay_factor_transition import FactorInstall, FactorPlanTransition
 from sglang.srt.mem_cache.convreplay_unified_value import FactorRuntime, UnifiedRuntimeFamily
 from sglang.srt.mem_cache.replayssm_convreplay_conv_window import (
     ReplaySSMConvReplayConvWindowPool,
@@ -96,14 +98,10 @@ class _PendingConvReplayGraphInstall:
     state: ReplaySSMConvReplayInstallGraphState | None = None
     scatter_graph: torch.cuda.CUDAGraph | None = None
     prefix_identity: str | None = None
+    ticket: FactorInstall | None = None
 
 
-@dataclass
-class _ReadyConvReplayFactor:
-    pool: ReplaySSMConvReplayPhysicalFactorPool
-    ref: ReplaySSMConvReplayFactorRef
-    ready_event: torch.cuda.Event | None
-    prefix_identity: str | None = None
+_ReadyConvReplayFactor = FactorInstall
 
 
 class ReplaySSMConvReplayRuntimeManager:
@@ -120,19 +118,13 @@ class ReplaySSMConvReplayRuntimeManager:
     ) -> bool:
         if not binding.source < endpoint <= binding.stop:
             return False
-        if self._online_planner is not None:
-            plan = self._runtime_plan_catalog.plans.get(binding.group)
-            if plan is None or not any(
-                factor.source == binding.source and factor.stop == binding.stop
-                for factor in plan.factors
-            ):
-                return False
         route = self._route_key(binding.group, binding.stop)
         record = self._factors.get(route)
         source_route = self._route_key(binding.group, binding.source)
         state_ref = self._state_replica_refs.get(source_route)
         return bool(
             record is not None
+            and getattr(record, "phase", "ready") == "ready"
             and record.ref.pages[0].generation == binding.generation
             and record.pool.is_live(record.ref)
             and source_route in self._states
@@ -166,6 +158,11 @@ class ReplaySSMConvReplayRuntimeManager:
     ) -> None:
         transition = getattr(self, "_state_transition", None)
         if transition is not None:
+            factors = getattr(self, "_factor_transition", None)
+            if factors is not None:
+                for route, record in tuple(self._factors.items()):
+                    if route[0] == binding.group and record.ref.source.token_length == binding.endpoint:
+                        factors.retire(route, record)
             ticket = transition.entries.get((binding.group, binding.endpoint))
             if ticket is not None and ticket.ref.generation == binding.generation:
                 transition.retire(ticket)
@@ -221,7 +218,10 @@ class ReplaySSMConvReplayRuntimeManager:
             pool=parent.pool,
             ref=view,
             ready_event=parent.ready_event,
-            prefix_identity=parent.prefix_identity,
+            prefix_identity=(parent.prefix_identity if parent.prefix_tokens is None
+                             else _token_prefix_identity(parent.prefix_tokens[:endpoint])),
+            prefix_tokens=parent.prefix_tokens,
+            source_generation=parent.source_generation,
         )
         return True
 
@@ -234,6 +234,13 @@ class ReplaySSMConvReplayRuntimeManager:
             or record.ref.pages[0].generation != binding.generation
             or not record.pool.is_live(record.ref)
         ):
+            return
+        if getattr(self, "_factor_transition", None) is not None:
+            pages = set(record.ref.pages)
+            for route, item in tuple(self._factors.items()):
+                if route[0] == binding.group and pages.intersection(item.ref.pages):
+                    self._factor_transition.retire(route, item)
+            self._state_transition.settle()
             return
         self._retire_factor_family(
             pool=record.pool,
@@ -248,12 +255,20 @@ class ReplaySSMConvReplayRuntimeManager:
         if request_id in self._active_route_leases:
             return True
         route = self._route_key(group, endpoint)
+        record = self._factors.get(route)
         transition = getattr(self, "_state_transition", None)
         if transition is not None:
-            ticket = transition.entries.get(route)
-            if ticket is None or ticket.phase != "ready":
+            physical = transition.entries.get(route)
+            if physical is not None and physical.phase == "ready":
+                # Restore already prefers a resident physical State at this
+                # endpoint; protect that same payload when both forms exist.
+                record = None
+            source = record.ref.source.token_length if record is not None else endpoint
+            ticket = transition.entries.get(self._route_key(group, source))
+            if ticket is None or (record is None and ticket.phase != "ready"):
                 return False
-        record = self._factors.get(route)
+            if record is not None and record.phase != "ready":
+                return False
         source = record.ref.source.token_length if record is not None else endpoint
         state_ref = self._state_replica_refs.get(self._route_key(group, source))
         if record is None and state_ref is None:
@@ -283,6 +298,13 @@ class ReplaySSMConvReplayRuntimeManager:
             factor_pool.release_reader(factor_ref)
         if state_ref is not None:
             self.materialized_state_pool.release_reader(state_ref)
+        if getattr(self, "_factor_transition", None) is not None:
+            self._factor_transition.settle()
+            for route in tuple(self._factor_binding_waiters):
+                record = self._factors.get(route)
+                if record is not None:
+                    self._bind_online_factor(self._factor_tree_caches[route], route, record,
+                                             record.prefix_tokens, record.extra_key)
         if getattr(self, "_state_transition", None) is not None:
             self._state_transition.settle()
 
@@ -292,6 +314,9 @@ class ReplaySSMConvReplayRuntimeManager:
             return
         if self._online_planner is not None:
             self._register_tree_states_for_request(tree_cache, request, token_ids)
+        if getattr(self, "_factor_transition", None) is not None:
+            self._register_online_factor_spans(tree_cache, request, token_ids)
+            return
         group = custom.get("convreplay_online_group")
         plan = self._runtime_plan_catalog.plans.get(group)
         if plan is None or not plan.factors:
@@ -427,6 +452,9 @@ class ReplaySSMConvReplayRuntimeManager:
     def __init__(self, model_runner) -> None:
         self.model_runner = model_runner
         self._state_transition = None
+        self._factor_transition = None
+        self._factor_tree_caches = {}
+        self._factor_binding_waiters = set()
         self._state_tree_caches = {}
         self._tree_registered_state_routes: set[tuple[str, int, int]] = set()
         self._states: dict[
@@ -467,6 +495,7 @@ class ReplaySSMConvReplayRuntimeManager:
         self._online_planner = (
             ConvReplayOnlinePlanner(
                 budget_state_equivalents=96,
+                max_factor_tokens=int(getattr(server_args, "convreplay_install_max_tokens", 256)),
                 min_join_tokens=int(getattr(
                     server_args, "convreplay_online_min_join_tokens", 512,
                 )),
@@ -755,6 +784,11 @@ class ReplaySSMConvReplayRuntimeManager:
                     raise RuntimeError("ConvReplay online groups are not row-aligned")
                 group_id = online_groups[row]
                 group_ids = () if group_id is None else (group_id,)
+            if getattr(self, "_factor_transition", None) is not None:
+                group_ids = tuple(dict.fromkeys((*group_ids, *(
+                    group for group in self._runtime_plan_catalog.plans
+                    if group.startswith("online-frontier-")
+                ))))
             for group_id in group_ids:
                 plan = self._runtime_plan_catalog.plans.get(group_id)
                 if plan is None:
@@ -1185,12 +1219,14 @@ class ReplaySSMConvReplayRuntimeManager:
                     (group, endpoint)
                 )
 
-        def record_factor(group, factor_pool, ref, identity, pending=False):
+        def record_factor(group, factor_pool, ref, identity, pending=False, phase="ready"):
             if not factor_pool.is_live(ref):
                 return
             item = family(group)
             page_ids = tuple((id(factor_pool), page) for page in ref.pages)
             item.allocated_factor_pages.update(page_ids)
+            if phase == "retiring":
+                return
             factor = FactorRuntime(
                 source=int(ref.source.token_length),
                 stop=int(ref.stop.token_length),
@@ -1202,7 +1238,7 @@ class ReplaySSMConvReplayRuntimeManager:
                 continuous=True,
             )
             key = factor.source, factor.stop
-            if pending or ref.lifecycle == ReplaySSMConvReplayLifecycle.CAPTURED:
+            if pending or phase in ("reserved", "captured", "binding") or ref.lifecycle == ReplaySSMConvReplayLifecycle.CAPTURED:
                 item.pending_factors[key] = factor
             elif factor.source in item.states and ref.lifecycle in (
                 ReplaySSMConvReplayLifecycle.READY,
@@ -1213,7 +1249,7 @@ class ReplaySSMConvReplayRuntimeManager:
                 item.factors[key] = factor
 
         for (group, _), record in getattr(self, "_factors", {}).items():
-            record_factor(group, record.pool, record.ref, record.prefix_identity)
+            record_factor(group, record.pool, record.ref, record.prefix_identity, phase=record.phase)
         factor_pool = getattr(self, "shared_factor_pool", None)
         if factor_pool is not None:
             for pending in getattr(self, "_pending_graph_installs", ()):
@@ -1231,18 +1267,21 @@ class ReplaySSMConvReplayRuntimeManager:
     ) -> None:
         if self._online_planner is None or not input_ids:
             return
+        planner_started = time.perf_counter()
         envelope = self._online_planner.observe(
             list(input_ids),
             evidence=evidence,
             native_depth=native_depth,
             runtimes=self.planner_inventory(),
         )
+        planner_cpu_ms = (time.perf_counter()-planner_started)*1000
         if envelope is None:
             return
         self._runtime_plan_catalog.apply(envelope)
         transition = self._get_state_transition()
         if transition is not None:
             desired = {}
+            desired_factors = {}
             for plan in envelope.plans:
                 family = self._online_planner.families.get(plan.group_id)
                 if family is None:
@@ -1255,12 +1294,22 @@ class ReplaySSMConvReplayRuntimeManager:
                         desired[(plan.group_id, boundary)] = _token_prefix_identity(
                             tokens[:boundary]
                         )
+                for factor in plan.factors:
+                    desired_factors[(plan.group_id, factor.stop)] = (
+                        factor.source, _token_prefix_identity(tokens[:factor.stop])
+                    )
+            if self._factor_transition is not None:
+                self._factor_transition.update(desired_factors)
             transition.update(envelope.generation, desired)
+            if self._factor_transition is not None:
+                self._reuse_factor_prefixes()
+                self._factor_transition.settle()
+                transition.settle()
         event = self._online_planner.last_event
         family = self._online_planner.families[event["family_id"]]
         logger.info(
             "ConvReplay online plan generation=%d groups=%d factor_groups=%d "
-            "families=%d observation=%s matched=%d planning_limit=%d group=%s",
+            "families=%d observation=%s matched=%d planning_limit=%d group=%s planner_cpu_ms=%.4f",
             envelope.generation,
             len(envelope.plans),
             sum(bool(plan.factors) for plan in envelope.plans),
@@ -1271,12 +1320,12 @@ class ReplaySSMConvReplayRuntimeManager:
             else family.observed_endpoint,
             len(family.planning_prefix or family.common_prefix),
             family.family_id,
+            planner_cpu_ms,
         )
 
     def _get_state_transition(self):
         if (
             self._online_planner is None
-            or self._online_planner.enable_factors
             or getattr(self, "materialized_state_pool", None) is None
         ):
             return None
@@ -1286,7 +1335,34 @@ class ReplaySSMConvReplayRuntimeManager:
                 self._online_planner.budget_state_equivalents,
                 detach=self._detach_state_install,
                 release=self._release_state_install,
+                extra_units=self._factor_resource_units,
+                waiting_groups=lambda: (
+                    self._factor_transition.pending_groups()
+                    if self._factor_transition
+                    else set()
+                ),
+                can_release=lambda ticket: (
+                    not self._factor_transition
+                    or not self._factor_transition.uses_source(ticket.route)
+                ),
+                reclaim=lambda: (
+                    self._factor_transition.settle(pressure=True)
+                    if self._factor_transition
+                    else None
+                ),
             )
+            if self._online_planner.enable_factors:
+                self._factor_transition = FactorPlanTransition(
+                    self._factors,
+                    detach=self._detach_factor_install,
+                    release=self._release_factor_install,
+                    state_waiting=lambda: {
+                        route[0]
+                        for route in self._state_transition.desired
+                        if route not in self._state_transition.entries
+                        or self._state_transition.entries[route].phase != "ready"
+                    },
+                )
         return self._state_transition
 
     def _detach_state_install(self, ticket):
@@ -1298,6 +1374,151 @@ class ReplaySSMConvReplayRuntimeManager:
         self._tree_registered_state_routes.discard(
             (group, endpoint, ticket.ref.generation)
         )
+
+    def _factor_resource_units(self):
+        pool = getattr(self, "shared_factor_pool", None)
+        return 0 if pool is None else (pool.page_capacity - pool.available_pages) / 8
+
+    def _detach_factor_install(self, route, record):
+        self._factor_binding_waiters.discard(route)
+        binding = ConvReplayLogicalSpanBinding(
+            route[0],
+            record.ref.source.token_length,
+            route[1],
+            record.ref.pages[0].generation,
+            record.source_generation,
+        )
+        tree = self._factor_tree_caches.pop(route, None)
+        if tree is not None:
+            tree.unregister_convreplay_logical_span(binding)
+        self._tree_registered_factor_routes.discard(
+            (route[0], route[1], binding.generation)
+        )
+
+    def _release_factor_install(self, route, record):
+        if record.ready_event is not None:
+            torch.cuda.current_stream(device=record.pool.device).wait_event(
+                record.ready_event
+            )
+
+    def _reuse_factor_prefixes(self):
+        transition = self._factor_transition
+        for route, (source, identity) in transition.desired.items():
+            existing = self._factors.get(route)
+            if existing is not None and transition.wanted(route, existing):
+                continue
+            parents = [
+                record
+                for key, record in self._factors.items()
+                if key[0] == route[0]
+                and record.phase == "ready"
+                and record.ref.source.token_length == source
+                and key[1] > route[1]
+                and record.prefix_tokens is not None
+                and _token_prefix_identity(record.prefix_tokens[: route[1]]) == identity
+            ]
+            if not parents:
+                continue
+            if existing is not None:
+                transition.retire(route, existing)
+                if route in self._factors:
+                    continue
+            parent = min(
+                parents,
+                key=lambda item: (
+                    (route[0], item.ref.stop.token_length)
+                    not in self._factor_tree_caches,
+                    item.ref.stop.token_length,
+                ),
+            )
+            ref = parent.pool.publish_view(
+                parent.ref,
+                ReplaySSMLogicalNodeId(
+                    parent.ref.source.namespace,
+                    f"group-{route[0]}:state-{route[1]}",
+                    route[1],
+                ),
+            )
+            record = FactorInstall(
+                parent.pool,
+                ref,
+                parent.ready_event,
+                identity,
+                parent.prefix_tokens,
+                parent.source_generation,
+                parent.owner,
+                "captured",
+            )
+            self._factors[route] = record
+            transition.record("reused", route, record)
+            parent_tree = next(
+                (
+                    self._factor_tree_caches[key]
+                    for key, item in self._factors.items()
+                    if item is parent and key in self._factor_tree_caches
+                ),
+                None,
+            )
+            if parent_tree is not None:
+                self._bind_online_factor(
+                    parent_tree, route, record, parent.prefix_tokens, parent.extra_key
+                )
+
+    def _bind_online_factor(self, tree, route, record, tokens, extra_key):
+        from sglang.srt.mem_cache.radix_cache import RadixKey
+
+        source = record.ref.source.token_length
+        ref = self._state_replica_refs.get((route[0], source))
+        if (
+            record.phase not in ("captured", "binding")
+            or not self._factor_transition.wanted(route, record)
+            or ref is None
+            or ref.generation != record.source_generation
+            or not self.has_source_state(
+                ConvReplaySourceStateBinding(route[0], source, ref.generation)
+            )
+            or len(tokens) < route[1]
+            or record.prefix_identity != _token_prefix_identity(tokens[: route[1]])
+        ):
+            return False
+        if tree.register_convreplay_logical_span(
+            RadixKey(array("q", tokens[: route[1]]), extra_key),
+            group=route[0],
+            source=source,
+            stop=route[1],
+            generation=record.ref.pages[0].generation,
+            source_generation=ref.generation,
+        ):
+            record.extra_key = extra_key
+            self._factor_tree_caches[route] = tree
+            self._tree_registered_factor_routes.add(
+                (route[0], route[1], record.ref.pages[0].generation)
+            )
+            for old_route, old in tuple(self._factors.items()):
+                if (
+                    old is not record
+                    and old_route[0] == route[0]
+                    and source < old_route[1] <= route[1]
+                    and not set(old.ref.pages).issubset(record.ref.pages)
+                    and not self._factor_transition.wanted(old_route, old)
+                ):
+                    self._factor_transition.retire(old_route, old)
+                    if old_route in self._factors:
+                        record.phase = "binding"
+                        self._factor_binding_waiters.add(route)
+                        return False
+            self._factor_binding_waiters.discard(route)
+            self._factor_transition.publish(route, record)
+            self._state_transition.settle()
+            return True
+        return False
+
+    def _register_online_factor_spans(self, tree, request, tokens):
+        for route, record in tuple(self._factors.items()):
+            if record.phase == "captured" and self._factor_transition.wanted(
+                route, record
+            ):
+                self._bind_online_factor(tree, route, record, tokens, request.extra_key)
 
     def _release_state_install(self, ticket):
         event = self._state_ready_events.pop(ticket.route, None)
@@ -1311,6 +1532,9 @@ class ReplaySSMConvReplayRuntimeManager:
 
     def finish_state_installs(self, request_id):
         """Cancel unpublished work after the request's last tree insertion."""
+        if self._factor_transition is not None:
+            self._factor_transition.cancel_owner(request_id)
+            self._factor_transition.settle()
         if self._state_transition is not None:
             self._state_transition.cancel_owner(request_id)
             self._state_transition.settle()
@@ -1381,6 +1605,11 @@ class ReplaySSMConvReplayRuntimeManager:
                         custom["convreplay_capture_endpoint"] = boundary
                         custom["convreplay_capture_group"] = group
                         legacy_used = True
+            if self._factor_transition is not None:
+                for (group, stop), (source, identity) in self._factor_transition.desired.items():
+                    if group in groups and prefix <= source < stop <= min(end, len(tokens)):
+                        if _token_prefix_identity(tokens[:stop]) == identity:
+                            custom["convreplay_kv_keep_end"] = max(stop, custom.get("convreplay_kv_keep_end", 0))
 
     def _begin_state_only_capture(self, forward_batch):
         transition = self._state_transition
@@ -1430,6 +1659,9 @@ class ReplaySSMConvReplayRuntimeManager:
     def capture_restored_prefix_states(self, forward_batch):
         if self._state_transition is not None:
             self._capture_state_only_batch(forward_batch, prefix_only=True)
+            if self._factor_transition is not None:
+                self._maybe_begin_planned_capture(forward_batch)
+                self._begin_selected_captures(forward_batch)
 
     def _capture_state_only_batch(self, forward_batch, *, prefix_only):
         transition = self._state_transition
@@ -1457,6 +1689,12 @@ class ReplaySSMConvReplayRuntimeManager:
                     pool.temporal[:, storage].detach(),
                     pool.conv[0][:, storage].detach(),
                 )
+                if self._factor_transition is not None and self.conv_window_pool is not None:
+                    self.conv_window_pool.publish_state_window_at_state_slot(
+                        namespace=self._capture_namespace(self._convreplay_namespace(), ticket.route[0]),
+                        token_length=ticket.route[1], state_slot_id=ticket.ref.slot_id,
+                        window=self._states[ticket.route][1],
+                    )
                 if cache.temporal.is_cuda:
                     event = torch.cuda.Event()
                     event.record()
@@ -1945,12 +2183,8 @@ class ReplaySSMConvReplayRuntimeManager:
                         entry.state_ref.slot_id,
                         entry.state_ref.generation,
                     )
-                self._factors[route] = _ReadyConvReplayFactor(
-                    pool=record.pool,
-                    ref=updated,
-                    ready_event=None,
-                    prefix_identity=record.prefix_identity,
-                )
+                record.ref = updated
+                record.ready_event = None
                 logger.info(
                     "ConvReplay State READY endpoint=%d group=%s",
                     endpoint,
@@ -1982,15 +2216,8 @@ class ReplaySSMConvReplayRuntimeManager:
                 f"ConvReplay endpoint {route} is not consumable from "
                 f"{ref.lifecycle.value}"
             )
-        retained_event = None if event is None or event.query() else event
-        ready = _ReadyConvReplayFactor(
-            pool=record.pool,
-            ref=ref,
-            ready_event=retained_event,
-            prefix_identity=record.prefix_identity,
-        )
-        self._factors[route] = ready
-        return ready
+        record.ref = ref
+        return record
 
     def _retire_factor_family(
         self,
@@ -2140,6 +2367,9 @@ class ReplaySSMConvReplayRuntimeManager:
             raise RuntimeError("cannot flush during a pending ConvReplay install")
         if self._active_route_leases:
             raise RuntimeError("cannot flush while ConvReplay routes have readers")
+        if self._factor_transition is not None:
+            for route, record in tuple(self._factors.items()):
+                self._factor_transition.retire(route, record)
         if self._state_transition is not None:
             for ticket in tuple(self._state_transition.entries.values()):
                 self._state_transition.retire(ticket)
@@ -2441,18 +2671,19 @@ class ReplaySSMConvReplayRuntimeManager:
                         self._materialized_entries_by_route[route] = entry
             else:
                 updated = pool.finish_restore(restoring)
-            self._factors[route] = _ReadyConvReplayFactor(
-                pool=pool,
-                ref=updated,
-                ready_event=record.ready_event if not materialize else None,
-                prefix_identity=record.prefix_identity,
-            )
+            record.ref = updated
+            if materialize:
+                record.ready_event = None
             return destination, endpoint_conv
         except Exception:
-            pool.fail_restore(restoring, retain=True)
+            record.ref = pool.fail_restore(restoring, retain=True)
+            if self._factor_transition is not None:
+                self._factor_transition.retire(route, record)
             raise
         finally:
             pool.release_reader(restoring)
+            if self._factor_transition is not None and record.phase == "retiring":
+                self._factor_transition.retire(route, record)
 
     def _restore_slots(self, forward_batch):
         pool = self.model_runner.req_to_token_pool
@@ -2663,7 +2894,9 @@ class ReplaySSMConvReplayRuntimeManager:
         if source is None or stop is None:
             return
 
-        groups = getattr(forward_batch, "convreplay_capture_groups", None) or [group]
+        groups = getattr(forward_batch, "convreplay_capture_groups", None) or [
+            getattr(forward_batch, "convreplay_capture_group", None)
+        ]
         rows = getattr(forward_batch, "convreplay_capture_rows", None) or [0]
         sources = getattr(forward_batch, "convreplay_capture_sources", None) or [
             source
@@ -2738,14 +2971,21 @@ class ReplaySSMConvReplayRuntimeManager:
                 source=ReplaySSMLogicalNodeId(namespace, source_node, source),
                 stop=ReplaySSMLogicalNodeId(namespace, stop_node, stop),
             )
-            self._retire_factor_family(
-                pool=self.shared_factor_pool,
-                group=group,
-                source=source,
-                stop=stop,
-            )
+            if self._factor_transition is None:
+                self._retire_factor_family(pool=self.shared_factor_pool, group=group, source=source, stop=stop)
+            elif self._route_key(group, stop) in self._factors:
+                continue
 
             ref = None
+            if self._factor_transition is not None:
+                units = self.materialized_state_pool.capacity-self.materialized_state_pool.available_size()
+                extra = (span+15)//16/8
+                if units+self._factor_resource_units()+extra > self._online_planner.budget_state_equivalents:
+                    self._factor_transition.settle(pressure=True)
+                    self._state_transition.settle(pressure=True)
+                    units = self.materialized_state_pool.capacity-self.materialized_state_pool.available_size()
+                    if units+self._factor_resource_units()+extra > self._online_planner.budget_state_equivalents:
+                        continue
             while True:
                 try:
                     ref = self.shared_factor_pool.reserve(descriptor)
@@ -2753,6 +2993,9 @@ class ReplaySSMConvReplayRuntimeManager:
                 except ValueError:
                     break
                 except RuntimeError:
+                    if self._factor_transition is not None:
+                        self._factor_transition.settle(pressure=True)
+                        break
                     if not self._evict_coldest_group(exclude=group):
                         break
             if ref is None:
@@ -2779,7 +3022,7 @@ class ReplaySSMConvReplayRuntimeManager:
             )
             materialize_endpoints = (
                 ()
-                if os.environ.get("CONVREPLAY_SKIP_EAGER_FACTOR_MATERIALIZATION") == "1"
+                if self._factor_transition is not None or os.environ.get("CONVREPLAY_SKIP_EAGER_FACTOR_MATERIALIZATION") == "1"
                 else requested_endpoints
             )
             published_endpoints = tuple(
@@ -2805,6 +3048,14 @@ class ReplaySSMConvReplayRuntimeManager:
                 ),
             )
             self._pending_graph_installs.append(pending)
+            if self._factor_transition is not None:
+                pending.ticket = FactorInstall(
+                    self.shared_factor_pool, ref, prefix_identity=pending.prefix_identity,
+                    prefix_tokens=tuple(forward_batch.convreplay_prefix_tokens[row][:stop]),
+                    source_generation=state_ref.generation, owner=forward_batch.rids[row], phase="reserved",
+                )
+                self._factors[(group, stop)] = pending.ticket
+                self._factor_transition.record("reserved", (group, stop), pending.ticket)
             logger.info(
                 "ConvReplay span capture begin source=%d stop=%d "
                 "session=False install_path=bcg_eager_seam row=%d/%d "
@@ -2818,6 +3069,8 @@ class ReplaySSMConvReplayRuntimeManager:
 
         if self._pending_graph_installs:
             self._pending_graph_install = self._pending_graph_installs[0]
+            return
+        if self._factor_transition is not None:
             return
         if forward_batch.batch_size != 1:
             return
@@ -2907,6 +3160,11 @@ class ReplaySSMConvReplayRuntimeManager:
     def capture(self, forward_batch) -> None:
         if self._get_state_transition() is not None:
             self._capture_state_only_batch(forward_batch, prefix_only=False)
+            pendings = list(self._pending_graph_installs)
+            self._pending_graph_installs.clear()
+            self._pending_graph_install = None
+            for pending in pendings:
+                self._finish_graph_install(forward_batch, pending)
             return
         self._publish_flattened_state_captures(forward_batch)
         self._audit_flattened_state_capture(forward_batch)
@@ -3335,6 +3593,10 @@ class ReplaySSMConvReplayRuntimeManager:
             forward_finished.record()
         installed = False
         try:
+            if pending.ticket is not None and not self._factor_transition.current(
+                (pending.group, pending.stop), pending.ticket
+            ):
+                return
             if pending.scatter_graph is None:
                 install_staging_to_pool(state=state, pool=pool, ref=pending.ref)
             else:
@@ -3348,6 +3610,13 @@ class ReplaySSMConvReplayRuntimeManager:
             )
             ready_event = torch.cuda.Event()
             ready_event.record()
+            if pending.ticket is not None:
+                pending.ticket.ref = pool.mark_ready(pending.ref)
+                pending.ticket.ready_event = ready_event
+                pending.ticket.phase = "captured"
+                self._factor_transition.record("captured", (pending.group, pending.stop), pending.ticket)
+                installed = True
+                return
             self._register_factor_endpoints(
                 pool=pool,
                 parent=pending.ref,
@@ -3394,5 +3663,8 @@ class ReplaySSMConvReplayRuntimeManager:
             self._log_pool_usage("factor_published")
         finally:
             if not installed and pool.is_live(pending.ref):
-                pool.release_cache(pending.ref)
+                if pending.ticket is not None:
+                    self._factor_transition.retire((pending.group, pending.stop), pending.ticket)
+                else:
+                    pool.release_cache(pending.ref)
             state.reset()

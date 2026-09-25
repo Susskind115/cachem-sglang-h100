@@ -223,7 +223,7 @@ def test_runtime_observation_passes_real_registered_inventory():
     core = planner._unified_planner
     with mock.patch.object(
         core, "build_family_options", wraps=core.build_family_options
-    ) as build:
+    ) as build, mock.patch.object(manager, "_get_state_transition", return_value=None):
         manager._observe_online_request(prompt)
     stock = next(
         call.args[1]

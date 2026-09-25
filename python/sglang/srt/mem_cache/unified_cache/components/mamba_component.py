@@ -632,6 +632,7 @@ class MambaComponent(TreeComponent):
             <= logical_span.stop
         ):
             parent_cd.metadata[_CONVREPLAY_LOGICAL_SPAN_KEY] = logical_span
+            self.cache.track_convreplay_logical_binding(parent_cd.metadata, logical_span)
         # HiCache: mamba host_value stays on child (mamba = leaf-only data)
         parent_cd.host_value = None
         parent_cd.host_lock_ref = 0

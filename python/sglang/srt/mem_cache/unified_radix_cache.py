@@ -328,6 +328,7 @@ class UnifiedRadixCache(BasePrefixCache):
     def _reset_full(self) -> None:
         """Full reset: destroy entire tree and all state."""
         self._convreplay_source_binding_owners = {}
+        self._convreplay_logical_binding_owners = {}
         self.tree_core.reset()
         self.session_refs.reset()
 
@@ -532,12 +533,28 @@ class UnifiedRadixCache(BasePrefixCache):
             group, source, source_generation
         )
         node = self.tree_core.node_by_id(match.last_device_node)
-        node.component_data[ComponentType.MAMBA].metadata[
-            _CONVREPLAY_LOGICAL_SPAN_KEY
-        ] = ConvReplayLogicalSpanBinding(
+        binding = ConvReplayLogicalSpanBinding(
             group, source, stop, generation, source_generation
         )
+        # Existing interior nodes need the same coverage as future splits.
+        while node is not source_node:
+            metadata = node.component_data[ComponentType.MAMBA].metadata
+            metadata[_CONVREPLAY_LOGICAL_SPAN_KEY] = binding
+            self.track_convreplay_logical_binding(metadata, binding)
+            node = node.parent
         return True
+
+    def track_convreplay_logical_binding(self, metadata, binding):
+        key = binding.group, binding.source, binding.stop, binding.generation
+        owners = self._convreplay_logical_binding_owners.setdefault(key, [])
+        if not any(owner is metadata for owner in owners):
+            owners.append(metadata)
+
+    def unregister_convreplay_logical_span(self, binding):
+        key = binding.group, binding.source, binding.stop, binding.generation
+        for metadata in self._convreplay_logical_binding_owners.pop(key, ()):
+            if metadata.get(_CONVREPLAY_LOGICAL_SPAN_KEY) == binding:
+                del metadata[_CONVREPLAY_LOGICAL_SPAN_KEY]
 
     def _register_convreplay_req_spans(self, req: Req, token_ids) -> None:
         runtime = getattr(
