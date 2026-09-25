@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import time
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
@@ -10,6 +11,10 @@ if TYPE_CHECKING:
     from sglang.srt.mem_cache.base_prefix_cache import PrefixMatchEvidence
 
 from sglang.srt.mem_cache.convreplay_demand_profile import GroupDemandProfile
+from sglang.srt.mem_cache.convreplay_global_allocator import (
+    allocate_options_exact,
+    layout_key as portfolio_layout_key,
+)
 
 from sglang.srt.mem_cache.convreplay_runtime_plan import (
     ARM_C_PAGE_TOKENS,
@@ -121,6 +126,7 @@ class ConvReplayOnlinePlanner:
         max_factor_tokens: int | None = None,
         refresh_interval: int = 1,
         refresh_warmup_requests: int = 8,
+        global_allocator: str = "dp",
     ):
         if min_join_tokens <= 0:
             raise ValueError("min_join_tokens must be positive")
@@ -133,6 +139,11 @@ class ConvReplayOnlinePlanner:
         if refresh_interval != 1 and policy != "unified":
             raise ValueError("periodic planning requires the unified policy")
         self.refresh_interval = refresh_interval
+        if global_allocator not in ("dp", "greedy"):
+            raise ValueError("global allocator must be dp or greedy")
+        self.global_allocator = global_allocator
+        self._global_layouts = {}
+        self.last_allocation_ms = 0.0
         self.refresh_warmup_requests = refresh_warmup_requests
         self._last_refresh_counts = {}
         self._refresh_inputs = {}
@@ -887,9 +898,32 @@ class ConvReplayOnlinePlanner:
                     exploration_bonus_ms=0.0,
                 )
                 family_options[candidate.family_id] = options + [empty]
-            allocation = allocate_options_globally(
-                family_options,
-                global_budget_state_equivalents=self.budget_state_equivalents,
+            allocation_started = time.perf_counter()
+            if self.global_allocator == "dp":
+                allocation = allocate_options_exact(
+                    family_options,
+                    global_budget_state_equivalents=self.budget_state_equivalents,
+                    current_layouts=self._global_layouts,
+                )
+            else:
+                allocation = allocate_options_globally(
+                    family_options,
+                    global_budget_state_equivalents=self.budget_state_equivalents,
+                )
+            self.last_allocation_ms = (time.perf_counter()-allocation_started)*1000
+            self._global_layouts = {
+                group: portfolio_layout_key(option)
+                for group, option in allocation.items()
+            }
+            logger.info(
+                "ConvReplay global allocation algorithm=%s groups=%d covered=%d "
+                "budget_units=%d used_units=%d cpu_ms=%.4f",
+                self.global_allocator,
+                len(family_options),
+                sum(bool(o.states) for o in allocation.values()),
+                self.budget_state_equivalents * ARM_C_PAGES_PER_STATE,
+                sum(o.resource_eighths for o in allocation.values()),
+                self.last_allocation_ms,
             )
             plans = []
             for candidate in candidates:

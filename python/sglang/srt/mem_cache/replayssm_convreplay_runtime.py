@@ -507,6 +507,9 @@ class ReplaySSMConvReplayRuntimeManager:
         server_args = getattr(model_runner, "server_args", None)
         self._online_planner = (
             ConvReplayOnlinePlanner(
+                global_allocator=str(
+                    getattr(server_args, "convreplay_online_global_allocator", "dp")
+                ),
                 refresh_interval=int(
                     getattr(server_args, "convreplay_online_refresh_interval", 1)
                 ),

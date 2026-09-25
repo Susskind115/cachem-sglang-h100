@@ -1926,6 +1926,11 @@ class ServerArgs:
         "Replan after this many new group observations, following warmup.",
         NS("exec.mamba"),
     ] = 1
+    convreplay_online_global_allocator: A[
+        Literal["dp", "greedy"],
+        "Global recurrent-cache budget allocation; greedy is retained for comparisons.",
+        NS("exec.mamba"),
+    ] = "dp"
     convreplay_online_refresh_warmup_requests: A[
         int,
         "Initial per-group requests replanned on every arrival.",
