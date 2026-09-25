@@ -483,6 +483,8 @@ class MambaComponent(TreeComponent):
         result: InsertResult,
         cache_actions: list[CacheAction | ComponentAction],
     ) -> None:
+        if params.mamba_planner_managed and params.mamba_value is None:
+            return
         assert params.mamba_value is not None
         cd = node.component_data[self.component_type]
         physical_size = (
@@ -1026,6 +1028,11 @@ class MambaComponent(TreeComponent):
         token_ids_len: int,
         is_finished: bool,
     ) -> Optional[int]:
+        if getattr(get_server_args(), "convreplay_online_cache_budget", None) is not None:
+            # Publish Full-KV normally. Selected recurrent payloads are copied
+            # and bound by ConvReplay; active/tracking slots stay request-local.
+            insert_params.mamba_planner_managed = True
+            return token_ids_len
         if req.mamba_logical_cursor is not None:
             if not is_finished:
                 # Unfinished logical cursors keep their private tail request-local.

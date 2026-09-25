@@ -1910,6 +1910,12 @@ class ServerArgs:
         "Use the online ConvReplay planner for matched-prefix States without Factors.",
         NS("exec.mamba"),
     ] = False
+    convreplay_online_cache_budget: A[
+        Optional[int],
+        "Persistent recurrent-cache budget in State equivalents. Uses a shared "
+        "State/Factor arena and planner-owned State publication only.",
+        NS("exec.mamba"),
+    ] = None
     convreplay_online_min_join_tokens: A[
         int,
         "Minimum shared prefix tokens for online ConvReplay family recognition.",
@@ -6704,6 +6710,22 @@ class ServerArgs:
 
     def _handle_linear_attn_backend(self):
         if self.enable_convreplay_install_graph:
+            if self.convreplay_online_cache_budget is not None:
+                if (
+                    self.convreplay_online_cache_budget < 1
+                    or not self.enable_convreplay_online_planner
+                ):
+                    raise ValueError(
+                        "--convreplay-online-cache-budget requires a positive "
+                        "budget and online planner"
+                    )
+                if (
+                    self.convreplay_materialized_state_capacity
+                    != self.convreplay_online_cache_budget
+                ):
+                    raise ValueError(
+                        "bounded ConvReplay requires State capacity equal to its cache budget"
+                    )
             if self.convreplay_online_min_join_tokens <= 0:
                 raise ValueError("--convreplay-online-min-join-tokens must be positive")
             if self.convreplay_runtime_plan_path and not os.path.isfile(
@@ -6797,7 +6819,8 @@ class ServerArgs:
                     "maximum-length Arm C chain"
                 )
         elif (
-            self.convreplay_factor_pool_pages != 0
+            self.convreplay_online_cache_budget is not None
+            or self.convreplay_factor_pool_pages != 0
             or self.convreplay_install_max_tokens != 128
             or self.convreplay_restore_prewarm_max_tokens != 0
             or self.convreplay_runtime_plan_path is not None

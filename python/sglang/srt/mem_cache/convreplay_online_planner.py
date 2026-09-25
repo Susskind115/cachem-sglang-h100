@@ -142,6 +142,7 @@ class ConvReplayOnlinePlanner:
         self._family_by_prompt: dict[str, str] = {}
         self._join_keys: dict[str, list[str]] = {}
         self.last_event: dict | None = None
+        self.last_family_options = ()
         self._unified_options_cache: dict[str, list[LayoutOption]] = {}
         self._runtime_inventory_keys: dict[str, tuple] = {}
         self._plan_inventory_keys: dict[tuple, tuple] = {}
@@ -898,6 +899,7 @@ class ConvReplayOnlinePlanner:
                 )
                 if plan is not None:
                     plans.append(plan)
+            self.last_family_options = family_options[family.family_id]
             selected = allocation.get(family.family_id)
             frontier_selected = (
                 allocation.get(frontier.family_id)

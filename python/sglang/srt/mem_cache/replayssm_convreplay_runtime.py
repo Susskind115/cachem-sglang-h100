@@ -314,6 +314,19 @@ class ReplaySSMConvReplayRuntimeManager:
             return
         if self._online_planner is not None:
             self._register_tree_states_for_request(tree_cache, request, token_ids)
+        server_args = getattr(getattr(self, "model_runner", None), "server_args", None)
+        if (
+            getattr(server_args, "convreplay_online_cache_budget", None) is not None
+        ):
+            from sglang.srt.mem_cache.unified_cache.unified_tree_core import (
+                ComponentType,
+            )
+
+            native = (
+                tree_cache.tree_core.component_evictable_size_[ComponentType.MAMBA]
+                + tree_cache.tree_core.component_protected_size_[ComponentType.MAMBA]
+            )
+            logger.info("ConvReplay bounded publication native_states=%d", native)
         if getattr(self, "_factor_transition", None) is not None:
             self._register_online_factor_spans(tree_cache, request, token_ids)
             return
@@ -494,7 +507,7 @@ class ReplaySSMConvReplayRuntimeManager:
         server_args = getattr(model_runner, "server_args", None)
         self._online_planner = (
             ConvReplayOnlinePlanner(
-                budget_state_equivalents=96,
+                budget_state_equivalents=(getattr(server_args, "convreplay_online_cache_budget", None) or 96),
                 max_factor_tokens=int(getattr(server_args, "convreplay_install_max_tokens", 256)),
                 min_join_tokens=int(getattr(
                     server_args, "convreplay_online_min_join_tokens", 512,
@@ -575,11 +588,14 @@ class ReplaySSMConvReplayRuntimeManager:
                 + state_hot_frame_count(spec)
                 * int(server_args.convreplay_materialized_state_capacity)
             )
+            bounded_budget = getattr(server_args, "convreplay_online_cache_budget", None)
+            if bounded_budget is not None:
+                hot_frame_capacity = bounded_budget * state_hot_frame_count(spec)
             self.hot_arena = ReplaySSMConvReplayHotArena(
                 frame_capacity=hot_frame_capacity,
                 spec=spec,
                 device=cache.temporal.device,
-                protected_state_slots=int(
+                protected_state_slots=0 if bounded_budget is not None else int(
                     server_args.convreplay_materialized_state_capacity
                 ),
             )
@@ -1267,6 +1283,10 @@ class ReplaySSMConvReplayRuntimeManager:
     ) -> None:
         if self._online_planner is None or not input_ids:
             return
+        if getattr(getattr(self.model_runner, "server_args", None), "convreplay_online_cache_budget", None) is not None:
+            # Full-KV overlap supplies demand evidence, not an extra recurrent
+            # checkpoint. All available recurrent objects are in the inventory.
+            native_depth = 0
         planner_started = time.perf_counter()
         envelope = self._online_planner.observe(
             list(input_ids),
@@ -1322,6 +1342,48 @@ class ReplaySSMConvReplayRuntimeManager:
             family.family_id,
             planner_cpu_ms,
         )
+        if (
+            getattr(
+                getattr(self.model_runner, "server_args", None),
+                "convreplay_online_cache_budget",
+                None,
+            )
+            is not None
+        ):
+            logger.info(
+                "ConvReplay budget snapshot budget=%d states=%d factor_pages=%d hot_frames=%d plans=%s",
+                self._online_planner.budget_state_equivalents,
+                len(self._state_replica_refs),
+                self.shared_factor_pool.page_capacity
+                - self.shared_factor_pool.available_pages,
+                self.hot_arena.report().reserved_hot_frames,
+                tuple(
+                    (
+                        p.group_id,
+                        tuple(p.selected_lattice_states),
+                        tuple((f.source, f.stop) for f in p.factors),
+                    )
+                    for p in envelope.plans
+                ),
+            )
+            if family.request_count in (2, 8, 16, 32, 64, 128):
+                logger.info(
+                    "ConvReplay value audit group=%s arrivals=%d options=%s",
+                    family.family_id,
+                    family.request_count,
+                    tuple(
+                        (
+                            o.resource_state_equivalents,
+                            o.score_ms,
+                            o.layout_active_tokens,
+                            o.restore_ms,
+                            o.action_cost_ms,
+                            o.states,
+                            tuple((f.source, f.stop) for f in o.factors),
+                        )
+                        for o in self._online_planner.last_family_options
+                    ),
+                )
 
     def _get_state_transition(self):
         if (

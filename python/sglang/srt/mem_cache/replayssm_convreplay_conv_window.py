@@ -136,9 +136,11 @@ class ReplaySSMConvReplayConvWindowPool:
         slot = state_slot_id - 1
         ref = next((item for item in self._live if item.slot == slot), None)
         if ref is None:
-            if slot in self._free_slots:
-                return
-            raise ValueError("ConvWindow State slot is not reserved")
+            # A reserved State can be cancelled, or used without publishing
+            # a logical window for Factor borrowers (State-only mode).
+            if slot not in self._free_slots:
+                self._free_slots.append(slot)
+            return
         if self._borrowers[ref]:
             raise RuntimeError("cannot release a State ConvWindow with borrowers")
         self.retire_window(ref)
