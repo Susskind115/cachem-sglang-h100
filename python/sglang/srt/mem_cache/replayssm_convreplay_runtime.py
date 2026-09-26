@@ -71,6 +71,7 @@ from sglang.srt.mem_cache.replayssm_prefix_replica import (
 from sglang.srt.model_executor.gdn_convreplay_restore_graph import (
     ReplaySSMConvReplayRestoreGraphLibrary,
     canonical_convreplay_restore_lengths,
+    split_convreplay_restore_segments,
     run_grouped_convreplay_restore,
 )
 from sglang.srt.utils.nvtx_utils import profile_range
@@ -571,6 +572,7 @@ class ReplaySSMConvReplayRuntimeManager:
         self._grouped_conv_bias = None
         self._install_scatter_graph = None
         self._restore_graph_library = None
+        self._paged_restore_graph_library = None
         self._restore_graph_library_init_ms = 0.0
         self._restore_graph_canonical_warmed = False
         self._mixed_row_capture_enabled = bool(
@@ -2569,6 +2571,36 @@ class ReplaySSMConvReplayRuntimeManager:
             return configured
         return int(server_args.convreplay_install_max_tokens)
 
+    def _paged_restore_library(self, pool):
+        tensor = getattr(pool, "conv_inputs", None)
+        if (
+            tensor is None
+            or not tensor.is_cuda
+            or torch.version.hip is not None
+            or not getattr(
+                self.model_runner.server_args, "enable_convreplay_restore_graph", False
+            )
+        ):
+            return None
+        spec = pool.spec
+        if (
+            spec.conv_dim != 2 * spec.heads_v * spec.head_dim
+            or spec.heads_v % 2
+            or spec.conv_window not in (1, 2, 3)
+        ):
+            return None
+        library = self._paged_restore_graph_library
+        if library is None or library.pool is not pool:
+            weights, bias = self._grouped_install_weights()
+            if weights.dtype != torch.bfloat16:
+                return None
+            from sglang.srt.model_executor.gdn_convreplay_paged_restore import (
+                PagedConvReplayRestoreLibrary,
+            )
+            library = PagedConvReplayRestoreLibrary(pool, weights, bias)
+            self._paged_restore_graph_library = library
+        return library
+
     def maybe_prewarm_canonical_restore_graphs(self) -> bool:
         """Prewarm the bounded restore contract during server startup."""
         if self._restore_graph_canonical_warmed or self.shared_factor_pool is None:
@@ -2587,6 +2619,9 @@ class ReplaySSMConvReplayRuntimeManager:
         started = time.perf_counter()
         capture_before = library.total_capture_ms
         library.warm_canonical(max_tokens)
+        paged = self._paged_restore_library(self.shared_factor_pool)
+        if paged is not None:
+            paged.warm(max_tokens)
         self._restore_graph_canonical_warmed = True
         logger.info(
             "ConvReplay Restore Graph server warmup canonical=True lengths=%s "
@@ -2626,6 +2661,14 @@ class ReplaySSMConvReplayRuntimeManager:
             self._restore_graph_canonical_warmed = True
         else:
             library.warm(requested_lengths)
+        paged = self._paged_restore_library(pool)
+        if paged is not None:
+            if canonical:
+                paged.warm(max_tokens)
+            else:
+                for length in requested_lengths:
+                    for segment in split_convreplay_restore_segments(length):
+                        paged._graph(segment)
         logger.info(
             "ConvReplay Restore Graph prewarmed canonical=%s lengths=%s "
             "graph_lengths=%s new_capture_ms=%.3f total_capture_ms=%.3f",
@@ -2661,9 +2704,22 @@ class ReplaySSMConvReplayRuntimeManager:
         pool.acquire(record.ref)
         restoring = pool.begin_restore(record.ref)
         try:
-            payload = pool.gather(record.ref)
-            library = self._restore_library(pool)
-            if library is None:
+            temporal = source_state[0]
+            paged = self._paged_restore_library(pool)
+            if paged is not None:
+                d = pool.spec.head_dim
+                if (
+                    temporal.dtype != torch.float32
+                    or temporal.stride()[1:] != (d * d, d, 1)
+                    or record.ref.token_length > 512
+                ):
+                    paged = None
+            if paged is not None:
+                destination, endpoint_conv = paged.restore(temporal, record.ref)
+            else:
+                payload = pool.gather(record.ref)
+                library = self._restore_library(pool)
+            if paged is None and library is None:
                 weights, bias = self._grouped_install_weights()
                 destination = torch.empty_like(source_state[0])
                 run_grouped_convreplay_restore(
@@ -2678,7 +2734,7 @@ class ReplaySSMConvReplayRuntimeManager:
                 )
                 history = torch.cat((payload.base_conv, payload.conv_inputs), dim=-1)
                 endpoint_conv = history[:, :, -pool.spec.conv_window :]
-            else:
+            elif paged is None:
                 destination, endpoint_conv = library.restore(
                     source_state=source_state[0],
                     payload=payload,
