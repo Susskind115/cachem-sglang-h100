@@ -6,6 +6,56 @@ import logging
 logger = logging.getLogger(__name__)
 
 
+class FactorEntryMap(dict):
+    """Track structural changes while preserving the runtime's dict interface."""
+
+    def __new__(cls, *args, **kwargs):
+        value = super().__new__(cls)
+        value.version = 0
+        return value
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.version = 0
+
+    def __setitem__(self, key, value):
+        super().__setitem__(key, value)
+        self.version += 1
+
+    def __delitem__(self, key):
+        super().__delitem__(key)
+        self.version += 1
+
+    def pop(self, key, *default):
+        present = key in self
+        value = super().pop(key, *default)
+        self.version += int(present)
+        return value
+
+    def popitem(self):
+        value = super().popitem()
+        self.version += 1
+        return value
+
+    def clear(self):
+        if self:
+            super().clear()
+            self.version += 1
+
+    def update(self, *args, **kwargs):
+        for key, value in dict(*args, **kwargs).items():
+            self[key] = value
+
+    def setdefault(self, key, default=None):
+        if key not in self:
+            self[key] = default
+        return self[key]
+
+    def __ior__(self, other):
+        self.update(other)
+        return self
+
+
 @dataclass
 class FactorInstall:
     pool: object
@@ -26,6 +76,9 @@ class FactorPlanTransition:
         self.release = release
         self.state_waiting = state_waiting
         self.desired = {}
+        self._change_serial = 0
+        self._settled_key = None
+        self._retiring = {}
         self.counts = dict(
             reserved=0, captured=0, ready=0, retired=0, released=0, reused=0
         )
@@ -80,6 +133,7 @@ class FactorPlanTransition:
         )
 
     def record(self, action, route, item):
+        self._change_serial += 1
         self.counts[action] += 1
         logger.info(
             "ConvReplay Factor lifecycle action=%s group=%s source=%d stop=%d generation=%d",
@@ -106,6 +160,7 @@ class FactorPlanTransition:
     def retire(self, route, record):
         if self.entries.get(route) is not record:
             return
+        self._retiring[route] = record
         if record.phase != "retiring":
             record.phase = "retiring"
             self.detach(route, record)
@@ -114,7 +169,56 @@ class FactorPlanTransition:
             self.release(route, record)
             record.pool.retire(record.ref)
             del self.entries[route]
+            self._retiring.pop(route, None)
             self.record("released", route, record)
+
+    def _settlement_key(self):
+        if not isinstance(self.entries, FactorEntryMap):
+            return None
+        parents = []
+        for route, desired in self.desired.items():
+            record = self.entries.get(route)
+            parents.append(
+                (
+                    route,
+                    desired,
+                    None
+                    if record is None
+                    else (
+                        id(record),
+                        record.phase,
+                        record.prefix_identity,
+                        record.ref.source,
+                        record.ref.pages,
+                    ),
+                )
+            )
+        return (
+            self.entries.version,
+            self._change_serial,
+            tuple(parents),
+            frozenset(self.state_waiting()),
+        )
+
+    def settle_released(self):
+        """A reader release cannot invalidate a structurally unchanged view.
+
+        Plans, parent readiness, replacement pages, and State dependencies still
+        force a full reconciliation. Only already-retiring objects need a new
+        reader-count check on the stable path. Plain dict callers keep the full
+        scan because their mutations cannot be observed reliably.
+        """
+        key = self._settlement_key()
+        if key is None or key != self._settled_key:
+            self.settle()
+            return
+        for route, record in tuple(self._retiring.items()):
+            if self.entries.get(route) is not record:
+                self._retiring.pop(route, None)
+            else:
+                self.retire(route, record)
+        if self._settlement_key() != self._settled_key:
+            self.settle()
 
     def settle(self, *, pressure=False):
         waiting = self.pending_groups() | self.state_waiting()
@@ -124,3 +228,4 @@ class FactorPlanTransition:
                 and (pressure or route[0] not in waiting)
             ):
                 self.retire(route, record)
+        self._settled_key = self._settlement_key()

@@ -25,7 +25,11 @@ from sglang.srt.mem_cache.convreplay_online_planner import (
     ConvReplayOnlinePlanner,
 )
 from sglang.srt.mem_cache.convreplay_plan_transition import StatePlanTransition
-from sglang.srt.mem_cache.convreplay_factor_transition import FactorInstall, FactorPlanTransition
+from sglang.srt.mem_cache.convreplay_factor_transition import (
+    FactorEntryMap,
+    FactorInstall,
+    FactorPlanTransition,
+)
 from sglang.srt.mem_cache.convreplay_unified_value import FactorRuntime, UnifiedRuntimeFamily
 from sglang.srt.mem_cache.replayssm_convreplay_conv_window import (
     ReplaySSMConvReplayConvWindowPool,
@@ -300,7 +304,7 @@ class ReplaySSMConvReplayRuntimeManager:
         if state_ref is not None:
             self.materialized_state_pool.release_reader(state_ref)
         if getattr(self, "_factor_transition", None) is not None:
-            self._factor_transition.settle()
+            self._factor_transition.settle_released()
             for route in tuple(self._factor_binding_waiters):
                 record = self._factors.get(route)
                 if record is not None:
@@ -481,7 +485,7 @@ class ReplaySSMConvReplayRuntimeManager:
         ] = {}
         self._factors: dict[
             ReplaySSMConvReplayRuntimeManager.RouteKey, _ReadyConvReplayFactor
-        ] = {}
+        ] = FactorEntryMap()
         self._tree_registered_factor_routes: set[tuple[str, int, int]] = set()
         self._active_route_leases: dict[object, tuple[object, object, object]] = {}
         self.capture_count = 0
@@ -1624,7 +1628,7 @@ class ReplaySSMConvReplayRuntimeManager:
         """Cancel unpublished work after the request's last tree insertion."""
         if self._factor_transition is not None:
             self._factor_transition.cancel_owner(request_id)
-            self._factor_transition.settle()
+            self._factor_transition.settle_released()
         if self._state_transition is not None:
             self._state_transition.cancel_owner(request_id)
             self._state_transition.settle()
