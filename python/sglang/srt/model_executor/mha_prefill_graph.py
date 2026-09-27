@@ -17,7 +17,7 @@ def _clear_attention_padding(
 def mha_prefill_graph_forward(q, k, v, layer, batch, backend, save_kv_cache):
     """Run the existing paged attention math; padding never commits KV."""
     pool = backend.token_to_kv_pool
-    valid_tokens = batch.gdn_prefill_graph_metadata.query_start_loc[1:2]
+    valid_tokens = batch.gdn_prefill_graph_metadata.query_start_loc[-1:]
     if save_kv_cache and k is not None:
         pool.full_kv_pool.set_kv_buffer_prefix_valid(
             layer,

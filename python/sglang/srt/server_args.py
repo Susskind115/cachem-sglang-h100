@@ -1852,22 +1852,22 @@ class ServerArgs:
     ] = False
     enable_prefill_moe_padding_mask: A[
         bool,
-        "Mask padded prefill Graph rows from routed experts (experimental CUDA Qwen3.5 MoE TP1/EP1 Triton path).",
+        "Mask padded prefill Graph rows from routed experts (experimental CUDA Qwen3.5 MoE TP1/TP2/TP4, EP1 Triton path).",
         NS("exec.moe"),
     ] = False
     enable_prefill_mha_graph: A[
         bool,
-        "Capture ordinary FA2 attention with dense GDN prefill graphs (single request).",
+        "Capture ordinary FA2 attention with dense GDN prefill graphs (up to eight requests).",
         NS("exec.features"),
     ] = False
     enable_prefill_gdn_graph: A[
         bool,
-        "Capture ordinary dense-State Qwen3.5 GDN inside breakable prefill graphs (experimental, CUDA TP1).",
+        "Capture ordinary dense-State Qwen3.5 GDN inside breakable prefill graphs (experimental, CUDA TP1/TP2/TP4).",
         NS("exec.graph"),
     ] = False
     enable_prefill_state_capture_graph: A[
         bool,
-        "Capture FP32 prefix States with stable single-request GDN Graph metadata.",
+        "Capture prefix States with stable batched GDN Graph metadata, preserving the configured checkpoint dtype.",
         NS("exec.mamba"),
     ] = False
     enable_prefill_factor_capture_graph: A[
@@ -1888,6 +1888,11 @@ class ServerArgs:
     enable_convreplay_restore_graph: A[
         bool,
         "Use grouped Arm C CUDA Graph restore before suffix prefill.",
+        NS("exec.mamba"),
+    ] = False
+    enable_convreplay_transfer_graph: A[
+        bool,
+        "Use fixed-descriptor State/conv copy graphs for ConvReplay staging and publication (experimental).",
         NS("exec.mamba"),
     ] = False
     enable_convreplay_online_planner: A[
@@ -4834,13 +4839,17 @@ class ServerArgs:
         self._validate_cuda_graph_config()
         if getattr(self, "enable_prefill_state_capture_graph", False) and (
             not self.enable_prefill_gdn_graph
-            or not self.linear_replayssm_prefix_fp32_checkpoints
-            or not self.enable_linear_replayssm_prefix_runtime
+            or not (
+                getattr(self, "enable_convreplay_online_planner", False)
+                or (
+                    self.linear_replayssm_prefix_fp32_checkpoints
+                    and self.enable_linear_replayssm_prefix_runtime
+                )
+            )
             or self.mamba_cache_chunk_size != 64
-            or (self.max_running_requests != 1 and getattr(self, "prefill_max_requests", None) != 1)
             or getattr(self, "enable_mixed_chunk", False)
         ):
-            raise ValueError("State capture Graph requires FP32 prefix checkpoints, GDN Graph and single-request prefill")
+            raise ValueError("State capture Graph requires GDN Graph and ConvReplay online or FP32 prefix runtime")
         if getattr(self, "enable_prefill_factor_capture_graph", False) and (
             not self.enable_prefill_gdn_graph
             or self.linear_replayssm_cache_len != 16
@@ -4864,12 +4873,11 @@ class ServerArgs:
             )
         if getattr(self, "enable_prefill_mha_graph", False) and (
             not self.enable_prefill_gdn_graph
-            or (self.max_running_requests != 1 and getattr(self, "prefill_max_requests", None) != 1)
             or getattr(self, "enable_mixed_chunk", False)
         ):
             raise ValueError(
                 "prefill MHA graph currently requires prefill GDN graph "
-                "and single-request prefill (--prefill-max-requests 1), without mixed chunks"
+                "without mixed chunks"
             )
         if getattr(self, "enable_fp32_lm_head_weight_cache", False) and (
             not self.enable_fp32_lm_head
@@ -4885,7 +4893,7 @@ class ServerArgs:
             )
         if getattr(self, "enable_prefill_gdn_graph", False) and (
             self.device != "cuda"
-            or self.tp_size not in (1, 2)
+            or self.tp_size not in (1, 2, 4)
             or self.ep_size != 1
             or self.pp_size != 1
             or self.dp_size != 1
@@ -4904,12 +4912,12 @@ class ServerArgs:
             or self.cuda_graph_config.prefill.backend != Backend.BREAKABLE
         ):
             raise ValueError(
-                "prefill GDN graph requires CUDA unquantized TP1/TP2, EP1/PP1/DP1, "
+                "prefill GDN graph requires CUDA unquantized TP1/TP2/TP4, EP1/PP1/DP1, "
                 "non-deterministic breakable prefill, MoE padding mask, no overlap scheduling/LoRA/speculative/compile"
             )
         if self.enable_prefill_moe_padding_mask and (
             self.device != "cuda"
-            or self.tp_size not in (1, 2)
+            or self.tp_size not in (1, 2, 4)
             or self.ep_size != 1
             or self.pp_size != 1
             or self.dp_size != 1
@@ -4924,7 +4932,7 @@ class ServerArgs:
         ):
             raise ValueError(
                 "prefill MoE padding mask requires CUDA unquantized non-deterministic "
-                "breakable Graph, Triton, TP1/TP2, EP1/PP1/DP1, no LoRA/speculative/compile"
+                "breakable Graph, Triton, TP1/TP2/TP4, EP1/PP1/DP1, no LoRA/speculative/compile"
             )
         # Warn on the final resolved config (not inside the compat cascade —
         # that path is skipped when the user explicitly sets the backend,

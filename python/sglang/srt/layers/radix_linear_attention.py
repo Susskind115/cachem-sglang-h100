@@ -90,6 +90,13 @@ class RadixLinearAttention(nn.Module):
 
             backend = get_attn_backend().linear_attn_backend
             cache = backend.req_to_token_pool.mamba2_layer_cache(self.layer_id)
+            manager = backend.convreplay_runtime_manager
+            layer_index = backend.req_to_token_pool.mamba2_layer_index(self.layer_id)
+            if manager is not None:
+                manager.record_install_layer_weights(
+                    layer_index=layer_index, conv_weights=self.conv_weights, conv_bias=self.bias
+                )
+            install_states = tuple(backend.convreplay_install_graph_states)
             return gdn_prefill_graph_forward(
                 mixed_qkv,
                 a,
@@ -109,6 +116,10 @@ class RadixLinearAttention(nn.Module):
                 head_k_dim=self.head_k_dim,
                 head_v_dim=self.head_v_dim,
                 factor_cache=cache,
+                capture_batch=forward_batch,
+                install_states=install_states,
+                install_source_conv=manager.install_source_conv(layer_index) if install_states else None,
+                layer_index=layer_index,
             )
         if (
             forward_batch.forward_mode.is_extend()

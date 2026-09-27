@@ -639,6 +639,10 @@ class ReplaySSMConvReplayRuntimeManager:
                 active_conv=cache.conv,
                 shared_store=self.hot_state_store,
             )
+            if getattr(server_args, "enable_convreplay_transfer_graph", False):
+                from sglang.srt.model_executor.convreplay_transfer_graph import ConvReplayTransferGraph
+
+                self.materialized_state_pool.transfer_graph = ConvReplayTransferGraph(cache.temporal, cache.conv[0])
             self.endpoint_catalog = ReplaySSMConvReplayEndpointCatalog(
                 pool=self.shared_factor_pool,
                 state_pool=self.materialized_state_pool,
@@ -2888,24 +2892,28 @@ class ReplaySSMConvReplayRuntimeManager:
             raise RuntimeError("ConvReplay restore groups are not row-aligned")
         slots = self._restore_slots(forward_batch)
         cache = self.model_runner.req_to_token_pool.mamba_pool.mamba_cache
-        logger.info(
-            "ConvReplay restore begin endpoints=%s slots=%s "
-            "mamba_track_indices=%s recovery_state=%s cow_src=%s cow_dst=%s",
-            endpoints,
-            slots.tolist(),
-            None
-            if forward_batch.mamba_track_indices is None
-            else forward_batch.mamba_track_indices.tolist(),
-            None
-            if forward_batch.mamba_recovery_state_indices is None
-            else forward_batch.mamba_recovery_state_indices.tolist(),
-            None
-            if forward_batch.mamba_cow_src_indices is None
-            else forward_batch.mamba_cow_src_indices.tolist(),
-            None
-            if forward_batch.mamba_cow_dst_indices is None
-            else forward_batch.mamba_cow_dst_indices.tolist(),
-        )
+        transfer = getattr(self.materialized_state_pool, "transfer_graph", None)
+        if forward_batch.batch_size > 8 or getattr(forward_batch, "convreplay_profile_restore", False):
+            transfer = None
+        if transfer is None or os.environ.get("CONVREPLAY_DIAG") == "1":
+            logger.info(
+                "ConvReplay restore begin endpoints=%s slots=%s "
+                "mamba_track_indices=%s recovery_state=%s cow_src=%s cow_dst=%s",
+                endpoints,
+                slots.tolist(),
+                None
+                if forward_batch.mamba_track_indices is None
+                else forward_batch.mamba_track_indices.tolist(),
+                None
+                if forward_batch.mamba_recovery_state_indices is None
+                else forward_batch.mamba_recovery_state_indices.tolist(),
+                None
+                if forward_batch.mamba_cow_src_indices is None
+                else forward_batch.mamba_cow_src_indices.tolist(),
+                None
+                if forward_batch.mamba_cow_dst_indices is None
+                else forward_batch.mamba_cow_dst_indices.tolist(),
+            )
         rows_by_route = defaultdict(list)
         for row, endpoint_value in enumerate(endpoints):
             if endpoint_value is None:
@@ -2916,7 +2924,7 @@ class ReplaySSMConvReplayRuntimeManager:
             rows_by_route[route_key].append(row)
         if not rows_by_route:
             return
-        slot_values = slots.tolist()
+        slot_values = slots.tolist() if transfer is None else None
         targets_by_route = {
             route_key: torch.tensor(
                 [slot_values[row] for row in rows],
@@ -2924,7 +2932,7 @@ class ReplaySSMConvReplayRuntimeManager:
                 device=slots.device,
             )
             for route_key, rows in rows_by_route.items()
-        }
+        } if transfer is None else {}
 
         profile = getattr(forward_batch, "convreplay_profile_restore", False)
         cpu_started = time.perf_counter() if profile else None
@@ -2946,11 +2954,14 @@ class ReplaySSMConvReplayRuntimeManager:
                 state_ref = catalog_entry.state_ref
                 self.materialized_state_pool.acquire(state_ref)
                 try:
-                    for row in rows:
-                        self.materialized_state_pool.restore(
-                            state_ref,
-                            active_slot=slot_values[row],
-                        )
+                    if transfer is not None:
+                        index = self.materialized_state_pool.storage_index(state_ref)
+                        transfer.copy(self.materialized_state_pool.temporal[:, index],
+                                      self.materialized_state_pool.conv[0][:, index],
+                                      cache.temporal, cache.conv[0], rows, slots)
+                    else:
+                        for row in rows:
+                            self.materialized_state_pool.restore(state_ref, active_slot=slot_values[row])
                 finally:
                     self.materialized_state_pool.release_reader(state_ref)
                 self.restore_count += len(rows)
@@ -2977,11 +2988,14 @@ class ReplaySSMConvReplayRuntimeManager:
                     f"ConvReplay native State {route} is not captured"
                 )
             temporal, conv = state
-            target_slots = targets_by_route[route]
             count = len(rows)
             with profile_range("deferix.state_broadcast"):
-                broadcast_state_to_slots(cache.temporal, temporal, target_slots)
-                broadcast_state_to_slots(cache.conv[0], conv, target_slots)
+                if transfer is not None:
+                    transfer.copy(temporal, conv, cache.temporal, cache.conv[0], rows, slots)
+                else:
+                    target_slots = targets_by_route[route]
+                    broadcast_state_to_slots(cache.temporal, temporal, target_slots)
+                    broadcast_state_to_slots(cache.conv[0], conv, target_slots)
             self.restore_count += count
             self.restored_requests += count
         if gpu_finished is not None:
@@ -3024,7 +3038,7 @@ class ReplaySSMConvReplayRuntimeManager:
                 tuple(cache.temporal.stride()),
                 tuple(cache.conv[0].stride()),
             )
-        if self._restore_graph_library is not None:
+        if self._restore_graph_library is not None and (transfer is None or os.environ.get("CONVREPLAY_DIAG") == "1"):
             logger.info(
                 "ConvReplay restore handoff graph_lengths=%s "
                 "library_init_ms=%.3f capture_ms=%s total_capture_ms=%.3f "

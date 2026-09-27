@@ -305,6 +305,12 @@ class PrefillCudaGraphRunner(BaseCudaGraphRunner):
         self.enable_prefill_state_capture_graph = getattr(
             model_runner.server_args, "enable_prefill_state_capture_graph", False
         )
+        self.gdn_graph_max_requests = min(
+            self.max_bs,
+            model_runner.server_args.max_running_requests or self.max_bs,
+            getattr(model_runner.server_args, "prefill_max_requests", None) or self.max_bs,
+            8,
+        )
         if getattr(self, "enable_prefill_mha_graph", False):
             from sglang.srt.layers.attention.flashinfer_backend import (
                 FlashInferAttnBackend,
@@ -326,8 +332,13 @@ class PrefillCudaGraphRunner(BaseCudaGraphRunner):
                     "prefill MHA graph requires ordinary BF16 FA2 page-size1 KV"
                 )
             full_backend.full_cg_prefill_wrappers = (
-                full_backend._create_full_cg_prefill_wrappers(1, self.max_num_tokens)
+                full_backend._create_full_cg_prefill_wrappers(self.gdn_graph_max_requests, self.max_num_tokens)
             )
+            self._mha_request_buffers = {
+                name: torch.zeros(self.gdn_graph_max_requests, dtype=torch.int64, device=self.device)
+                for name in ("seq_lens", "extend_prefix_lens", "req_pool_indices")
+            }
+            self._mha_seq_lens_cpu = torch.zeros(self.gdn_graph_max_requests, dtype=torch.int64)
         self.gdn_graph_stats = {
             "replays": 0,
             "fallbacks": {},
@@ -357,12 +368,6 @@ class PrefillCudaGraphRunner(BaseCudaGraphRunner):
                 raise ValueError(
                     "prefill GDN graph currently requires the Triton extend kernel"
                 )
-            self.gdn_graph_max_requests = min(
-                self.max_bs,
-                model_runner.server_args.max_running_requests or self.max_bs,
-                getattr(model_runner.server_args, "prefill_max_requests", None) or self.max_bs,
-                4,
-            )
             for bucket in self.capture_num_tokens:
                 metadata = GDNPrefillGraphMetadata.allocate(
                     bucket, self.gdn_graph_max_requests, self.device,
@@ -373,6 +378,9 @@ class PrefillCudaGraphRunner(BaseCudaGraphRunner):
                     state_capture=self.enable_prefill_state_capture_graph,
                 )
                 self.gdn_graph_metadata[bucket] = metadata
+                metadata.fp32_checkpoints = getattr(
+                    model_runner.server_args, "linear_replayssm_prefix_fp32_checkpoints", False
+                )
                 self.gdn_graph_stats["metadata_bytes"] += sum(
                     t.numel() * t.element_size() for t in metadata.tensors()
                 )
@@ -1110,6 +1118,22 @@ class PrefillCudaGraphRunner(BaseCudaGraphRunner):
             capture_batch, in_capture=False
         )
 
+    def _mha_graph_request_view(self, batch):
+        """Keep FA2's request-axis capacity fixed across changing live batches."""
+        count = batch.batch_size
+        if count > self.gdn_graph_max_requests:
+            raise ValueError("MHA graph request capacity exceeded")
+        view = copy.copy(batch)
+        view.batch_size = self.gdn_graph_max_requests
+        for name, buffer in self._mha_request_buffers.items():
+            buffer.zero_()
+            buffer[:count].copy_(getattr(batch, name))
+            setattr(view, name, buffer)
+        self._mha_seq_lens_cpu.zero_()
+        self._mha_seq_lens_cpu[:count].copy_(batch.seq_lens_cpu[:count])
+        view.seq_lens_cpu = self._mha_seq_lens_cpu
+        return view
+
     def _init_forward_metadata_for_capture(
         self, forward_batch: ForwardBatch, num_tokens: int
     ) -> None:
@@ -1121,7 +1145,7 @@ class PrefillCudaGraphRunner(BaseCudaGraphRunner):
         if getattr(self, "enable_prefill_mha_graph", False):
             attn_backend.linear_attn_backend.init_forward_metadata(forward_batch)
             attn_backend.full_attn_backend.init_forward_metadata_out_graph(
-                forward_batch, in_capture=True
+                self._mha_graph_request_view(forward_batch), in_capture=True
             )
             forward_batch.mha_prefill_graph_enabled = True
             return
@@ -1151,7 +1175,7 @@ class PrefillCudaGraphRunner(BaseCudaGraphRunner):
         if getattr(self, "enable_prefill_mha_graph", False):
             attn_backend.linear_attn_backend.init_forward_metadata(forward_batch)
             attn_backend.full_attn_backend.init_forward_metadata_out_graph(
-                forward_batch
+                self._mha_graph_request_view(forward_batch)
             )
             static_forward_batch.mha_prefill_graph_enabled = True
             return
@@ -1275,11 +1299,6 @@ class PrefillCudaGraphRunner(BaseCudaGraphRunner):
             self, "_capture_recompute_no_kv", False
         ):
             return False
-        if (
-            getattr(self, "enable_prefill_mha_graph", False)
-            and forward_batch.batch_size != 1
-        ):
-            return False
         if self.enable_prefill_gdn_graph:
             from sglang.srt.model_executor.gdn_prefill_graph import (
                 gdn_graph_ineligible_reason,
@@ -1289,6 +1308,8 @@ class PrefillCudaGraphRunner(BaseCudaGraphRunner):
                 forward_batch, self.gdn_graph_max_requests,
                 allow_factor_capture=getattr(self, "enable_prefill_factor_capture_graph", False),
                 allow_state_capture=getattr(self, "enable_prefill_state_capture_graph", False),
+                allow_convreplay_state_capture=self.buffer_registry.has_slot("convreplay_state_capture_queue_valid"),
+                allow_convreplay_install=bool(self.model_runner.attn_backend.linear_attn_backend.convreplay_install_graph_states),
             )
             if reason:
                 counts = self.gdn_graph_stats["fallbacks"]

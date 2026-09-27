@@ -68,6 +68,7 @@ class ReplaySSMStateReplicaPool:
         self.active_temporal = active_temporal
         self.active_conv = active_conv
         self.shared_store = shared_store
+        self.transfer_graph = None
         if shared_store is None:
             self.temporal = torch.empty(
                 (active_temporal.shape[0], capacity) + tuple(active_temporal.shape[2:]),
@@ -134,6 +135,12 @@ class ReplaySSMStateReplicaPool:
         if len(conv) != len(self.conv):
             raise ValueError("State source has the wrong conv tensor count")
         storage_index = self.storage_index(ref)
+        if self.transfer_graph is not None:
+            if len(self.conv) != 1:
+                raise ValueError("State transfer graph requires one conv component")
+            self.transfer_graph.copy(temporal[:, source_slot], conv[0][:, source_slot],
+                                     self.temporal, self.conv[0], [storage_index])
+            return
         if getattr(self.shared_store, "layout", None) == "buddy_slab":
             from sglang.srt.mem_cache.replayssm_paged_tensor import copy_component_layers
 
@@ -185,6 +192,12 @@ class ReplaySSMStateReplicaPool:
     def restore(self, ref: ReplaySSMStateReplicaRef, *, active_slot: int) -> None:
         self._validate(ref, allow_orphan=True)
         storage_index = self.storage_index(ref)
+        if self.transfer_graph is not None:
+            if len(self.conv) != 1:
+                raise ValueError("State transfer graph requires one conv component")
+            self.transfer_graph.copy(self.temporal[:, storage_index], self.conv[0][:, storage_index],
+                                     self.active_temporal, self.active_conv[0], [active_slot])
+            return
         if getattr(self.shared_store, "layout", None) == "buddy_slab":
             from sglang.srt.mem_cache.replayssm_paged_tensor import (
                 copy_component_layers,
