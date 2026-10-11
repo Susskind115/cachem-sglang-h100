@@ -356,11 +356,11 @@ class PrefillCudaGraphRunner(BaseCudaGraphRunner):
 
             backend = getattr(model_runner.attn_backend, "linear_attn_backend", None)
             if model_runner.dtype != torch.bfloat16 or any(
-                bucket not in (16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192)
+                bucket not in (16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 6144, 8192)
                 for bucket in self.capture_num_tokens
             ):
                 raise ValueError(
-                    "prefill GDN graph supports BF16 and token buckets 16 through 8192 in powers of two"
+                    "prefill GDN graph supports BF16 and token buckets 16 through 8192 in powers of two, plus 6144"
                 )
             if not isinstance(backend, GDNAttnBackend) or self.quant_config is not None:
                 raise ValueError("prefill GDN graph requires an unquantized GDN model")
