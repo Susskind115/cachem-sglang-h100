@@ -53,6 +53,9 @@ class DemandSnapshot:
     joint_counts: tuple[tuple[DemandKey, float], ...]
     observed_mass: float
     squared_hit_mass: float
+    prompt_length_counts: tuple[tuple[int, float], ...] = ()
+    miss_length_counts: tuple[tuple[int, float], ...] = ()
+    seed_miss_mass: float = 0.0
 
     @property
     def hit_mass(self) -> float:
@@ -80,6 +83,11 @@ class GroupDemandProfile:
     Each bin stores its value and last update sequence. Only snapshot creation
     visits all bins. Misses and unavailable observations advance the clock but
     never create a positive-overlap sample.
+
+    Lengths include every arrival. Zero overlaps have a separate histogram;
+    a zero on the very first arrival is also marked as seed mass so posterior
+    consumers can exclude it from negative reusable-demand evidence. Legacy
+    hit, miss and observed-mass fields retain their original semantics.
     """
 
     def __init__(self, *, gamma: float = 0.99):
@@ -93,6 +101,9 @@ class GroupDemandProfile:
         self._observed_mass = 0.0
         self._squared_hit_mass = 0.0
         self._bins: dict[DemandKey, tuple[float, int]] = {}
+        self._prompt_lengths: dict[int, tuple[float, int]] = {}
+        self._miss_lengths: dict[int, tuple[float, int]] = {}
+        self._seed_miss_mass = 0.0
         self._snapshot_cache: DemandSnapshot | None = None
 
     def observe(self, overlap_tokens: int | None, prompt_tokens: int) -> None:
@@ -104,12 +115,17 @@ class GroupDemandProfile:
         self._snapshot_cache = None
         self._observed_mass *= self.gamma
         self._squared_hit_mass *= self.gamma * self.gamma
+        self._seed_miss_mass *= self.gamma
+        self._add_length(self._prompt_lengths, prompt_tokens)
         if overlap_tokens is None:
             self.unavailable += 1
             return
         self._observed_mass += 1.0
         if overlap_tokens == 0:
             self.misses += 1
+            self._add_length(self._miss_lengths, prompt_tokens)
+            if self.arrivals == 1:
+                self._seed_miss_mass = 1.0
             return
         self.hits += 1
         key = (overlap_tokens, prompt_tokens - overlap_tokens)
@@ -119,6 +135,22 @@ class GroupDemandProfile:
             self.arrivals,
         )
         self._squared_hit_mass += 1.0
+
+    def _add_length(self, bins: dict[int, tuple[float, int]], length: int) -> None:
+        value, sequence = bins.get(length, (0.0, self.arrivals))
+        bins[length] = (
+            value * self.gamma ** (self.arrivals - sequence) + 1.0,
+            self.arrivals,
+        )
+
+    def _length_snapshot(
+        self, bins: dict[int, tuple[float, int]]
+    ) -> tuple[tuple[int, float], ...]:
+        return tuple(
+            (length, weight)
+            for length, (value, sequence) in sorted(bins.items())
+            if (weight := value * self.gamma ** (self.arrivals - sequence))
+        )
 
     def snapshot(self) -> DemandSnapshot:
         if self._snapshot_cache is not None:
@@ -138,5 +170,8 @@ class GroupDemandProfile:
             joint_counts=tuple(rows),
             observed_mass=self._observed_mass,
             squared_hit_mass=self._squared_hit_mass,
+            prompt_length_counts=self._length_snapshot(self._prompt_lengths),
+            miss_length_counts=self._length_snapshot(self._miss_lengths),
+            seed_miss_mass=self._seed_miss_mass,
         )
         return self._snapshot_cache

@@ -1976,7 +1976,15 @@ class Scheduler(
         runner = self.model_worker.war_fastpath_runner
         ev = runner.war_fastpath_read_done_event
         runner.war_fastpath_read_done_event = None
-        if ev is not None and not envs.SGLANG_FORCE_COARSE_WAR_BARRIER.get():
+        if (
+            ev is not None
+            and not envs.SGLANG_FORCE_COARSE_WAR_BARRIER.get()
+            and not getattr(
+                getattr(self, "server_args", None),
+                "enable_convreplay_ingress_overlap",
+                False,
+            )
+        ):
             self.schedule_stream.wait_event(ev)
         else:
             self.schedule_stream.wait_stream(self.forward_stream)
@@ -2019,6 +2027,9 @@ class Scheduler(
     @DynamicGradMode()
     def event_loop_overlap(self):
         """A scheduler loop that overlaps the CPU processing and GPU computation."""
+        ingress_overlap = getattr(
+            self.server_args, "enable_convreplay_ingress_overlap", False
+        )
         self.result_queue: Deque[
             Tuple[ScheduleBatch, Union[GenerationBatchResult, EmbeddingBatchResult]]
         ] = deque()
@@ -2038,6 +2049,16 @@ class Scheduler(
             if self._engine_paused:
                 continue
 
+            # ConvReplay publishes tree bindings at result processing. Drain
+            # before matching and rewriting capture metadata for the next batch.
+            if ingress_overlap and self.result_queue:
+                pop_and_process()
+                # Include arrivals during the result wait in this admission.
+                recv_reqs = self.request_receiver.recv_requests()
+                self.process_input_requests(recv_reqs)
+                if self._engine_paused:
+                    continue
+
             # Get the next batch to run
             plan = self.get_next_batch_to_run(
                 running_batch=self.running_batch, last_batch=self.last_batch
@@ -2045,8 +2066,11 @@ class Scheduler(
             self.running_batch = plan.running_batch
             batch = plan.batch_to_run
             self.cur_batch_for_debug = batch
-            disable_overlap_for_batch = self.is_disable_overlap_for_batch(
-                batch, last_batch=self.last_batch
+            disable_overlap_for_batch = (
+                not ingress_overlap
+                and self.is_disable_overlap_for_batch(
+                    batch, last_batch=self.last_batch
+                )
             )
 
             # If we do not need to overlap the current batch with the last batch,
@@ -2074,7 +2098,7 @@ class Scheduler(
 
             # Process the last batch
             if self.last_batch:
-                if not disable_overlap_for_batch:
+                if not ingress_overlap and not disable_overlap_for_batch:
                     pop_and_process()
             elif batch is None:
                 # When the server is idle, do self-check and re-init some states
@@ -3263,6 +3287,9 @@ class Scheduler(
     def get_next_batch_to_run(
         self, running_batch: ScheduleBatch, last_batch: Optional[ScheduleBatch]
     ) -> NextBatchPlan:
+        convreplay_runtime = getattr(self.req_to_token_pool, "_convreplay_runtime_manager", None)
+        if convreplay_runtime is not None:
+            convreplay_runtime.poll_async_plan()
         self.process_pending_chunked_abort()
 
         if self.enable_fpm:

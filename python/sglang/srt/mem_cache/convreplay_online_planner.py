@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import time
+from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
@@ -127,6 +128,8 @@ class ConvReplayOnlinePlanner:
         refresh_interval: int = 1,
         refresh_warmup_requests: int = 8,
         global_allocator: str = "dp",
+        ab_cost_path: str | None = None,
+        async_planning: bool = False,
     ):
         if min_join_tokens <= 0:
             raise ValueError("min_join_tokens must be positive")
@@ -191,6 +194,67 @@ class ConvReplayOnlinePlanner:
             if policy == "unified"
             else None
         )
+        self._ab_planner = None
+        self.async_planning = async_planning
+        self.ab_cost_path = ab_cost_path
+        self._async_pending = None
+        self._async_epoch = 0
+        self._async_revision = 0
+        self._async_applied = 0
+        self._async_observed = 0
+        self.async_stats = dict(applied=0, discarded=0, solve_ms=0.0, main_ms=0.0, last_age_requests=0)
+        if async_planning and ab_cost_path is None:
+            raise ValueError("Async planning requires the A/B planner")
+        if ab_cost_path is not None:
+            if self._unified_planner is None or global_allocator != "dp":
+                raise ValueError("A/B online planning requires unified policy and global DP")
+            from sglang.srt.mem_cache.convreplay_ab_planner import ABIntervalPlanner
+
+            self._ab_planner = ABIntervalPlanner(self._unified_planner, ab_cost_path)
+
+    def invalidate_async(self):
+        self._async_epoch += 1
+        self._async_pending = None
+        self._last_refresh_counts.clear()
+
+    def accept_async(self, result):
+        if (result["epoch"] != self._async_epoch
+            or result["revision"] <= self._async_applied
+            or result["budget"] != self.budget_state_equivalents):
+            self.async_stats["discarded"] += 1
+            return None
+        allocation = result["allocation"]
+        if sum(o.resource_eighths for o in allocation.values()) > 8*self.budget_state_equivalents:
+            raise ValueError("Async layout exceeds the current budget")
+        families = dict(self.families)
+        if self._discovered_frontier is not None:
+            families[self._discovered_frontier.family_id] = self._discovered_frontier
+        accepted, plans = {}, []
+        for group, option in allocation.items():
+            family = families.get(group)
+            if family is None or not option.states:
+                continue
+            stop = max((*option.states, *(f.stop for f in option.factors)))
+            prefix = tuple(family.planning_prefix or family.common_prefix)
+            previous = result["prefixes"][group]
+            if stop > len(prefix) or stop > len(previous) or prefix[:stop] != previous[:stop]:
+                continue
+            plan = self._build_unified_plan(family, option)
+            if plan is not None:
+                plans.append(plan)
+                accepted[group] = option
+        envelope = ConvReplayPlanEnvelope(schema_version=PLAN_SCHEMA_VERSION,
+                                          generation=self.generation+1, plans=tuple(plans))
+        envelope.validate()
+        self.generation += 1
+        self._async_applied = result["revision"]
+        self._global_layouts = {group: portfolio_layout_key(o) for group,o in accepted.items()}
+        self._selected_sources = {group: max(o.states) for group,o in accepted.items()}
+        self.last_family_options = ()
+        self.async_stats["applied"] += 1
+        self.async_stats["solve_ms"] += result["solve_ms"]
+        self.async_stats["last_age_requests"] = self._async_observed-result["observed"]
+        return envelope
 
     def _join_key(self, tokens: list[int]) -> str:
         return _token_hash(tokens[:self.min_join_tokens])
@@ -744,6 +808,7 @@ class ConvReplayOnlinePlanner:
                     family.common_prefix = old_prefix[:endpoint]
 
         family.request_count += 1
+        self._async_observed += 1
         family.exact_repeat_count += exact_repeat
         if not exact_repeat:
             family.unique_variant_count += 1
@@ -843,6 +908,7 @@ class ConvReplayOnlinePlanner:
             self._last_refresh_counts[family.family_id] = family.request_count
             self.refresh_count += 1
             family_options = {}
+            ab_inputs = {}
             frontier = self._frontier_family(family)
             candidates = [*self.families.values()]
             if frontier is not None:
@@ -859,6 +925,9 @@ class ConvReplayOnlinePlanner:
                 input_data = self._planning_input(candidate,
                     is_current=candidate.family_id==family.family_id,
                     is_frontier=candidate is frontier)
+                if self._ab_planner is not None:
+                    ab_inputs[candidate.family_id] = (input_data, runtime)
+                    continue
                 is_current = candidate.family_id == family.family_id or (
                     frontier is not None and candidate.family_id == frontier.family_id
                 )
@@ -898,6 +967,22 @@ class ConvReplayOnlinePlanner:
                     exploration_bonus_ms=0.0,
                 )
                 family_options[candidate.family_id] = options + [empty]
+            if self._ab_planner is not None:
+                if self.async_planning:
+                    self._async_revision += 1
+                    self._async_pending = dict(
+                        epoch=self._async_epoch, revision=self._async_revision,
+                        observed=self._async_observed, budget=self.budget_state_equivalents,
+                        inputs=deepcopy(ab_inputs), layouts=dict(self._global_layouts),
+                        prefixes={c.family_id: tuple(c.planning_prefix or c.common_prefix) for c in candidates},
+                    )
+                    source = self._selected_sources.get(family.family_id, 0)
+                    self.last_event.update(source=source, producer_source=source, producer_group=family.family_id)
+                    return None
+                family_options = self._ab_planner.build_menus(
+                    ab_inputs, budget=self.budget_state_equivalents,
+                    current_layouts=self._global_layouts,
+                )
             allocation_started = time.perf_counter()
             if self.global_allocator == "dp":
                 allocation = allocate_options_exact(

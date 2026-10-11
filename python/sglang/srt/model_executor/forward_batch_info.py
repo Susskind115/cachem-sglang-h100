@@ -1002,22 +1002,15 @@ class ForwardBatch(ForwardBatchDeepSeekMHAMixin):
         queue_checkpoint_sources: list[int] = []
         queue_groups: list[str] = []
         for request_row, req in enumerate(batch.reqs):
+            endpoint, group = (getattr(batch, "convreplay_restore_tasks", None) or {}).get(req.rid, (None, None))
+            convreplay_restore_endpoints.append(endpoint)
+            convreplay_restore_groups.append(group)
             custom = req.sampling_params.custom_params
             if not isinstance(custom, dict):
                 convreplay_kv_keep_ends.append(0)
-                convreplay_restore_endpoints.append(None)
-                convreplay_restore_groups.append(None)
                 convreplay_online_groups.append(None)
                 continue
             convreplay_kv_keep_ends.append(int(custom.get("convreplay_kv_keep_end") or 0))
-            endpoint = custom.get("convreplay_restore_endpoint")
-            convreplay_restore_endpoints.append(
-                int(endpoint) if endpoint is not None else None
-            )
-            group = custom.get("convreplay_restore_group")
-            convreplay_restore_groups.append(
-                str(group) if group is not None else None
-            )
             online_group = custom.get("convreplay_online_group")
             convreplay_online_groups.append(
                 str(online_group) if online_group is not None else None

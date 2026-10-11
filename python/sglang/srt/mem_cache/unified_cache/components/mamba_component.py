@@ -65,6 +65,7 @@ _REPLAYSSM_VIRTUAL_STATE_KEY = "replayssm_virtual_state"
 _REPLAYSSM_PREFIX_STATE_BINDING_KEY = "replayssm_prefix_state_binding"
 _REPLAYSSM_DEFERRED_PREFIX_BINDING_KEY = "replayssm_deferred_prefix_binding"
 _CONVREPLAY_LOGICAL_SPAN_KEY = "convreplay_logical_span"
+_CONVREPLAY_LOGICAL_SPAN_DEPENDENCIES_KEY = "convreplay_logical_span_dependencies"
 _CONVREPLAY_SOURCE_STATES_KEY = "convreplay_source_states"
 
 
@@ -610,6 +611,20 @@ class MambaComponent(TreeComponent):
             self.tree_core._cascade_evict(node, self, tracker, device_frees, host_frees)
             excess -= 1
 
+    def can_split_for_maintenance(self, node: UnifiedTreeNode) -> bool:
+        # Legacy logical bindings can materialize a parent value during split.
+        # The maintenance path preserves the child's existing LRU entry only.
+        metadata = node.component_data[self.component_type].metadata
+        return not any(
+            metadata.get(key) is not None
+            for key in (
+                _REPLAYSSM_PREFIX_STATE_BINDING_KEY,
+                _REPLAYSSM_DEFERRED_PREFIX_BINDING_KEY,
+                _REPLAYSSM_RECOVERY_BUNDLE_KEY,
+                _REPLAYSSM_VIRTUAL_STATE_KEY,
+            )
+        )
+
     def redistribute_on_node_split(
         self, new_parent: UnifiedTreeNode, child: UnifiedTreeNode
     ):
@@ -626,15 +641,34 @@ class MambaComponent(TreeComponent):
         parent_cd.metadata.pop(_REPLAYSSM_PREFIX_STATE_BINDING_KEY, None)
         parent_cd.metadata.pop(_REPLAYSSM_DEFERRED_PREFIX_BINDING_KEY, None)
         parent_cd.metadata.pop(_CONVREPLAY_LOGICAL_SPAN_KEY, None)
+        parent_cd.metadata.pop(_CONVREPLAY_LOGICAL_SPAN_DEPENDENCIES_KEY, None)
         parent_cd.metadata.pop(_CONVREPLAY_SOURCE_STATES_KEY, None)
+        parent_length = self._node_prefix_len(new_parent)
+        for binding in tuple(
+            child_cd.metadata.get(
+                _CONVREPLAY_LOGICAL_SPAN_DEPENDENCIES_KEY, {}
+            ).values()
+        ):
+            if binding.source < parent_length <= binding.stop:
+                self.cache.track_convreplay_logical_binding(
+                    parent_cd.metadata, binding
+                )
         logical_span = child_cd.metadata.get(_CONVREPLAY_LOGICAL_SPAN_KEY)
         if (
             logical_span is not None
-            and logical_span.source < self._node_prefix_len(new_parent)
+            and logical_span.source < parent_length
             <= logical_span.stop
         ):
             parent_cd.metadata[_CONVREPLAY_LOGICAL_SPAN_KEY] = logical_span
+            self.cache.track_convreplay_logical_binding(child_cd.metadata, logical_span)
             self.cache.track_convreplay_logical_binding(parent_cd.metadata, logical_span)
+        runtime = getattr(
+            self.cache.req_to_token_pool, "_convreplay_runtime_manager", None
+        )
+        on_split = getattr(runtime, "on_full_factor_node_split", None)
+        if on_split is not None:
+            # The tree already changed child.parent/key; the adapter owns the old interval.
+            on_split(new_parent, child)
         # HiCache: mamba host_value stays on child (mamba = leaf-only data)
         parent_cd.host_value = None
         parent_cd.host_lock_ref = 0

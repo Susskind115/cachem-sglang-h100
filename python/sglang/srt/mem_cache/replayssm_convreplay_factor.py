@@ -8,7 +8,7 @@ representation and ownership contract before the tensor executor is connected.
 
 from __future__ import annotations
 
-from collections.abc import Hashable
+from collections.abc import Hashable, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from typing import Protocol
@@ -239,6 +239,14 @@ class ReplaySSMConvReplayFactorPool:
         self._available_pages = page_capacity
         self._cache_refs: dict[ReplaySSMConvReplayPageId, int] = {}
         self._reader_refs: dict[ReplaySSMConvReplayPageId, int] = {}
+        self._own_reader_refs: dict[
+            tuple[
+                ReplaySSMLogicalNodeId,
+                ReplaySSMLogicalNodeId,
+                tuple[ReplaySSMConvReplayPageId, ...],
+            ],
+            int,
+        ] = {}
         self._page_slots: dict[ReplaySSMConvReplayPageId, int] = {}
         self._gate_slots: dict[ReplaySSMConvReplayPageId, int] = {}
         self._free_slots = list(range(page_capacity))
@@ -444,11 +452,13 @@ class ReplaySSMConvReplayFactorPool:
         source_window = parent.source_window
         if self._conv_windows is not None:
             if source_window is None:
-                raise RuntimeError("ConvReplay parent lost its source ConvWindow")
-            source_window = self._conv_windows.borrow_source_window(
-                namespace=parent.source.namespace,
-                token_length=parent.source.token_length,
-            )
+                if parent.source.token_length != 0:
+                    raise RuntimeError("ConvReplay parent lost its source ConvWindow")
+            else:
+                source_window = self._conv_windows.borrow_source_window(
+                    namespace=parent.source.namespace,
+                    token_length=parent.source.token_length,
+                )
         view = ReplaySSMConvReplayFactorRef(
             pages=pages,
             source=parent.source,
@@ -461,8 +471,66 @@ class ReplaySSMConvReplayFactorPool:
         self._refs[key] = view
         return view
 
+    def publish_page_view(
+        self,
+        descriptor: ReplaySSMConvReplayFactorDescriptor,
+        pages: Sequence[ReplaySSMConvReplayPageId],
+    ) -> ReplaySSMConvReplayFactorRef:
+        """Own existing immutable pages without allocation or payload copying.
+
+        The caller verifies ready payloads, token provenance, ordering, and
+        valid tail lengths. For an interval, select pages starting at an aligned
+        source plus offset. Nonzero-source intervals are ownership refs, not
+        direct restore inputs: assemble a source-zero prefix for paged kernels
+        and reserve_prefix. restore_span instead takes an explicit convolution
+        window; a source-zero prefix may use the implicit zero window.
+        """
+        if descriptor.source.token_length % ARM_C_PAGE_TOKENS:
+            raise ValueError("ConvReplay page view source must be page-aligned")
+        pages = tuple(pages)
+        if descriptor.page_count != len(pages):
+            raise ValueError("ConvReplay page count does not match token span")
+        if len(set(pages)) != len(pages):
+            raise ValueError("ConvReplay page view contains duplicate pages")
+        key = descriptor.source, descriptor.stop
+        current = self._refs.get(key)
+        if (
+            current is not None
+            and current.lifecycle != ReplaySSMConvReplayLifecycle.RETIRED
+        ):
+            raise ValueError("ConvReplay Factor already exists")
+        for page in pages:
+            if self._generations.get(page) != page.generation:
+                raise ValueError("stale ConvReplay page generation")
+            if (
+                page not in self._page_slots
+                or page not in self._gate_slots
+                or self._cache_refs.get(page, 0) <= 0
+                or page not in self._reader_refs
+            ):
+                raise ValueError("unknown or retired ConvReplay page")
+        view = ReplaySSMConvReplayFactorRef(
+            pages=pages,
+            source=descriptor.source,
+            stop=descriptor.stop,
+            lifecycle=ReplaySSMConvReplayLifecycle.READY,
+        )
+        for page in pages:
+            self._cache_refs[page] += 1
+        self._refs[key] = view
+        return view
+
+    def _own_readers(self):
+        # Older runtime-created pools may predate per-ref reader accounting.
+        if not hasattr(self, "_own_reader_refs"):
+            self._own_reader_refs = {}
+        return self._own_reader_refs
+
     def acquire(self, ref: ReplaySSMConvReplayFactorRef) -> None:
         self._validate(ref)
+        key = ref.source, ref.stop, ref.pages
+        readers = self._own_readers()
+        readers[key] = readers.get(key, 0) + 1
         for page in ref.pages:
             self._reader_refs[page] += 1
 
@@ -472,10 +540,18 @@ class ReplaySSMConvReplayFactorPool:
 
     def release_reader(self, ref: ReplaySSMConvReplayFactorRef) -> None:
         self._validate(ref, allow_retired=True)
+        key = ref.source, ref.stop, ref.pages
+        readers = self._own_readers()
+        if readers.get(key, 0) == 0 or any(
+            self._reader_refs[page] == 0 for page in ref.pages
+        ):
+            raise ValueError("ConvReplay reader released twice")
         for page in ref.pages:
-            if self._reader_refs[page] == 0:
-                raise ValueError("ConvReplay reader released twice")
             self._reader_refs[page] -= 1
+        if readers[key] == 1:
+            del readers[key]
+        else:
+            readers[key] -= 1
 
     def release_cache(self, ref: ReplaySSMConvReplayFactorRef) -> None:
         self._validate(ref)
@@ -600,6 +676,36 @@ class ReplaySSMConvReplayFactorPool:
         self._validate(ref)
         if any(self._reader_refs[page] for page in ref.pages):
             raise RuntimeError("cannot retire a ConvReplay Factor with readers")
+        return self._retire_pages(ref)
+
+    def retire_shared(
+        self, ref: ReplaySSMConvReplayFactorRef
+    ) -> ReplaySSMConvReplayFactorRef:
+        """Retire this owner while preserving pages read through other refs."""
+        self._check_retire_shared(ref)
+        return self._retire_pages(ref)
+
+    def can_retire_shared(self, ref: ReplaySSMConvReplayFactorRef) -> bool:
+        """Check retirement without mutation; retire_shared rechecks before freeing."""
+        try:
+            self._check_retire_shared(ref)
+        except (ValueError, RuntimeError):
+            return False
+        return True
+
+    def _check_retire_shared(self, ref: ReplaySSMConvReplayFactorRef) -> None:
+        self._validate(ref)
+        if getattr(self, "_own_reader_refs", {}).get((ref.source, ref.stop, ref.pages), 0):
+            raise RuntimeError("cannot retire a ConvReplay Factor with own readers")
+        if any(
+            self._cache_refs[page] <= 1 and self._reader_refs[page]
+            for page in ref.pages
+        ):
+            raise RuntimeError("cannot retire a sole ConvReplay page with readers")
+
+    def _retire_pages(
+        self, ref: ReplaySSMConvReplayFactorRef
+    ) -> ReplaySSMConvReplayFactorRef:
         key = ref.source, ref.stop
         retired = self._replace(ref, lifecycle=ReplaySSMConvReplayLifecycle.RETIRED)
         freed_pages = 0
@@ -623,6 +729,7 @@ class ReplaySSMConvReplayFactorPool:
             freed_pages += 1
         self._available_pages += freed_pages
         self._refs[key] = retired
+        self._own_readers().pop((ref.source, ref.stop, ref.pages), None)
         if self._conv_windows is not None and ref.source_window is not None:
             self._conv_windows.release_borrower(ref.source_window)
         return retired
@@ -793,6 +900,115 @@ class ReplaySSMConvReplayPhysicalFactorPool(ReplaySSMConvReplayFactorPool):
     @property
     def capacity_bytes(self) -> int:
         return self.page_capacity * self.stored_bytes_per_page
+
+    def reserve_prefix(
+        self,
+        descriptor: ReplaySSMConvReplayFactorDescriptor,
+        *,
+        parent: ReplaySSMConvReplayFactorRef | None = None,
+        prefix_tokens: int = 0,
+    ) -> ReplaySSMConvReplayFactorRef:
+        """Reserve an implicit-zero-source chain over immutable prefix pages.
+
+        The caller verifies shared token content, including across namespaces.
+        Only complete prefix pages are shared; a partial page is copied before
+        the producer writes the suffix through page_slot/gate_slot. The caller
+        must mark_ready after capture and defer retirement while has_readers is
+        true, since readers are counted globally on shared pages.
+        """
+        if descriptor.source.token_length != 0:
+            raise ValueError("ConvReplay prefix reservation requires source zero")
+        if (
+            not isinstance(prefix_tokens, int)
+            or isinstance(prefix_tokens, bool)
+            or prefix_tokens < 0
+        ):
+            raise ValueError("ConvReplay prefix_tokens must be a non-negative integer")
+        if prefix_tokens > descriptor.token_length:
+            raise ValueError("ConvReplay prefix exceeds the new Factor length")
+        if parent is None:
+            if prefix_tokens:
+                raise ValueError("ConvReplay nonempty prefix requires a parent")
+        else:
+            self._validate(parent)
+            if parent.source.token_length != 0:
+                raise ValueError("ConvReplay prefix parent requires source zero")
+            if self._lifecycle(parent) not in (
+                ReplaySSMConvReplayLifecycle.READY,
+                ReplaySSMConvReplayLifecycle.RESTORING,
+                ReplaySSMConvReplayLifecycle.MATERIALIZING,
+                ReplaySSMConvReplayLifecycle.STATE_READY,
+            ):
+                raise RuntimeError("ConvReplay prefix parent payload is not ready")
+            if prefix_tokens > parent.token_length:
+                raise ValueError("ConvReplay prefix exceeds the parent Factor length")
+
+        key = descriptor.source, descriptor.stop
+        current = self._refs.get(key)
+        if (
+            current is not None
+            and current.lifecycle != ReplaySSMConvReplayLifecycle.RETIRED
+        ):
+            raise ValueError("ConvReplay Factor already exists")
+        shared_count, partial_tokens = divmod(prefix_tokens, ARM_C_PAGE_TOKENS)
+        shared_pages = parent.pages[:shared_count] if parent is not None else ()
+        new_count = descriptor.page_count - shared_count
+        counter_key = descriptor.source.namespace, descriptor.source.token_length
+        generation = self._generation_counters.get(counter_key, 0) + 1
+        new_pages = tuple(
+            ReplaySSMConvReplayPageId(
+                namespace=descriptor.source.namespace,
+                source_token_length=0,
+                page_index=index,
+                generation=generation,
+            )
+            for index in range(shared_count, descriptor.page_count)
+        )
+        ref = ReplaySSMConvReplayFactorRef(
+            pages=shared_pages + new_pages,
+            source=descriptor.source,
+            stop=descriptor.stop,
+            lifecycle=ReplaySSMConvReplayLifecycle.CAPTURED,
+        )
+        try:
+            if new_count:
+                allocation = self._allocate_page_slots(new_count)
+                if self._hot_arena is None:
+                    page_slots = gate_slots = allocation
+                else:
+                    page_slots, gate_slots = allocation
+                for page, slot, gate_slot in zip(
+                    new_pages, page_slots, gate_slots, strict=True
+                ):
+                    self._generations[page] = generation
+                    self._cache_refs[page] = 1
+                    self._reader_refs[page] = 0
+                    self._page_slots[page] = slot
+                    self._gate_slots[page] = gate_slot
+                if partial_tokens:
+                    parent_page = parent.pages[shared_count]
+                    child_page = new_pages[0]
+                    for tensor, slot_accessor in (
+                        (self.conv_inputs, self.page_slot),
+                        (self.factor_g, self.gate_slot),
+                        (self.factor_beta, self.gate_slot),
+                    ):
+                        tensor[slot_accessor(child_page), ..., :partial_tokens].copy_(
+                            tensor[slot_accessor(parent_page), ..., :partial_tokens]
+                        )
+                if shared_count == 0 and self._conv_windows is None:
+                    self.base_conv[self.gate_slot(new_pages[0])].zero_()
+        except Exception:
+            self._rollback_allocated_pages(new_pages)
+            raise
+
+        # Commit ownership only after allocation and partial-page copying succeed.
+        for page in shared_pages:
+            self._cache_refs[page] += 1
+        self._available_pages -= new_count
+        self._generation_counters[counter_key] = generation
+        self._refs[key] = ref
+        return ref
 
     @property
     def stored_bytes_per_page(self) -> int:
@@ -1031,11 +1247,17 @@ class ReplaySSMConvReplayPhysicalFactorPool(ReplaySSMConvReplayFactorPool):
                 page_count * self.spec.page_tokens,
             )[:, :, :length].contiguous()
 
-        base_conv = (
-            self._conv_windows.window(ref.source_window)
-            if self._conv_windows is not None and ref.source_window is not None
-            else gather_component(self.base_conv, "base_conv")
-        )
+        if self._conv_windows is not None and ref.source_window is not None:
+            base_conv = self._conv_windows.window(ref.source_window)
+        elif self._conv_windows is not None and ref.source.token_length == 0:
+            # Prefix reservations use the implicit zero State without a borrower.
+            base_conv = torch.zeros(
+                self.spec.component_shapes["base_conv"],
+                dtype=self.spec.conv_dtype,
+                device=self.device,
+            )
+        else:
+            base_conv = gather_component(self.base_conv, "base_conv")
 
         return ReplaySSMConvReplayGatheredPayload(
             conv_inputs=gather_component(self.conv_inputs, "conv_inputs"),

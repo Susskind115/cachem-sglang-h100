@@ -1732,6 +1732,10 @@ class Req(ReqDllmMixin):
             return
 
     def reset_for_retract(self):
+        custom = getattr(self.sampling_params, "custom_params", None)
+        if isinstance(custom, dict):
+            custom.pop("convreplay_restore_endpoint", None)
+            custom.pop("convreplay_restore_group", None)
         # Increment retraction count before resetting other state. We should not reset this
         # since we are tracking the total number of retractions for each request.
         self.retraction_count += 1
@@ -2183,6 +2187,8 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
     mamba_cow_src_indices: torch.Tensor = None
     mamba_cow_dst_indices: torch.Tensor = None
     mamba_clear_indices: torch.Tensor = None
+    # One-shot restore instructions owned by this prepared batch, keyed by rid.
+    convreplay_restore_tasks: Optional[dict[str, tuple[int, Optional[str]]]] = None
     mamba_recovery_state_indices: torch.Tensor = None
     mamba_recovery_factor_pages: torch.Tensor = None
     mamba_recovery_factor_lengths: torch.Tensor = None
@@ -2747,6 +2753,31 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
             self,
             self.model_config.vocab_size,
         )
+        self._collect_convreplay_restore_tasks(reqs)
+
+    def _collect_convreplay_restore_tasks(self, reqs):
+        tasks = {}
+        for req in reqs:
+            custom = req.sampling_params.custom_params
+            if not isinstance(custom, dict):
+                continue
+            endpoint = custom.get("convreplay_restore_endpoint")
+            if endpoint is None:
+                continue
+            if type(endpoint) is not int or endpoint < 0:
+                raise ValueError("ConvReplay restore endpoint must be a nonnegative integer")
+            if req.rid in tasks:
+                raise ValueError("Duplicate request in ConvReplay restore batch")
+            group = custom.get("convreplay_restore_group")
+            tasks[req.rid] = (endpoint, str(group) if group is not None else None)
+        self.convreplay_restore_tasks = tasks or None
+        # Like native COW/clear, transfer the intent to this batch without
+        # releasing its source lease. A continuation must not restore it again.
+        for req in reqs:
+            custom = req.sampling_params.custom_params
+            if isinstance(custom, dict):
+                custom.pop("convreplay_restore_endpoint", None)
+                custom.pop("convreplay_restore_group", None)
 
     def _mamba_radix_cache_v2_req_prepare_for_extend(
         self,
@@ -3550,6 +3581,7 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
 
     def prepare_for_decode(self):
         self.forward_mode = ForwardMode.DECODE
+        self.convreplay_restore_tasks = None
         server_args = get_server_args()
         # Decode embeds the last output token via embed_tokens; clear the stale
         # prefill-time tensor so it doesn't leak into ForwardBatch.
@@ -3661,6 +3693,7 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
             # Filter out all requests. Stale tensors are left as-is: is_empty()
             # keys off reqs, so callers drop the batch before a forward reads them.
             self.reqs = []
+            self.convreplay_restore_tasks = None
             self.return_hidden_states = False
             self.return_hidden_states_mode = CaptureHiddenMode.NULL
             return
@@ -3680,6 +3713,11 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
             self.encoder_lens_cpu = [self.encoder_lens_cpu[i] for i in keep_indices]
 
         self.reqs = [self.reqs[i] for i in keep_indices]
+        if self.convreplay_restore_tasks:
+            self.convreplay_restore_tasks = {
+                req.rid: self.convreplay_restore_tasks[req.rid]
+                for req in self.reqs if req.rid in self.convreplay_restore_tasks
+            } or None
         if self.multimodal_inputs is not None:
             self.multimodal_inputs = [self.multimodal_inputs[i] for i in keep_indices]
         self.req_pool_indices = self.req_pool_indices[keep_indices_device]
@@ -3734,6 +3772,10 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
             )
 
     def merge_batch(self, other: ScheduleBatch):
+        self.convreplay_restore_tasks = {
+            **(self.convreplay_restore_tasks or {}),
+            **(other.convreplay_restore_tasks or {}),
+        } or None
         # Penalizer orchestrator must be merged before Batch.reqs is merged. This is because
         # orchestrator.merge() depends on Batch.reqs during preparation of each penalizers, so it
         # needs to be called with pre-merged Batch.reqs.

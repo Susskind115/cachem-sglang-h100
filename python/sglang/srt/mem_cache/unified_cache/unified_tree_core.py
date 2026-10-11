@@ -1247,8 +1247,92 @@ class UnifiedTreeCore(UnifiedTreeCoreInterface):
                 self._build_backup_kv_action(state.target_node)
             )
 
+    def _maintenance_split_rejection(
+        self, node_id: NodeId, split_len: int
+    ) -> Optional[str]:
+        """Check the supported maintenance subset without touching tree state."""
+        if type(node_id) is not int or type(split_len) is not int:
+            return "node_id and split_len must be integers"
+        node = self._node_arena.get(node_id)
+        if node is None or node is self.root_node or node.parent is None:
+            return "node must be a live non-root node"
+        if (
+            node.key is None
+            or self._node_arena.get(node.parent.id) is not node.parent
+            or node.parent.children.get(node.key.child_key(self.page_size)) is not node
+        ):
+            return "node must be attached to its live parent"
+        if not 0 < split_len < len(node.key) or split_len % self.page_size:
+            return "split_len must be a page-aligned interior point of node.key"
+        full_value = node.component_data[BASE_COMPONENT_TYPE].value
+        if full_value is None or len(full_value) != len(node.key):
+            return "node must have Full device KV covering its key"
+        if any(
+            ct not in (ComponentType.FULL, ComponentType.MAMBA)
+            for ct in self.component_types
+        ):
+            return "only Full and Full+Mamba configurations are supported"
+        if self.is_eagle or self.has_ongoing_insert():
+            return "Eagle keys and ongoing inserts are not supported"
+        if (
+            node.write_through_pending_id is not None
+            or node.load_back_pending_id is not None
+        ):
+            return "in-flight write-through/load-back is not supported"
+        for cd in node.component_data:
+            if cd.lock_ref != 0 or cd.host_lock_ref != 0:
+                return "active device/host locks are not supported"
+            if cd.host_value is not None:
+                return "host data is not supported"
+        for ct in self.component_types:
+            can_split = getattr(
+                self.components_by_type[ct], "can_split_for_maintenance", None
+            )
+            if can_split is not None and not can_split(node):
+                return "component metadata requires ordinary split publication"
+            if ct == BASE_COMPONENT_TYPE:
+                continue
+            cd = node.component_data[ct]
+            if self.lru_lists[ct].in_list(node) != (cd.value is not None):
+                return "auxiliary device data must have a matching LRU entry"
+            if self.host_lru_lists[ct].in_list(node):
+                return "host LRU entries are not supported"
+        return None
+
+    def can_split_node_for_maintenance(
+        self, node_id: NodeId, split_len: int
+    ) -> bool:
+        """Pure check; neither acceptance nor rejection allocates or mutates.
+
+        split_len is relative to node.key. Only Full/Full+Mamba device nodes
+        without locks, host data, or in-flight operations are supported.
+        """
+        return self._maintenance_split_rejection(node_id, split_len) is None
+
+    def split_node_for_maintenance(
+        self, node_id: NodeId, split_len: int
+    ) -> tuple[NodeId, Optional[CacheAction | ComponentAction]]:
+        """Split without an access; validation failures leave the tree untouched.
+
+        Reuses component redistribution, keeping Mamba State and its existing
+        LRU/session partition on the child. The facade must consume the action.
+        """
+        rejection = self._maintenance_split_rejection(node_id, split_len)
+        if rejection is not None:
+            raise ValueError(f"Cannot split node for maintenance: {rejection}")
+        child = self.node_by_id(node_id)
+        parent, action = self._split_node(
+            child.key, child, split_len, preserve_recency=True
+        )
+        return parent.id, action
+
     def _split_node(
-        self, key: RadixKey, child: UnifiedTreeNode, split_len: int
+        self,
+        key: RadixKey,
+        child: UnifiedTreeNode,
+        split_len: int,
+        *,
+        preserve_recency: bool = False,
     ) -> tuple[UnifiedTreeNode, Optional[CacheAction | ComponentAction]]:
         new_node = self._new_node(priority=child.priority)
         new_node.children = {key[split_len:].child_key(self.page_size): child}
@@ -1256,10 +1340,13 @@ class UnifiedTreeCore(UnifiedTreeCoreInterface):
         new_node.key = child.key[:split_len]
         new_node.hit_count = child.hit_count
         new_node.creation_time = child.creation_time
+        if preserve_recency:
+            new_node.last_access_time = child.last_access_time
         # Split fragments stay on the anchor's root path for the ack's walk.
         new_node.load_back_pending_id = child.load_back_pending_id
 
-        self._for_each_component_lru(child, UnifiedLRUList.remove_node)
+        if not preserve_recency:
+            self._for_each_component_lru(child, UnifiedLRUList.remove_node)
 
         child.parent = new_node
         child.key = child.key[split_len:]
@@ -1283,13 +1370,14 @@ class UnifiedTreeCore(UnifiedTreeCoreInterface):
                 new_child_node_id=child.id,
             )
 
-        self._for_each_component_lru(
-            new_node, UnifiedLRUList.insert_mru, skip_existing=True
-        )
-        self._for_each_component_lru(
-            child, UnifiedLRUList.insert_mru, skip_existing=True
-        )
-        child.last_access_time = get_and_increase_time_counter()
+        if not preserve_recency:
+            self._for_each_component_lru(
+                new_node, UnifiedLRUList.insert_mru, skip_existing=True
+            )
+            self._for_each_component_lru(
+                child, UnifiedLRUList.insert_mru, skip_existing=True
+            )
+            child.last_access_time = get_and_increase_time_counter()
 
         self._update_evictable_leaf_sets(new_node)
         self._update_evictable_leaf_sets(child)

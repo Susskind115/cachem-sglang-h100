@@ -69,6 +69,7 @@ from sglang.srt.mem_cache.unified_cache.unified_tree_core import (  # noqa: F401
     UnifiedTreeNode,
 )
 from sglang.srt.mem_cache.unified_cache.components.mamba_component import (
+    _CONVREPLAY_LOGICAL_SPAN_DEPENDENCIES_KEY,
     _CONVREPLAY_LOGICAL_SPAN_KEY,
     _CONVREPLAY_SOURCE_STATES_KEY,
 )
@@ -129,6 +130,16 @@ def _node_prefix_length(node: UnifiedTreeNode) -> int:
         length += len(current.key)
         current = current.parent
     return length
+
+
+def _convreplay_logical_binding_key(binding: ConvReplayLogicalSpanBinding) -> tuple:
+    return (
+        binding.group,
+        binding.source,
+        binding.stop,
+        binding.generation,
+        binding.source_generation,
+    )
 
 
 class _OngoingWriteThrough(NamedTuple):
@@ -545,14 +556,20 @@ class UnifiedRadixCache(BasePrefixCache):
         return True
 
     def track_convreplay_logical_binding(self, metadata, binding):
-        key = binding.group, binding.source, binding.stop, binding.generation
+        key = _convreplay_logical_binding_key(binding)
+        metadata.setdefault(_CONVREPLAY_LOGICAL_SPAN_DEPENDENCIES_KEY, {})[key] = binding
         owners = self._convreplay_logical_binding_owners.setdefault(key, [])
         if not any(owner is metadata for owner in owners):
             owners.append(metadata)
 
     def unregister_convreplay_logical_span(self, binding):
-        key = binding.group, binding.source, binding.stop, binding.generation
+        key = _convreplay_logical_binding_key(binding)
         for metadata in self._convreplay_logical_binding_owners.pop(key, ()):
+            dependencies = metadata.get(_CONVREPLAY_LOGICAL_SPAN_DEPENDENCIES_KEY)
+            if dependencies is not None:
+                dependencies.pop(key, None)
+                if not dependencies:
+                    del metadata[_CONVREPLAY_LOGICAL_SPAN_DEPENDENCIES_KEY]
             if metadata.get(_CONVREPLAY_LOGICAL_SPAN_KEY) == binding:
                 del metadata[_CONVREPLAY_LOGICAL_SPAN_KEY]
 
@@ -621,6 +638,45 @@ class UnifiedRadixCache(BasePrefixCache):
             )
         return result
 
+    def can_split_node_for_maintenance(
+        self, node_id: NodeId, split_len: int
+    ) -> bool:
+        """Pure check for a split relative to node.key, without an access refresh.
+
+        Only Full/Full+Mamba configurations are supported: live Full device KV,
+        an aligned interior split, no locks/host data/in-flight write or load,
+        no ongoing insert, and no Eagle keys. SWA and backends without support
+        report False. Neither result allocates nodes, runs callbacks, or changes
+        keys, indices, accounting, timestamps, or LRU/session partitions.
+        """
+        can_split = getattr(self.tree_core, "can_split_node_for_maintenance", None)
+        return not self.disable and can_split is not None and can_split(
+            node_id, split_len
+        )
+
+    def split_node_for_maintenance(
+        self, node_id: NodeId, split_len: int
+    ) -> NodeId:
+        """Return the new prefix parent's NodeId, preserving access/LRU order.
+
+        Unsupported requests raise ValueError with the same no-effect guarantee
+        as the eligibility check. Component redistribution hooks still run;
+        endpoint State and its LRU/session partition remain on the child.
+        """
+        if not self.can_split_node_for_maintenance(node_id, split_len):
+            raise ValueError(
+                f"Unsupported maintenance split: node_id={node_id}, "
+                f"split_len={split_len}; requires a live unlocked Full device "
+                "node in Full/Full+Mamba, a page-aligned interior point, no "
+                "host/in-flight data, no ongoing insert, and no Eagle keys"
+            )
+        parent_id, action = self.tree_core.split_node_for_maintenance(
+            node_id, split_len
+        )
+        if action is not None:
+            self._apply_cache_actions([action])
+        return parent_id
+
     def evict_replayssm_factor_pages(self, num_pages: int) -> int:
         """Evict factor-owning Mamba nodes without conflating them with states."""
         if self.disable or num_pages <= 0 or not self.is_mamba_enabled:
@@ -681,16 +737,30 @@ class UnifiedRadixCache(BasePrefixCache):
         if not self.is_mamba_enabled:
             return
         metadata = node.component_data[ComponentType.MAMBA].metadata
-        binding = metadata.get(_CONVREPLAY_LOGICAL_SPAN_KEY)
+        bindings = dict(
+            metadata.get(_CONVREPLAY_LOGICAL_SPAN_DEPENDENCIES_KEY, {})
+        )
+        route = metadata.get(_CONVREPLAY_LOGICAL_SPAN_KEY)
+        if route is not None:
+            bindings.setdefault(_convreplay_logical_binding_key(route), route)
         source_states = metadata.get(_CONVREPLAY_SOURCE_STATES_KEY)
-        if binding is None and not source_states:
+        if not bindings and not source_states:
             return
         runtime = getattr(
             self.req_to_token_pool, "_convreplay_runtime_manager", None
         )
-        if runtime is not None:
-            if binding is not None:
+        for binding in tuple(bindings.values()):
+            key = _convreplay_logical_binding_key(binding)
+            if (key not in metadata.get(
+                _CONVREPLAY_LOGICAL_SPAN_DEPENDENCIES_KEY, {}
+            ) and metadata.get(_CONVREPLAY_LOGICAL_SPAN_KEY) != binding):
+                continue
+            self.unregister_convreplay_logical_span(binding)
+            if metadata.get(_CONVREPLAY_LOGICAL_SPAN_KEY) == binding:
+                del metadata[_CONVREPLAY_LOGICAL_SPAN_KEY]
+            if runtime is not None:
                 runtime.invalidate_logical_span(binding)
+        if runtime is not None:
             if source_states:
                 for source_binding in tuple(source_states.values()):
                     runtime.invalidate_source_state(source_binding)
@@ -1054,8 +1124,30 @@ class UnifiedRadixCache(BasePrefixCache):
         result = self.insert(insert_params)
         self._register_convreplay_req_spans(req, token_ids[:effective_cache_len])
 
-        # Match prefix
-        match_result = self.match_prefix(MatchPrefixParams(key=radix_key))
+        # A continuing request owns its live recurrent state. Match the KV just
+        # inserted for ownership/locking, independently of reusable checkpoints.
+        from sglang.srt.runtime_context import get_server_args
+
+        retain_chunk_kv = (
+            chunked
+            and insert_params.mamba_planner_managed
+            and getattr(get_server_args(), "convreplay_online_cache_budget", None)
+            is not None
+            and set(self.tree_components) == {ComponentType.FULL, ComponentType.MAMBA}
+            and page_aligned_len > 0
+        )
+        match_result = self.match_prefix(
+            MatchPrefixParams(
+                key=radix_key,
+                cow_mamba=False,
+                convreplay_restore_endpoint=page_aligned_len if retain_chunk_kv else None,
+            )
+        )
+        if retain_chunk_kv and (
+            not match_result.convreplay_restore_accepted
+            or len(match_result.device_indices) != page_aligned_len
+        ):
+            raise RuntimeError("Chunk continuation lost its inserted Full-KV prefix")
         new_indices = match_result.device_indices
         new_last_node = match_result.last_device_node
         new_prefix_len = result.prefix_len

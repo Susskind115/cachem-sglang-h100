@@ -1895,6 +1895,11 @@ class ServerArgs:
         "Use fixed-descriptor State/conv copy graphs for ConvReplay staging and publication (experimental).",
         NS("exec.mamba"),
     ] = False
+    enable_convreplay_ingress_overlap: A[
+        bool,
+        "Overlap request ingestion with ConvReplay execution, draining prior results before planning the next batch (experimental).",
+        NS("exec.mamba"),
+    ] = False
     enable_convreplay_online_planner: A[
         bool,
         "Discover ConvReplay plans from already arrived request prefixes.",
@@ -1913,6 +1918,16 @@ class ServerArgs:
     convreplay_online_state_only: A[
         bool,
         "Use the online ConvReplay planner for matched-prefix States without Factors.",
+        NS("exec.mamba"),
+    ] = False
+    convreplay_online_ab_cost_path: A[
+        Optional[str],
+        "Experimental online A/B interval planner: JSON with explicit B=1 bucket and restore costs.",
+        NS("exec.mamba"),
+    ] = None
+    convreplay_online_async_planner: A[
+        bool,
+        "Solve A/B layouts in one CPU process and publish plans at TP-consistent batch boundaries.",
         NS("exec.mamba"),
     ] = False
     convreplay_online_cache_budget: A[
@@ -1949,6 +1964,11 @@ class ServerArgs:
     convreplay_factor_pool_pages: A[
         int,
         "Per-rank Arm C shared-pool page capacity for graph-resident installation.",
+        NS("exec.mamba"),
+    ] = 0
+    convreplay_full_factor_token_capacity: A[
+        int,
+        "Opt-in continuous Factor coverage in the shared paged arena, with protected State quota.",
         NS("exec.mamba"),
     ] = 0
     convreplay_install_max_tokens: A[
@@ -4837,6 +4857,21 @@ class ServerArgs:
         self._apply_deepep_adjustments()
         self._apply_cuda_graph_disaggregation_roles()
         self._validate_cuda_graph_config()
+        if self.enable_convreplay_ingress_overlap and (
+            self.disable_overlap_schedule
+            or not self.enable_convreplay_install_graph
+            or not self.enable_prefill_gdn_graph
+            or not self.enable_prefill_state_capture_graph
+            or not self.enable_convreplay_restore_graph
+            or not self.enable_convreplay_transfer_graph
+            or not self.enable_convreplay_online_planner
+            or not self.convreplay_online_state_only
+            or self.convreplay_online_cache_budget is None
+        ):
+            raise ValueError(
+                "ConvReplay ingress overlap requires overlap scheduling, bounded "
+                "State-only planning and GDN/State-capture/restore/transfer graphs"
+            )
         if getattr(self, "enable_prefill_state_capture_graph", False) and (
             not self.enable_prefill_gdn_graph
             or not (
@@ -4903,7 +4938,10 @@ class ServerArgs:
             or self.quantization is not None
             or self.enable_deterministic_inference
             or self.enable_torch_compile
-            or not self.disable_overlap_schedule
+            or (
+                not self.disable_overlap_schedule
+                and not self.enable_convreplay_ingress_overlap
+            )
             or not self.enable_prefill_moe_padding_mask
             or self.enable_two_batch_overlap
             or self.enable_single_batch_overlap
@@ -6761,6 +6799,16 @@ class ServerArgs:
                     )
             if self.convreplay_online_min_join_tokens <= 0:
                 raise ValueError("--convreplay-online-min-join-tokens must be positive")
+            if self.convreplay_online_ab_cost_path is not None and not (
+                self.enable_convreplay_online_planner
+                and self.convreplay_online_cache_budget is not None
+                and self.convreplay_online_planner_policy == "unified"
+                and self.convreplay_online_global_allocator == "dp"
+                and os.path.isfile(self.convreplay_online_ab_cost_path)
+            ):
+                raise ValueError("A/B requires bounded online unified DP and an existing cost JSON")
+            if self.convreplay_online_async_planner and self.convreplay_online_ab_cost_path is None:
+                raise ValueError("Async planning requires --convreplay-online-ab-cost-path")
             if self.convreplay_runtime_plan_path and not os.path.isfile(
                 self.convreplay_runtime_plan_path
             ):
@@ -6799,7 +6847,10 @@ class ServerArgs:
                 or self.dp_size != 1
                 or self.pp_size != 1
                 or self.enable_dp_attention
-                or not self.disable_overlap_schedule
+                or (
+                    not self.disable_overlap_schedule
+                    and not self.enable_convreplay_ingress_overlap
+                )
                 or self.quantization is not None
                 or (self.linear_attn_prefill_backend or self.linear_attn_backend)
                 != "triton"
@@ -6851,9 +6902,24 @@ class ServerArgs:
                     "--convreplay-factor-pool-pages must hold at least one "
                     "maximum-length Arm C chain"
                 )
+            full_capacity = self.convreplay_full_factor_token_capacity
+            if full_capacity < 0 or full_capacity % 16:
+                raise ValueError("Full Factor token capacity must be a nonnegative multiple of 16")
+            if full_capacity and (
+                not self.enable_convreplay_online_planner
+                or not self.convreplay_online_state_only
+                or self.convreplay_online_cache_budget is None
+                or self.convreplay_online_cache_budget != self.convreplay_materialized_state_capacity
+                or self.convreplay_factor_pool_pages != full_capacity // 16
+            ):
+                raise ValueError(
+                    "Paged Full Factor requires State-only online planning, equal State budget/capacity, "
+                    "and factor-pool-pages equal to token-capacity/16"
+                )
         elif (
             self.convreplay_online_cache_budget is not None
             or self.convreplay_factor_pool_pages != 0
+            or self.convreplay_full_factor_token_capacity != 0
             or self.convreplay_install_max_tokens != 128
             or self.convreplay_restore_prewarm_max_tokens != 0
             or self.convreplay_runtime_plan_path is not None

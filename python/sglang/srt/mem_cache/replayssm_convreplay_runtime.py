@@ -512,6 +512,8 @@ class ReplaySSMConvReplayRuntimeManager:
         server_args = getattr(model_runner, "server_args", None)
         self._online_planner = (
             ConvReplayOnlinePlanner(
+                async_planning=getattr(server_args, "convreplay_online_async_planner", False),
+                ab_cost_path=getattr(server_args, "convreplay_online_ab_cost_path", None),
                 global_allocator=str(
                     getattr(server_args, "convreplay_online_global_allocator", "dp")
                 ),
@@ -556,6 +558,16 @@ class ReplaySSMConvReplayRuntimeManager:
         )
         self._group_access = {}
         self._group_access_tick = 0
+        self._async_worker = None
+        self._async_work = False
+        if self._online_planner is not None and self._online_planner.async_planning:
+            if model_runner.tp_group.rank_in_group == 0:
+                from sglang.srt.mem_cache.convreplay_async_planner import AsyncABWorker
+
+                self._async_worker = AsyncABWorker(
+                    self._online_planner._unified_planner.config,
+                    self._online_planner.ab_cost_path,
+                )
         self._planned_install_attempts = 0
         self._planned_install_attempts_by_group: dict[str, int] = {}
         self._planned_install_successes = 0
@@ -612,13 +624,17 @@ class ReplaySSMConvReplayRuntimeManager:
                 * int(server_args.convreplay_materialized_state_capacity)
             )
             bounded_budget = getattr(server_args, "convreplay_online_cache_budget", None)
-            if bounded_budget is not None:
+            full_factor_capacity = int(getattr(
+                server_args, "convreplay_full_factor_token_capacity", 0
+            ))
+            self._full_factor_token_capacity = full_factor_capacity
+            if bounded_budget is not None and not full_factor_capacity:
                 hot_frame_capacity = bounded_budget * state_hot_frame_count(spec)
             self.hot_arena = ReplaySSMConvReplayHotArena(
                 frame_capacity=hot_frame_capacity,
                 spec=spec,
                 device=cache.temporal.device,
-                protected_state_slots=0 if bounded_budget is not None else int(
+                protected_state_slots=0 if bounded_budget is not None and not full_factor_capacity else int(
                     server_args.convreplay_materialized_state_capacity
                 ),
             )
@@ -1321,6 +1337,11 @@ class ReplaySSMConvReplayRuntimeManager:
             native_depth=native_depth,
             runtimes=self.planner_inventory(),
         )
+        if self._online_planner._async_pending is not None:
+            if self._async_worker is not None:
+                self._async_worker.submit(self._online_planner._async_pending)
+            self._online_planner._async_pending = None
+            self._async_work = True
         planner_cpu_ms = (time.perf_counter()-planner_started)*1000
         if envelope is None:
             event = self._online_planner.last_event
@@ -1333,6 +1354,35 @@ class ReplaySSMConvReplayRuntimeManager:
                     planner_cpu_ms,
                 )
             return
+        self._apply_online_envelope(envelope, evidence=evidence, planner_cpu_ms=planner_cpu_ms)
+
+    def poll_async_plan(self):
+        if not self._async_work:
+            return
+        started = time.perf_counter()
+        packet = None
+        if self._async_worker is not None:
+            result = self._async_worker.advance()
+            packet = dict(result=result, active=self._async_worker.busy or self._async_worker.pending is not None,
+                          submitted=self._async_worker.submitted, replaced=self._async_worker.replaced)
+        # All ranks enter this boundary together. No CUDA collective or GPU metadata read is needed.
+        packet = self.model_runner.tp_group.broadcast_object(packet)
+        self._async_work = packet["active"]
+        planner = self._online_planner
+        planner.async_stats.update(submitted=packet["submitted"], replaced=packet["replaced"])
+        result = packet["result"]
+        if result is not None:
+            if "error" in result:
+                raise RuntimeError(result["error"])
+            envelope = planner.accept_async(result)
+            if envelope is not None:
+                self._apply_online_envelope(envelope, planner_cpu_ms=0.0)
+            logger.info("ConvReplay async result revision=%d accepted=%s age_requests=%d solve_ms=%.4f cpu_ms=%.4f",
+                        result["revision"], envelope is not None,
+                        planner._async_observed-result["observed"], result["solve_ms"], result["cpu_ms"])
+        planner.async_stats["main_ms"] += (time.perf_counter()-started)*1000
+
+    def _apply_online_envelope(self, envelope, *, evidence=None, planner_cpu_ms=0.0):
         self._runtime_plan_catalog.apply(envelope)
         transition = self._get_state_transition()
         if transition is not None:
@@ -1433,7 +1483,10 @@ class ReplaySSMConvReplayRuntimeManager:
                 self._online_planner.budget_state_equivalents,
                 detach=self._detach_state_install,
                 release=self._release_state_install,
-                extra_units=self._factor_resource_units,
+                # Continuous coverage has its own page quota in the same arena.
+                # Do not subtract that quota from the bounded State-only plan.
+                extra_units=(lambda: 0) if getattr(self, "_full_factor_token_capacity", 0)
+                else self._factor_resource_units,
                 waiting_groups=lambda: (
                     self._factor_transition.pending_groups()
                     if self._factor_transition
@@ -2465,6 +2518,10 @@ class ReplaySSMConvReplayRuntimeManager:
             raise RuntimeError("cannot flush during a pending ConvReplay install")
         if self._active_route_leases:
             raise RuntimeError("cannot flush while ConvReplay routes have readers")
+        if self._online_planner is not None and self._online_planner.async_planning:
+            self._online_planner.invalidate_async()
+            if self._async_worker is not None:
+                self._async_worker.clear_pending()
         if self._factor_transition is not None:
             for route, record in tuple(self._factors.items()):
                 self._factor_transition.retire(route, record)
@@ -2880,6 +2937,8 @@ class ReplaySSMConvReplayRuntimeManager:
         finally:
             for rid in getattr(forward_batch, "rids", ()):
                 self.release_route_lease(rid)
+            forward_batch.convreplay_restore_endpoints = None
+            forward_batch.convreplay_restore_groups = None
 
     def _restore_impl(self, forward_batch) -> None:
         endpoints = forward_batch.convreplay_restore_endpoints
