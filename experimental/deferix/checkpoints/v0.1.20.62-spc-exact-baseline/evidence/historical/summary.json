@@ -1,0 +1,547 @@
+{
+  "status": "completed",
+  "runs": [
+    {
+      "arm": "baseline",
+      "folder": "coverage_summary_plain_r1_baseline1",
+      "command": [
+        "/home/wuhang/miniconda3/envs/cachem/bin/python",
+        "-B",
+        "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/run_focused_tail.py",
+        "--management",
+        "--no-observer",
+        "--tag",
+        "coverage_summary_plain_r1_baseline1",
+        "--tree-facts",
+        "on",
+        "--coverage-summary",
+        "off"
+      ],
+      "metrics": {
+        "requests": 132,
+        "ttft_ms": {
+          "n": 132,
+          "mean": 147.80546068813595,
+          "p50": 117.40660201758146,
+          "p99": 516.6741339489818,
+          "max": 652.5294941384345
+        },
+        "completion_window_s": 17.756701496895403,
+        "completion_rps": 7.43381308871352,
+        "slo_ms": 500,
+        "slo_passed": 130,
+        "slo_goodput_rps": 7.321179557066346,
+        "active_tokens": {
+          "n": 132,
+          "mean": 628.189393939394,
+          "p50": 64.0,
+          "p99": 8222,
+          "max": 9523
+        },
+        "active_token_total": 82921,
+        "prompt_token_total": 791129,
+        "cached_token_total": 708208,
+        "send_lag_ms": {
+          "n": 132,
+          "mean": 1.0326055809287915,
+          "p50": 0.932386572233046,
+          "p99": 3.8997338304751494,
+          "max": 4.550817054497003
+        }
+      }
+    },
+    {
+      "arm": "candidate",
+      "folder": "coverage_summary_plain_r1_candidate1",
+      "command": [
+        "/home/wuhang/miniconda3/envs/cachem/bin/python",
+        "-B",
+        "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/run_focused_tail.py",
+        "--management",
+        "--no-observer",
+        "--tag",
+        "coverage_summary_plain_r1_candidate1",
+        "--tree-facts",
+        "on",
+        "--coverage-summary",
+        "on"
+      ],
+      "metrics": {
+        "requests": 132,
+        "ttft_ms": {
+          "n": 132,
+          "mean": 144.93330150920278,
+          "p50": 112.88282496389002,
+          "p99": 529.2043089866638,
+          "max": 664.2112119589001
+        },
+        "completion_window_s": 17.743041504872963,
+        "completion_rps": 7.439536224031682,
+        "slo_ms": 500,
+        "slo_passed": 130,
+        "slo_goodput_rps": 7.32681597821302,
+        "active_tokens": {
+          "n": 132,
+          "mean": 628.189393939394,
+          "p50": 64.0,
+          "p99": 8222,
+          "max": 9523
+        },
+        "active_token_total": 82921,
+        "prompt_token_total": 791129,
+        "cached_token_total": 708208,
+        "send_lag_ms": {
+          "n": 132,
+          "mean": 0.950537278669378,
+          "p50": 0.8258991929912529,
+          "p99": 3.46098593881905,
+          "max": 4.842532860346971
+        }
+      }
+    },
+    {
+      "arm": "candidate",
+      "folder": "coverage_summary_plain_r1_candidate2",
+      "command": [
+        "/home/wuhang/miniconda3/envs/cachem/bin/python",
+        "-B",
+        "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/run_focused_tail.py",
+        "--management",
+        "--no-observer",
+        "--tag",
+        "coverage_summary_plain_r1_candidate2",
+        "--tree-facts",
+        "on",
+        "--coverage-summary",
+        "on"
+      ],
+      "metrics": {
+        "requests": 132,
+        "ttft_ms": {
+          "n": 132,
+          "mean": 134.89372429621378,
+          "p50": 110.76527158729732,
+          "p99": 517.9797969758511,
+          "max": 652.5942902080715
+        },
+        "completion_window_s": 17.755111383041367,
+        "completion_rps": 7.4344788468113245,
+        "slo_ms": 500,
+        "slo_passed": 130,
+        "slo_goodput_rps": 7.321835227920244,
+        "active_tokens": {
+          "n": 132,
+          "mean": 628.189393939394,
+          "p50": 64.0,
+          "p99": 8222,
+          "max": 9523
+        },
+        "active_token_total": 82921,
+        "prompt_token_total": 791129,
+        "cached_token_total": 708208,
+        "send_lag_ms": {
+          "n": 132,
+          "mean": 0.8126481647289665,
+          "p50": 0.7609777190782374,
+          "p99": 2.937506050603389,
+          "max": 3.7856917513989785
+        }
+      }
+    },
+    {
+      "arm": "baseline",
+      "folder": "coverage_summary_plain_r1_baseline2",
+      "command": [
+        "/home/wuhang/miniconda3/envs/cachem/bin/python",
+        "-B",
+        "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/run_focused_tail.py",
+        "--management",
+        "--no-observer",
+        "--tag",
+        "coverage_summary_plain_r1_baseline2",
+        "--tree-facts",
+        "on",
+        "--coverage-summary",
+        "off"
+      ],
+      "metrics": {
+        "requests": 132,
+        "ttft_ms": {
+          "n": 132,
+          "mean": 156.1443824567973,
+          "p50": 127.23626988008618,
+          "p99": 508.3599188365042,
+          "max": 622.1160411369056
+        },
+        "completion_window_s": 17.748816054081544,
+        "completion_rps": 7.43711578269724,
+        "slo_ms": 500,
+        "slo_passed": 130,
+        "slo_goodput_rps": 7.32443221023213,
+        "active_tokens": {
+          "n": 132,
+          "mean": 628.189393939394,
+          "p50": 64.0,
+          "p99": 8222,
+          "max": 9523
+        },
+        "active_token_total": 82921,
+        "prompt_token_total": 791129,
+        "cached_token_total": 708208,
+        "send_lag_ms": {
+          "n": 132,
+          "mean": 0.8690286342503049,
+          "p50": 0.7541282286003259,
+          "p99": 3.1100980516391985,
+          "max": 5.131849847965775
+        }
+      }
+    },
+    {
+      "arm": "baseline",
+      "folder": "coverage_summary_plain_r1_baseline3",
+      "command": [
+        "/home/wuhang/miniconda3/envs/cachem/bin/python",
+        "-B",
+        "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/run_focused_tail.py",
+        "--management",
+        "--no-observer",
+        "--tag",
+        "coverage_summary_plain_r1_baseline3",
+        "--tree-facts",
+        "on",
+        "--coverage-summary",
+        "off"
+      ],
+      "metrics": {
+        "requests": 132,
+        "ttft_ms": {
+          "n": 132,
+          "mean": 141.00270676003262,
+          "p50": 110.79503793735057,
+          "p99": 523.7635420635343,
+          "max": 660.7446349225938
+        },
+        "completion_window_s": 17.74576824088581,
+        "completion_rps": 7.438393097903492,
+        "slo_ms": 500,
+        "slo_passed": 130,
+        "slo_goodput_rps": 7.325690172177682,
+        "active_tokens": {
+          "n": 132,
+          "mean": 628.189393939394,
+          "p50": 64.0,
+          "p99": 8222,
+          "max": 9523
+        },
+        "active_token_total": 82921,
+        "prompt_token_total": 791129,
+        "cached_token_total": 708208,
+        "send_lag_ms": {
+          "n": 132,
+          "mean": 0.9927548982595006,
+          "p50": 0.9176677642281916,
+          "p99": 4.163618995608687,
+          "max": 5.175103727959929
+        }
+      }
+    },
+    {
+      "arm": "candidate",
+      "folder": "coverage_summary_plain_r1_candidate3",
+      "command": [
+        "/home/wuhang/miniconda3/envs/cachem/bin/python",
+        "-B",
+        "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/run_focused_tail.py",
+        "--management",
+        "--no-observer",
+        "--tag",
+        "coverage_summary_plain_r1_candidate3",
+        "--tree-facts",
+        "on",
+        "--coverage-summary",
+        "on"
+      ],
+      "metrics": {
+        "requests": 132,
+        "ttft_ms": {
+          "n": 132,
+          "mean": 134.9056083338589,
+          "p50": 110.79342046286911,
+          "p99": 519.7885751258582,
+          "max": 653.5709560848773
+        },
+        "completion_window_s": 17.744885836960748,
+        "completion_rps": 7.438762988548382,
+        "slo_ms": 500,
+        "slo_passed": 130,
+        "slo_goodput_rps": 7.326054458418862,
+        "active_tokens": {
+          "n": 132,
+          "mean": 628.189393939394,
+          "p50": 64.0,
+          "p99": 8222,
+          "max": 9523
+        },
+        "active_token_total": 82921,
+        "prompt_token_total": 791129,
+        "cached_token_total": 708208,
+        "send_lag_ms": {
+          "n": 132,
+          "mean": 0.9324106634168063,
+          "p50": 0.8180466613953996,
+          "p99": 4.063140931339859,
+          "max": 4.334232831605611
+        }
+      }
+    }
+  ],
+  "aggregates": {
+    "baseline": {
+      "requests": 396,
+      "ttft_ms": {
+        "n": 396,
+        "mean": 148.31751663498864,
+        "p50": 118.23485663626343,
+        "p99": 516.6741339489818,
+        "max": 660.7446349225938
+      },
+      "completion_window_s": 53.251285791862756,
+      "completion_rps": 7.436440155601128,
+      "slo_ms": 500,
+      "slo_passed": 390,
+      "slo_goodput_rps": 7.323766819910202,
+      "active_token_total": 248763,
+      "send_lag_ms": {
+        "n": 396,
+        "mean": 0.964796371146199,
+        "p50": 0.8833824159713011,
+        "p99": 3.8997338304751494,
+        "max": 5.175103727959929
+      },
+      "round_means": [
+        147.80546068813595,
+        156.1443824567973,
+        141.00270676003262
+      ],
+      "round_mean_variability_ms": {
+        "minimum": 141.00270676003262,
+        "maximum": 156.1443824567973,
+        "range": 15.141675696764679,
+        "population_stddev": 6.192158304179511,
+        "sample_stddev": 7.583814125888696
+      }
+    },
+    "candidate": {
+      "requests": 396,
+      "ttft_ms": {
+        "n": 396,
+        "mean": 138.2442113797585,
+        "p50": 111.19525856338441,
+        "p99": 519.7885751258582,
+        "max": 664.2112119589001
+      },
+      "completion_window_s": 53.24303872487508,
+      "completion_rps": 7.437592021114101,
+      "slo_ms": 500,
+      "slo_passed": 390,
+      "slo_goodput_rps": 7.324901232915403,
+      "active_token_total": 248763,
+      "send_lag_ms": {
+        "n": 396,
+        "mean": 0.8985320356050502,
+        "p50": 0.7931591158154561,
+        "p99": 3.46098593881905,
+        "max": 4.842532860346971
+      },
+      "round_means": [
+        144.93330150920278,
+        134.89372429621378,
+        134.9056083338589
+      ],
+      "round_mean_variability_ms": {
+        "minimum": 134.89372429621378,
+        "maximum": 144.93330150920278,
+        "range": 10.039577212989002,
+        "population_stddev": 4.729903478751582,
+        "sample_stddev": 5.792925027778235
+      }
+    }
+  },
+  "references": {
+    "SPC State-only (historical, one run)": {
+      "requests": 132,
+      "ttft_ms": {
+        "mean": 197.6067929080631,
+        "p50": 152.72306196857244,
+        "p99": 513.2487539667636,
+        "max": 632.0325818378478
+      },
+      "completion_window_s": 17.70557838305831,
+      "slo_goodput_rps": 7.229359992129801,
+      "active_token_total": 325529,
+      "round_means": [
+        197.6067929080631
+      ]
+    },
+    "Previous Deferix 8K (historical, two runs)": {
+      "requests": 264,
+      "ttft_ms": {
+        "mean": 168.53513490412186,
+        "p50": 135.8579589286819,
+        "p99": 531.2778200022876,
+        "max": 699.0805820096284
+      },
+      "completion_window_s": 35.52338207606226,
+      "slo_goodput_rps": 7.290972448665843,
+      "active_token_total": 164006,
+      "round_means": [
+        146.5264363919921,
+        190.54383341625163
+      ]
+    },
+    "Previous AR32 historical3": {
+      "requests": 396,
+      "ttft_ms": {
+        "n": 396,
+        "mean": 156.9978970448684,
+        "p50": 126.97157904040068,
+        "p99": 543.9814841374755,
+        "max": 706.675763009116
+      },
+      "completion_window_s": 53.23720426578075,
+      "completion_rps": 7.438407133909861,
+      "slo_ms": 500,
+      "slo_passed": 389,
+      "slo_goodput_rps": 7.3069201391185254,
+      "active_token_total": 249824,
+      "send_lag_ms": {
+        "n": 396,
+        "mean": 0.9457079072225779,
+        "p50": 0.8899650484730515,
+        "p99": 2.9608990110325806,
+        "max": 4.52609296538764
+      },
+      "round_means": [
+        132.86607427466097,
+        174.97181146984187,
+        163.1558053901024
+      ],
+      "round_mean_variability_ms": {
+        "minimum": 132.86607427466097,
+        "maximum": 174.97181146984187,
+        "range": 42.10573719518089,
+        "population_stddev": 17.732515380483704,
+        "sample_stddev": 21.717807269119888
+      }
+    },
+    "Previous tree facts historical3": {
+      "requests": 396,
+      "ttft_ms": {
+        "n": 396,
+        "mean": 144.01805357280836,
+        "p50": 111.51657288428396,
+        "p99": 519.589815987274,
+        "max": 659.8999579437077
+      },
+      "completion_window_s": 53.24283432099037,
+      "completion_rps": 7.437620574678565,
+      "slo_ms": 500,
+      "slo_passed": 390,
+      "slo_goodput_rps": 7.324929353850102,
+      "active_token_total": 248763,
+      "send_lag_ms": {
+        "n": 396,
+        "mean": 0.9430980691447982,
+        "p50": 0.8474999612579914,
+        "p99": 4.285933081792592,
+        "max": 5.215958986663161
+      },
+      "round_means": [
+        136.37133494943777,
+        146.61687545682952,
+        149.0659503121578
+      ],
+      "round_mean_variability_ms": {
+        "minimum": 136.37133494943777,
+        "maximum": 149.0659503121578,
+        "range": 12.694615362720043,
+        "population_stddev": 5.498710223952666,
+        "sample_stddev": 6.734517146054524
+      }
+    },
+    "Previous tree facts remeasured3": {
+      "requests": 396,
+      "ttft_ms": {
+        "n": 396,
+        "mean": 148.31751663498864,
+        "p50": 118.23485663626343,
+        "p99": 516.6741339489818,
+        "max": 660.7446349225938
+      },
+      "completion_window_s": 53.251285791862756,
+      "completion_rps": 7.436440155601128,
+      "slo_ms": 500,
+      "slo_passed": 390,
+      "slo_goodput_rps": 7.323766819910202,
+      "active_token_total": 248763,
+      "send_lag_ms": {
+        "n": 396,
+        "mean": 0.964796371146199,
+        "p50": 0.8833824159713011,
+        "p99": 3.8997338304751494,
+        "max": 5.175103727959929
+      },
+      "round_means": [
+        147.80546068813595,
+        156.1443824567973,
+        141.00270676003262
+      ],
+      "round_mean_variability_ms": {
+        "minimum": 141.00270676003262,
+        "maximum": 156.1443824567973,
+        "range": 15.141675696764679,
+        "population_stddev": 6.192158304179511,
+        "sample_stddev": 7.583814125888696
+      }
+    }
+  },
+  "descriptive_changes": {
+    "SPC State-only (historical, one run)": {
+      "mean_ttft_reduction_pct": 30.04075955826233,
+      "p50_ttft_reduction_pct": 27.191573341905407,
+      "p99_ttft_reduction_pct": -1.2742010786290336,
+      "goodput_increase_pct": 1.3215725996438499
+    },
+    "Previous Deferix 8K (historical, two runs)": {
+      "mean_ttft_reduction_pct": 17.973061546837464,
+      "p50_ttft_reduction_pct": 18.153298165066712,
+      "p99_ttft_reduction_pct": 2.1625681411619913,
+      "goodput_increase_pct": 0.46535334605151135
+    },
+    "Previous AR32 historical3": {
+      "mean_ttft_reduction_pct": 11.945182717797998,
+      "p50_ttft_reduction_pct": 12.42508016065269,
+      "p99_ttft_reduction_pct": 4.447377294463806,
+      "goodput_increase_pct": 0.24608307542071106
+    },
+    "Previous tree facts historical3": {
+      "mean_ttft_reduction_pct": 4.00911000378914,
+      "p50_ttft_reduction_pct": 0.28813145220393244,
+      "p99_ttft_reduction_pct": -0.03825308588978338,
+      "goodput_increase_pct": -0.00038390724798054165
+    },
+    "Previous tree facts remeasured3": {
+      "mean_ttft_reduction_pct": 6.791716503736156,
+      "p50_ttft_reduction_pct": 5.953910947374485,
+      "p99_ttft_reduction_pct": -0.6027863545388756,
+      "goodput_increase_pct": 0.015489474652818913
+    }
+  },
+  "corresponding_round_token_mismatches": [
+    0,
+    0,
+    0
+  ],
+  "limits": "Three runs per arm on one fixed workload. Small sample, asynchronous planner timing can alter routes/batches. No universal speedup claim."
+}

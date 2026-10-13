@@ -1,0 +1,14 @@
+{
+  "argv": [
+    "/home/wuhang/miniconda3/envs/cachem/bin/python",
+    "-B",
+    "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/run_spc_execution_replay.py",
+    "--child",
+    "--tag",
+    "spc_execution_replay_r1_legacy_r3",
+    "--parent",
+    "spc_execution_replay_r1",
+    "--mode",
+    "legacy"
+  ]
+}

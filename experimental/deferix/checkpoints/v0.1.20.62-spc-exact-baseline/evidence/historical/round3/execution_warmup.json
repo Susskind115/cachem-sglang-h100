@@ -1,0 +1,738 @@
+{
+  "shapes": [
+    [
+      1,
+      1024
+    ],
+    [
+      1,
+      128
+    ],
+    [
+      2,
+      128
+    ],
+    [
+      3,
+      128
+    ],
+    [
+      4,
+      128
+    ],
+    [
+      5,
+      128
+    ],
+    [
+      6,
+      128
+    ],
+    [
+      7,
+      128
+    ],
+    [
+      8,
+      128
+    ]
+  ],
+  "synthetic_input": true,
+  "observation_disabled": true,
+  "cache_flush_follows": true,
+  "rows": [
+    {
+      "batch": 1,
+      "tokens_per_request": 1024,
+      "wall_ms": 79.04207613319159,
+      "response_metadata": [
+        {
+          "id": "warm_exec_0_0",
+          "finish_reason": {
+            "type": "length",
+            "length": 1
+          },
+          "prompt_tokens": 1024,
+          "weight_version": "default",
+          "num_retractions": 0,
+          "reasoning_tokens": 0,
+          "completion_tokens": 1,
+          "cached_tokens": 0,
+          "cached_tokens_details": null,
+          "dp_rank": null,
+          "e2e_latency": 0.07308969902805984,
+          "response_sent_to_client_ts": 1791809727.8616784
+        }
+      ]
+    },
+    {
+      "batch": 1,
+      "tokens_per_request": 128,
+      "wall_ms": 29.262157855555415,
+      "response_metadata": [
+        {
+          "id": "warm_exec_1_0",
+          "finish_reason": {
+            "type": "length",
+            "length": 1
+          },
+          "prompt_tokens": 128,
+          "weight_version": "default",
+          "num_retractions": 0,
+          "reasoning_tokens": 0,
+          "completion_tokens": 1,
+          "cached_tokens": 0,
+          "cached_tokens_details": null,
+          "dp_rank": null,
+          "e2e_latency": 0.024984107119962573,
+          "response_sent_to_client_ts": 1791809727.8913975
+        }
+      ]
+    },
+    {
+      "batch": 2,
+      "tokens_per_request": 128,
+      "wall_ms": 53.90239390544593,
+      "response_metadata": [
+        {
+          "id": "warm_exec_2_0",
+          "finish_reason": {
+            "type": "length",
+            "length": 1
+          },
+          "prompt_tokens": 128,
+          "weight_version": "default",
+          "num_retractions": 0,
+          "reasoning_tokens": 0,
+          "completion_tokens": 1,
+          "cached_tokens": 0,
+          "cached_tokens_details": null,
+          "dp_rank": null,
+          "e2e_latency": 0.04682033299468458,
+          "response_sent_to_client_ts": 1791809727.9431772
+        },
+        {
+          "id": "warm_exec_2_1",
+          "finish_reason": {
+            "type": "length",
+            "length": 1
+          },
+          "prompt_tokens": 128,
+          "weight_version": "default",
+          "num_retractions": 0,
+          "reasoning_tokens": 0,
+          "completion_tokens": 1,
+          "cached_tokens": 0,
+          "cached_tokens_details": null,
+          "dp_rank": null,
+          "e2e_latency": 0.04681572783738375,
+          "response_sent_to_client_ts": 1791809727.9432073
+        }
+      ]
+    },
+    {
+      "batch": 3,
+      "tokens_per_request": 128,
+      "wall_ms": 42.70935384556651,
+      "response_metadata": [
+        {
+          "id": "warm_exec_3_0",
+          "finish_reason": {
+            "type": "length",
+            "length": 1
+          },
+          "prompt_tokens": 128,
+          "weight_version": "default",
+          "num_retractions": 0,
+          "reasoning_tokens": 0,
+          "completion_tokens": 1,
+          "cached_tokens": 0,
+          "cached_tokens_details": null,
+          "dp_rank": null,
+          "e2e_latency": 0.03796669305302203,
+          "response_sent_to_client_ts": 1791809727.9882405
+        },
+        {
+          "id": "warm_exec_3_1",
+          "finish_reason": {
+            "type": "length",
+            "length": 1
+          },
+          "prompt_tokens": 128,
+          "weight_version": "default",
+          "num_retractions": 0,
+          "reasoning_tokens": 0,
+          "completion_tokens": 1,
+          "cached_tokens": 0,
+          "cached_tokens_details": null,
+          "dp_rank": null,
+          "e2e_latency": 0.03797333803959191,
+          "response_sent_to_client_ts": 1791809727.9882658
+        },
+        {
+          "id": "warm_exec_3_2",
+          "finish_reason": {
+            "type": "length",
+            "length": 1
+          },
+          "prompt_tokens": 128,
+          "weight_version": "default",
+          "num_retractions": 0,
+          "reasoning_tokens": 0,
+          "completion_tokens": 1,
+          "cached_tokens": 0,
+          "cached_tokens_details": null,
+          "dp_rank": null,
+          "e2e_latency": 0.037977457977831364,
+          "response_sent_to_client_ts": 1791809727.9882784
+        }
+      ]
+    },
+    {
+      "batch": 4,
+      "tokens_per_request": 128,
+      "wall_ms": 43.20187191478908,
+      "response_metadata": [
+        {
+          "id": "warm_exec_4_0",
+          "finish_reason": {
+            "type": "length",
+            "length": 1
+          },
+          "prompt_tokens": 128,
+          "weight_version": "default",
+          "num_retractions": 0,
+          "reasoning_tokens": 0,
+          "completion_tokens": 1,
+          "cached_tokens": 0,
+          "cached_tokens_details": null,
+          "dp_rank": null,
+          "e2e_latency": 0.03864226094447076,
+          "response_sent_to_client_ts": 1791809728.031642
+        },
+        {
+          "id": "warm_exec_4_1",
+          "finish_reason": {
+            "type": "length",
+            "length": 1
+          },
+          "prompt_tokens": 128,
+          "weight_version": "default",
+          "num_retractions": 0,
+          "reasoning_tokens": 0,
+          "completion_tokens": 1,
+          "cached_tokens": 0,
+          "cached_tokens_details": null,
+          "dp_rank": null,
+          "e2e_latency": 0.03865272109396756,
+          "response_sent_to_client_ts": 1791809728.0316672
+        },
+        {
+          "id": "warm_exec_4_2",
+          "finish_reason": {
+            "type": "length",
+            "length": 1
+          },
+          "prompt_tokens": 128,
+          "weight_version": "default",
+          "num_retractions": 0,
+          "reasoning_tokens": 0,
+          "completion_tokens": 1,
+          "cached_tokens": 0,
+          "cached_tokens_details": null,
+          "dp_rank": null,
+          "e2e_latency": 0.03865469200536609,
+          "response_sent_to_client_ts": 1791809728.0316813
+        },
+        {
+          "id": "warm_exec_4_3",
+          "finish_reason": {
+            "type": "length",
+            "length": 1
+          },
+          "prompt_tokens": 128,
+          "weight_version": "default",
+          "num_retractions": 0,
+          "reasoning_tokens": 0,
+          "completion_tokens": 1,
+          "cached_tokens": 0,
+          "cached_tokens_details": null,
+          "dp_rank": null,
+          "e2e_latency": 0.03865390503779054,
+          "response_sent_to_client_ts": 1791809728.0316932
+        }
+      ]
+    },
+    {
+      "batch": 5,
+      "tokens_per_request": 128,
+      "wall_ms": 51.49729200638831,
+      "response_metadata": [
+        {
+          "id": "warm_exec_5_0",
+          "finish_reason": {
+            "type": "length",
+            "length": 1
+          },
+          "prompt_tokens": 128,
+          "weight_version": "default",
+          "num_retractions": 0,
+          "reasoning_tokens": 0,
+          "completion_tokens": 1,
+          "cached_tokens": 0,
+          "cached_tokens_details": null,
+          "dp_rank": null,
+          "e2e_latency": 0.046865155920386314,
+          "response_sent_to_client_ts": 1791809728.0832565
+        },
+        {
+          "id": "warm_exec_5_1",
+          "finish_reason": {
+            "type": "length",
+            "length": 1
+          },
+          "prompt_tokens": 128,
+          "weight_version": "default",
+          "num_retractions": 0,
+          "reasoning_tokens": 0,
+          "completion_tokens": 1,
+          "cached_tokens": 0,
+          "cached_tokens_details": null,
+          "dp_rank": null,
+          "e2e_latency": 0.04687273083254695,
+          "response_sent_to_client_ts": 1791809728.0832808
+        },
+        {
+          "id": "warm_exec_5_2",
+          "finish_reason": {
+            "type": "length",
+            "length": 1
+          },
+          "prompt_tokens": 128,
+          "weight_version": "default",
+          "num_retractions": 0,
+          "reasoning_tokens": 0,
+          "completion_tokens": 1,
+          "cached_tokens": 0,
+          "cached_tokens_details": null,
+          "dp_rank": null,
+          "e2e_latency": 0.04687577090226114,
+          "response_sent_to_client_ts": 1791809728.0832927
+        },
+        {
+          "id": "warm_exec_5_3",
+          "finish_reason": {
+            "type": "length",
+            "length": 1
+          },
+          "prompt_tokens": 128,
+          "weight_version": "default",
+          "num_retractions": 0,
+          "reasoning_tokens": 0,
+          "completion_tokens": 1,
+          "cached_tokens": 0,
+          "cached_tokens_details": null,
+          "dp_rank": null,
+          "e2e_latency": 0.04687549499794841,
+          "response_sent_to_client_ts": 1791809728.0833051
+        },
+        {
+          "id": "warm_exec_5_4",
+          "finish_reason": {
+            "type": "length",
+            "length": 1
+          },
+          "prompt_tokens": 128,
+          "weight_version": "default",
+          "num_retractions": 0,
+          "reasoning_tokens": 0,
+          "completion_tokens": 1,
+          "cached_tokens": 0,
+          "cached_tokens_details": null,
+          "dp_rank": null,
+          "e2e_latency": 0.046872145030647516,
+          "response_sent_to_client_ts": 1791809728.0833151
+        }
+      ]
+    },
+    {
+      "batch": 6,
+      "tokens_per_request": 128,
+      "wall_ms": 50.32517691142857,
+      "response_metadata": [
+        {
+          "id": "warm_exec_6_0",
+          "finish_reason": {
+            "type": "length",
+            "length": 1
+          },
+          "prompt_tokens": 128,
+          "weight_version": "default",
+          "num_retractions": 0,
+          "reasoning_tokens": 0,
+          "completion_tokens": 1,
+          "cached_tokens": 0,
+          "cached_tokens_details": null,
+          "dp_rank": null,
+          "e2e_latency": 0.045412307837978005,
+          "response_sent_to_client_ts": 1791809728.1338217
+        },
+        {
+          "id": "warm_exec_6_1",
+          "finish_reason": {
+            "type": "length",
+            "length": 1
+          },
+          "prompt_tokens": 128,
+          "weight_version": "default",
+          "num_retractions": 0,
+          "reasoning_tokens": 0,
+          "completion_tokens": 1,
+          "cached_tokens": 0,
+          "cached_tokens_details": null,
+          "dp_rank": null,
+          "e2e_latency": 0.04541960312053561,
+          "response_sent_to_client_ts": 1791809728.1338477
+        },
+        {
+          "id": "warm_exec_6_2",
+          "finish_reason": {
+            "type": "length",
+            "length": 1
+          },
+          "prompt_tokens": 128,
+          "weight_version": "default",
+          "num_retractions": 0,
+          "reasoning_tokens": 0,
+          "completion_tokens": 1,
+          "cached_tokens": 0,
+          "cached_tokens_details": null,
+          "dp_rank": null,
+          "e2e_latency": 0.04541974584572017,
+          "response_sent_to_client_ts": 1791809728.1338608
+        },
+        {
+          "id": "warm_exec_6_3",
+          "finish_reason": {
+            "type": "length",
+            "length": 1
+          },
+          "prompt_tokens": 128,
+          "weight_version": "default",
+          "num_retractions": 0,
+          "reasoning_tokens": 0,
+          "completion_tokens": 1,
+          "cached_tokens": 0,
+          "cached_tokens_details": null,
+          "dp_rank": null,
+          "e2e_latency": 0.04541636793874204,
+          "response_sent_to_client_ts": 1791809728.1338737
+        },
+        {
+          "id": "warm_exec_6_4",
+          "finish_reason": {
+            "type": "length",
+            "length": 1
+          },
+          "prompt_tokens": 128,
+          "weight_version": "default",
+          "num_retractions": 0,
+          "reasoning_tokens": 0,
+          "completion_tokens": 1,
+          "cached_tokens": 0,
+          "cached_tokens_details": null,
+          "dp_rank": null,
+          "e2e_latency": 0.04541072202846408,
+          "response_sent_to_client_ts": 1791809728.1338842
+        },
+        {
+          "id": "warm_exec_6_5",
+          "finish_reason": {
+            "type": "length",
+            "length": 1
+          },
+          "prompt_tokens": 128,
+          "weight_version": "default",
+          "num_retractions": 0,
+          "reasoning_tokens": 0,
+          "completion_tokens": 1,
+          "cached_tokens": 0,
+          "cached_tokens_details": null,
+          "dp_rank": null,
+          "e2e_latency": 0.04540650104172528,
+          "response_sent_to_client_ts": 1791809728.1338947
+        }
+      ]
+    },
+    {
+      "batch": 7,
+      "tokens_per_request": 128,
+      "wall_ms": 49.750237027183175,
+      "response_metadata": [
+        {
+          "id": "warm_exec_7_0",
+          "finish_reason": {
+            "type": "length",
+            "length": 1
+          },
+          "prompt_tokens": 128,
+          "weight_version": "default",
+          "num_retractions": 0,
+          "reasoning_tokens": 0,
+          "completion_tokens": 1,
+          "cached_tokens": 0,
+          "cached_tokens_details": null,
+          "dp_rank": null,
+          "e2e_latency": 0.044618448009714484,
+          "response_sent_to_client_ts": 1791809728.18377
+        },
+        {
+          "id": "warm_exec_7_1",
+          "finish_reason": {
+            "type": "length",
+            "length": 1
+          },
+          "prompt_tokens": 128,
+          "weight_version": "default",
+          "num_retractions": 0,
+          "reasoning_tokens": 0,
+          "completion_tokens": 1,
+          "cached_tokens": 0,
+          "cached_tokens_details": null,
+          "dp_rank": null,
+          "e2e_latency": 0.04462473886087537,
+          "response_sent_to_client_ts": 1791809728.1837955
+        },
+        {
+          "id": "warm_exec_7_2",
+          "finish_reason": {
+            "type": "length",
+            "length": 1
+          },
+          "prompt_tokens": 128,
+          "weight_version": "default",
+          "num_retractions": 0,
+          "reasoning_tokens": 0,
+          "completion_tokens": 1,
+          "cached_tokens": 0,
+          "cached_tokens_details": null,
+          "dp_rank": null,
+          "e2e_latency": 0.04462264105677605,
+          "response_sent_to_client_ts": 1791809728.183808
+        },
+        {
+          "id": "warm_exec_7_3",
+          "finish_reason": {
+            "type": "length",
+            "length": 1
+          },
+          "prompt_tokens": 128,
+          "weight_version": "default",
+          "num_retractions": 0,
+          "reasoning_tokens": 0,
+          "completion_tokens": 1,
+          "cached_tokens": 0,
+          "cached_tokens_details": null,
+          "dp_rank": null,
+          "e2e_latency": 0.04461661912500858,
+          "response_sent_to_client_ts": 1791809728.1838205
+        },
+        {
+          "id": "warm_exec_7_4",
+          "finish_reason": {
+            "type": "length",
+            "length": 1
+          },
+          "prompt_tokens": 128,
+          "weight_version": "default",
+          "num_retractions": 0,
+          "reasoning_tokens": 0,
+          "completion_tokens": 1,
+          "cached_tokens": 0,
+          "cached_tokens_details": null,
+          "dp_rank": null,
+          "e2e_latency": 0.044612144120037556,
+          "response_sent_to_client_ts": 1791809728.1838324
+        },
+        {
+          "id": "warm_exec_7_5",
+          "finish_reason": {
+            "type": "length",
+            "length": 1
+          },
+          "prompt_tokens": 128,
+          "weight_version": "default",
+          "num_retractions": 0,
+          "reasoning_tokens": 0,
+          "completion_tokens": 1,
+          "cached_tokens": 0,
+          "cached_tokens_details": null,
+          "dp_rank": null,
+          "e2e_latency": 0.044605334056541324,
+          "response_sent_to_client_ts": 1791809728.1838427
+        },
+        {
+          "id": "warm_exec_7_6",
+          "finish_reason": {
+            "type": "length",
+            "length": 1
+          },
+          "prompt_tokens": 128,
+          "weight_version": "default",
+          "num_retractions": 0,
+          "reasoning_tokens": 0,
+          "completion_tokens": 1,
+          "cached_tokens": 0,
+          "cached_tokens_details": null,
+          "dp_rank": null,
+          "e2e_latency": 0.04460209095850587,
+          "response_sent_to_client_ts": 1791809728.1838527
+        }
+      ]
+    },
+    {
+      "batch": 8,
+      "tokens_per_request": 128,
+      "wall_ms": 54.03009592555463,
+      "response_metadata": [
+        {
+          "id": "warm_exec_8_0",
+          "finish_reason": {
+            "type": "length",
+            "length": 1
+          },
+          "prompt_tokens": 128,
+          "weight_version": "default",
+          "num_retractions": 0,
+          "reasoning_tokens": 0,
+          "completion_tokens": 1,
+          "cached_tokens": 0,
+          "cached_tokens_details": null,
+          "dp_rank": null,
+          "e2e_latency": 0.04894584114663303,
+          "response_sent_to_client_ts": 1791809728.2382908
+        },
+        {
+          "id": "warm_exec_8_1",
+          "finish_reason": {
+            "type": "length",
+            "length": 1
+          },
+          "prompt_tokens": 128,
+          "weight_version": "default",
+          "num_retractions": 0,
+          "reasoning_tokens": 0,
+          "completion_tokens": 1,
+          "cached_tokens": 0,
+          "cached_tokens_details": null,
+          "dp_rank": null,
+          "e2e_latency": 0.04895911295898259,
+          "response_sent_to_client_ts": 1791809728.2383173
+        },
+        {
+          "id": "warm_exec_8_2",
+          "finish_reason": {
+            "type": "length",
+            "length": 1
+          },
+          "prompt_tokens": 128,
+          "weight_version": "default",
+          "num_retractions": 0,
+          "reasoning_tokens": 0,
+          "completion_tokens": 1,
+          "cached_tokens": 0,
+          "cached_tokens_details": null,
+          "dp_rank": null,
+          "e2e_latency": 0.04896484105847776,
+          "response_sent_to_client_ts": 1791809728.2383308
+        },
+        {
+          "id": "warm_exec_8_3",
+          "finish_reason": {
+            "type": "length",
+            "length": 1
+          },
+          "prompt_tokens": 128,
+          "weight_version": "default",
+          "num_retractions": 0,
+          "reasoning_tokens": 0,
+          "completion_tokens": 1,
+          "cached_tokens": 0,
+          "cached_tokens_details": null,
+          "dp_rank": null,
+          "e2e_latency": 0.04896612209267914,
+          "response_sent_to_client_ts": 1791809728.2383406
+        },
+        {
+          "id": "warm_exec_8_4",
+          "finish_reason": {
+            "type": "length",
+            "length": 1
+          },
+          "prompt_tokens": 128,
+          "weight_version": "default",
+          "num_retractions": 0,
+          "reasoning_tokens": 0,
+          "completion_tokens": 1,
+          "cached_tokens": 0,
+          "cached_tokens_details": null,
+          "dp_rank": null,
+          "e2e_latency": 0.048966373084113,
+          "response_sent_to_client_ts": 1791809728.2383506
+        },
+        {
+          "id": "warm_exec_8_5",
+          "finish_reason": {
+            "type": "length",
+            "length": 1
+          },
+          "prompt_tokens": 128,
+          "weight_version": "default",
+          "num_retractions": 0,
+          "reasoning_tokens": 0,
+          "completion_tokens": 1,
+          "cached_tokens": 0,
+          "cached_tokens_details": null,
+          "dp_rank": null,
+          "e2e_latency": 0.04896639217622578,
+          "response_sent_to_client_ts": 1791809728.2383602
+        },
+        {
+          "id": "warm_exec_8_6",
+          "finish_reason": {
+            "type": "length",
+            "length": 1
+          },
+          "prompt_tokens": 128,
+          "weight_version": "default",
+          "num_retractions": 0,
+          "reasoning_tokens": 0,
+          "completion_tokens": 1,
+          "cached_tokens": 0,
+          "cached_tokens_details": null,
+          "dp_rank": null,
+          "e2e_latency": 0.04896639799699187,
+          "response_sent_to_client_ts": 1791809728.23837
+        },
+        {
+          "id": "warm_exec_8_7",
+          "finish_reason": {
+            "type": "length",
+            "length": 1
+          },
+          "prompt_tokens": 128,
+          "weight_version": "default",
+          "num_retractions": 0,
+          "reasoning_tokens": 0,
+          "completion_tokens": 1,
+          "cached_tokens": 0,
+          "cached_tokens_details": null,
+          "dp_rank": null,
+          "e2e_latency": 0.048966345842927694,
+          "response_sent_to_client_ts": 1791809728.2383795
+        }
+      ]
+    }
+  ],
+  "total_ms": 453.7206555251032
+}

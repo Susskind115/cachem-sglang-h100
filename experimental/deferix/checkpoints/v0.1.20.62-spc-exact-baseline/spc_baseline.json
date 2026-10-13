@@ -1,0 +1,46 @@
+{
+  "development": "v0.1.20.62",
+  "diagnostic_reference": {
+    "configuration": "4096 prefill graphs + 16 MiB custom all-reduce",
+    "mean_ttft_ms": 152.35255530922475,
+    "mode": "SPC State-only exact, legacy execution",
+    "result": "spc_execution_replay_r1/analysis/summary.json"
+  },
+  "engine_head": "b83f801e02aa5f55f5a4eba2e7094f6857187fe0",
+  "official_baseline": {
+    "active_token_total": 912075,
+    "configuration": "current 6144/8192 prefill graphs + 32 MiB custom all-reduce",
+    "goodput_rps": 7.457242073444806,
+    "mean_ttft_ms": 134.14066772193019,
+    "mode": "SPC State-only exact",
+    "p95_ms": 336.16352500393987,
+    "p99_ms": 440.58771105483174,
+    "result": "stage1_fair_baseline_r2/analysis/summary.json"
+  },
+  "provenance": [
+    "The official baseline is the current-executor 6K/8K exact SPC result.",
+    "The 4K/16 MiB result is preserved as a diagnostic execution reference only.",
+    "The checkpoint preserves the accepted Deferix source payload as its restore base.",
+    "This checkpoint does not enable leftsnap and does not integrate native runtime code.",
+    "Model weights and installed native dependencies remain external."
+  ],
+  "status": "accepted_spc_exact_baseline",
+  "workload": {
+    "arrival_seed": 25402,
+    "chunked_prefill_size": 8192,
+    "gpus": [
+      4,
+      5,
+      6,
+      7
+    ],
+    "kv_capacity": 524288,
+    "model": "Qwen3.5-35B-A3B",
+    "rate": 8,
+    "requests_per_run": 132,
+    "server_seed": 42,
+    "state_capacity": 272,
+    "state_to_factor_tokens": 128,
+    "tp": 4
+  }
+}

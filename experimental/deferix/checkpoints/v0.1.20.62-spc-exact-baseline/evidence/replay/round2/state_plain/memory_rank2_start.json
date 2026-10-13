@@ -1,0 +1,428 @@
+{
+  "rank": 2,
+  "method": "full_factor",
+  "torch_allocated_bytes": 34836736512,
+  "torch_reserved_bytes": 43278925824,
+  "torch_peak_allocated_bytes": 34836736512,
+  "torch_peak_reserved_bytes": 43278925824,
+  "device_total_bytes": 85094825984,
+  "device_used_bytes": 45981892608,
+  "components": {
+    "model_storage_bytes": 17704164056,
+    "attention_kv_bytes": 5368719360,
+    "native_mamba_bytes": 2076549120,
+    "persistent_state_arena_bytes": 251658240,
+    "persistent_conv_windows_bytes": 5898240,
+    "legacy_factor_gates_bytes": 0,
+    "install_staging_bytes": 129270912,
+    "full_factor_storage_bytes": 4105674752,
+    "direct_restore_graph_increment_bytes": 2215497728
+  },
+  "other_allocated_bytes": 2979304104,
+  "state_bytes_per_slot": 16097280,
+  "state_capacity": 16,
+  "occupied_state_slots": 0,
+  "peak_state_slots": 0,
+  "live_state_payload_bytes": 0,
+  "peak_state_payload_bytes": 0,
+  "arena": {
+    "frame_capacity": 2176,
+    "frame_bytes": 1966080,
+    "state_capacity": 272,
+    "state_frames": 8,
+    "reserved_hot_frames": 0,
+    "free_hot_frames": 2176,
+    "reserved_state_slots": 0,
+    "free_state_slots": 272,
+    "largest_state_aligned_free_group": 272,
+    "backing_bytes": 4278190080
+  },
+  "kv_token_capacity": 524288,
+  "local_state_cap": 4,
+  "planned_states_per_family": {},
+  "runtime_families": 0,
+  "full_factor": {
+    "captured_tokens": 0,
+    "restored_requests": 0,
+    "replay_tokens": 0,
+    "promotions": 0,
+    "restore_groups": 0,
+    "reused_restore_requests": 0,
+    "peak_tokens": 0,
+    "published": 0,
+    "evicted": 0,
+    "skipped_unbacked_prefix": 0,
+    "skipped_capacity": 0,
+    "prepare_ms": 1.791356597095728,
+    "restore_ms": 0.0428883358836174,
+    "publish_ms": 0,
+    "direct_warm_ms": 127.14985013008118,
+    "direct_graph_torch_bytes": 2215497728,
+    "reclaim_calls": 0,
+    "reclaim_inspected": 0,
+    "reclaim_fallbacks": 0,
+    "reclaim_freed_tokens": 0,
+    "reclaim_zero_yield": 0,
+    "reclaim_ms": 0,
+    "reclaim_strategy": "tree_intervals",
+    "tree_intervals": {
+      "installed_intervals": 0,
+      "split_intervals": 0,
+      "retired_intervals": 0,
+      "composed_views": 0,
+      "released_views": 0,
+      "candidate_updates": 0,
+      "candidate_maintenance_ms": 0,
+      "owned_pages_freed": 0,
+      "zero_yield_fallbacks": 0,
+      "capture_refs_retired": 0,
+      "publication_duplicate_tokens": 0
+    },
+    "tail_reclaim_enabled": true,
+    "tail_reclaim_headroom_pages": 8,
+    "tail_reclaim_stats": {
+      "attempts": 0,
+      "selected": 0,
+      "trims": 0,
+      "expected_pages": 0,
+      "freed_pages": 0,
+      "retained_tokens": 0,
+      "trimmed_tokens": 0,
+      "whole_expected_pages": 0,
+      "whole_loss_ms": 0,
+      "tail_loss_ms": 0,
+      "fallbacks": 0,
+      "fallback_capability": 0,
+      "fallback_split_rejected": 0,
+      "fallback_geometry": 0,
+      "fallback_unknown_loss": 0,
+      "fallback_invalid_loss": 0,
+      "fallback_higher_loss": 0,
+      "execution_rejections": 0,
+      "page_count_mismatches": 0
+    },
+    "tail_reclaim_reason": null,
+    "tail_reclaim_last_trim": null,
+    "reclaim_selection": "sequential",
+    "restore_mode": "direct",
+    "eviction_policy": "node_cost",
+    "reuse_batch_restore": false,
+    "direct_graphs": 10,
+    "used_tokens": 0,
+    "capacity_tokens": 32768,
+    "allocated_pages": 0,
+    "capture_mapping_capacity": 8192,
+    "chunk_continuations": 0,
+    "resident_payload_bytes": 0,
+    "peak_payload_bytes": 0,
+    "allocated_payload_bytes": 4089446400,
+    "unused_tail_tokens": 0,
+    "unused_tail_payload_bytes": 0,
+    "live_records": 0,
+    "deferred_retire_records": 0,
+    "ownership_unit": "tree_edge_interval",
+    "request_views": 0,
+    "candidate_table": {
+      "replacements": 0,
+      "discards": 0,
+      "clears": 1,
+      "select_calls": 0,
+      "selected": 0,
+      "fallback_selections": 0,
+      "fallback_calls": 0,
+      "validation_calls": 0,
+      "validation_rejections": 0,
+      "validation_errors": 0,
+      "invalidated_groups": 0,
+      "invalidated_actions": 0,
+      "zero_free_excluded": 0,
+      "duplicate_actions_excluded": 0,
+      "heap_pushes": 0,
+      "heap_pops": 0,
+      "stale_heap_pops": 0,
+      "stale_after_validation": 0,
+      "deferred_heap_pops": 0,
+      "compactions": 0,
+      "compacted_entries": 0,
+      "lookahead_candidates": 0,
+      "satisfying_selections": 0,
+      "groups": 0,
+      "live_actions": 0,
+      "unknown_actions": 0,
+      "live_heap_entries": 0,
+      "heap_entries": 0,
+      "recency_heap_entries": 0,
+      "cost_heap_entries": 0,
+      "maintenance_heap_limit": 64,
+      "compaction_due": 0
+    },
+    "reclaim_value": {
+      "refresh_checks": 10,
+      "tree_fact_snapshots": 1,
+      "demand_captures": 1,
+      "snapshot_ms": 11.789737269282341,
+      "last_snapshot_ms": 11.789737269282341,
+      "snapshot_captures": 1,
+      "refresh_ms": 12.041430920362473,
+      "known_losses": 0,
+      "fallback_losses": 0,
+      "tree_fact_validations": 0,
+      "tree_fact_geometry_rows": 0,
+      "tree_fact_identities": 0,
+      "tree_fact_validation_fallbacks": 0,
+      "tree_fact_geometry_fallbacks": 0,
+      "tree_fact_identity_fallbacks": 0,
+      "coverage_summary_builds": 0,
+      "coverage_summary_rows": 0,
+      "coverage_summary_record_scans_avoided": 0,
+      "unknown_reasons": {},
+      "demand_mode": "frequency",
+      "demand_posterior": {
+        "config": {
+          "mode": "frequency",
+          "strength": 4.0,
+          "position_bins": 16,
+          "length_bins": 4
+        },
+        "groups": {}
+      },
+      "last_reason": null,
+      "dirty": true,
+      "records": 0,
+      "demand_rows": 0,
+      "empirical_mass": 0.0,
+      "weighted_demand_mass": 0.0,
+      "ready_states": 0,
+      "score_units": "empirical weighted ms plus bounded cold-tail weighted ms",
+      "calibration_provenance": null,
+      "unavailable_observations": 0,
+      "supported_subset": "B1 retained-prefix surrogate over configured joint demand weights",
+      "runtime_exact": false,
+      "refresh_token": "observer/profile epoch + READY tickets/refs + record binding/path",
+      "namespace_contract": "single radix _extra_key; observer has no namespace",
+      "limits": {
+        "groups": 128,
+        "records": 512,
+        "rows": 4096,
+        "prefix_tokens": 16384,
+        "pairs": 262144,
+        "states": 512
+      },
+      "cold_tail": {
+        "enabled": true,
+        "strength": 1.0,
+        "stats": {},
+        "cached_scores": 0,
+        "interval_groups": 0,
+        "estimator": "one midpoint per unobserved owned tail and supporting group",
+        "mass": "strength/(1+effective observed mass excluding seed miss) * tail_length/group_length",
+        "total_length": "longest actually observed total in the frozen group snapshot",
+        "limitations": [
+          "Unobserved tail only, not arbitrary histogram holes",
+          "Single-point cost approximation; no exact future demand probability",
+          "Unsupported cold probes retain the empirical loss and record their reason"
+        ]
+      }
+    },
+    "interval_snapshot": [],
+    "limitations": [
+      "Factor leaf intervals only; no State-backed interior-hole eviction."
+    ],
+    "demand_reclaims": [],
+    "demand_reclaims_dropped": 0,
+    "demand_worker_report": null,
+    "cold_tail_values": {
+      "enabled": true,
+      "strength": 1.0,
+      "stats": {},
+      "cached_scores": 0,
+      "interval_groups": 0,
+      "estimator": "one midpoint per unobserved owned tail and supporting group",
+      "mass": "strength/(1+effective observed mass excluding seed miss) * tail_length/group_length",
+      "total_length": "longest actually observed total in the frozen group snapshot",
+      "limitations": [
+        "Unobserved tail only, not arbitrary histogram holes",
+        "Single-point cost approximation; no exact future demand probability",
+        "Unsupported cold probes retain the empirical loss and record their reason"
+      ]
+    },
+    "cold_tail_reclaims": {
+      "rows": [],
+      "dropped": 0
+    },
+    "tail_reclaim_trace": {
+      "rows": [],
+      "dropped": 0
+    }
+  },
+  "allocator": "dp",
+  "asynchronous": true,
+  "disable_overlap": true,
+  "kv_tree_reclaim_calls": {
+    "device_leaf": 0,
+    "demote": 0,
+    "drop_subtree": 0
+  },
+  "shared_storage": {
+    "backend": "existing_paged_hot_arena",
+    "same_raw_and_state_storage": true,
+    "arena_bytes": 4278190080,
+    "protected_state_slots": 16,
+    "page_tokens": 16,
+    "factor_page_capacity": 2048,
+    "raw_view_shape": [
+      2176,
+      30,
+      2048,
+      16
+    ],
+    "ownership": {
+      "factor_chains": 0,
+      "factor_pages": 0,
+      "factor_state_equivalents": 0.0,
+      "cache_refs": 0,
+      "reader_refs": 0,
+      "restore_once_chains": 0,
+      "materialized_state_chains": 0,
+      "failed_chains": 0,
+      "retired_chains": 0
+    },
+    "allocation_policy": "Fixed16 State and32768 Factor-token quotas in one existing arena."
+  },
+  "long_restore": {
+    "mode": "engine_paged",
+    "graph_lengths": [
+      16,
+      32,
+      64,
+      128,
+      256,
+      512,
+      1024,
+      2048,
+      4096,
+      8192
+    ],
+    "graph_count": 10,
+    "max_tokens": 8192
+  },
+  "budget_accounting": {
+    "state_temporal_bytes_per_slot": 15728640,
+    "factor_raw_bytes_per_token": 122880,
+    "state_to_factor_tokens": 128,
+    "dominant_capacity_state_equivalents": 272,
+    "dominant_capacity_bytes": 4278190080,
+    "full_factor_raw_bytes": 4026531840,
+    "full_factor_g_bytes": 31457280,
+    "full_factor_beta_bytes": 31457280,
+    "full_factor_aux_bytes": 16228352,
+    "criterion": "State temporal + Factor raw quota; shared views counted once; gates/windows/graphs separate."
+  },
+  "custom_all_reduce_v2": {
+    "class": "CustomAllReduceV2",
+    "max_pull_size": 33554432,
+    "max_push_size": 1048576,
+    "config": {
+      "graph": {
+        "one_shot_push_threshold": 1048576,
+        "one_shot_pull_threshold": 1048576,
+        "two_shot_pull_threshold": 33554432,
+        "mc": {
+          "min_bytes": 0,
+          "max_bytes": 0
+        }
+      },
+      "eager": {
+        "one_shot_push_threshold": 1048576,
+        "one_shot_pull_threshold": 1048576,
+        "two_shot_pull_threshold": 33554432,
+        "mc": {
+          "min_bytes": 0,
+          "max_bytes": 0
+        }
+      }
+    },
+    "disabled": false,
+    "graph_inputs_registered": 480
+  },
+  "prefill_graph": {
+    "buckets": [
+      16,
+      32,
+      64,
+      128,
+      256,
+      512,
+      1024,
+      2048,
+      4096,
+      6144,
+      8192
+    ],
+    "shapes": [
+      {
+        "size": 8192,
+        "variant_label": null
+      },
+      {
+        "size": 6144,
+        "variant_label": null
+      },
+      {
+        "size": 4096,
+        "variant_label": null
+      },
+      {
+        "size": 2048,
+        "variant_label": null
+      },
+      {
+        "size": 1024,
+        "variant_label": null
+      },
+      {
+        "size": 512,
+        "variant_label": null
+      },
+      {
+        "size": 256,
+        "variant_label": null
+      },
+      {
+        "size": 128,
+        "variant_label": null
+      },
+      {
+        "size": 64,
+        "variant_label": null
+      },
+      {
+        "size": 32,
+        "variant_label": null
+      },
+      {
+        "size": 16,
+        "variant_label": null
+      }
+    ],
+    "stats": {
+      "replays": 10,
+      "fallbacks": {},
+      "captured_segments": {
+        "8192": 1,
+        "6144": 1,
+        "4096": 1,
+        "2048": 1,
+        "1024": 1,
+        "512": 1,
+        "256": 1,
+        "128": 1,
+        "64": 1,
+        "32": 1,
+        "16": 1
+      },
+      "metadata_bytes": 9168,
+      "last_bucket": 1024
+    }
+  }
+}

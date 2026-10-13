@@ -1,0 +1,227 @@
+{
+  "status": "complete",
+  "completed": [
+    {
+      "arm": "spc",
+      "round": 1,
+      "folder": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/stage1_fair_baseline_r2_spc_r1",
+      "metrics": {
+        "requests": 132,
+        "ttft_ms": {
+          "n": 132,
+          "mean": 137.55892831338286,
+          "p50": 105.0252802670002,
+          "p99": 453.7038514390588,
+          "max": 454.6606261283159
+        },
+        "completion_window_s": 17.696564110927284,
+        "completion_rps": 7.459075059575693,
+        "slo_ms": 500,
+        "slo_passed": 132,
+        "slo_goodput_rps": 7.459075059575693,
+        "active_tokens": {
+          "n": 132,
+          "mean": 2303.219696969697,
+          "p50": 1688.5,
+          "p99": 9541,
+          "max": 10488
+        },
+        "active_token_total": 304025,
+        "prompt_token_total": 791129,
+        "cached_token_total": 487104,
+        "send_lag_ms": {
+          "n": 132,
+          "mean": 0.9002988991663139,
+          "p50": 0.7876135003248574,
+          "p99": 3.247011084841489,
+          "max": 3.847605610498128
+        }
+      }
+    },
+    {
+      "arm": "full",
+      "round": 1,
+      "folder": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/stage1_fair_baseline_r2_full_r1",
+      "metrics": {
+        "requests": 132,
+        "ttft_ms": {
+          "n": 132,
+          "mean": 124.71695388949504,
+          "p50": 98.16716145724058,
+          "p99": 494.00767823681235,
+          "max": 607.2952901013196
+        },
+        "completion_window_s": 17.746476653032005,
+        "completion_rps": 7.43809616865259,
+        "slo_ms": 500,
+        "slo_passed": 131,
+        "slo_goodput_rps": 7.381746955253707,
+        "active_tokens": {
+          "n": 132,
+          "mean": 628.189393939394,
+          "p50": 64.0,
+          "p99": 8222,
+          "max": 9523
+        },
+        "active_token_total": 82921,
+        "prompt_token_total": 791129,
+        "cached_token_total": 708208,
+        "send_lag_ms": {
+          "n": 132,
+          "mean": 0.840349449846357,
+          "p50": 0.8066458040726365,
+          "p99": 3.2650671012568466,
+          "max": 4.258918171980319
+        }
+      }
+    },
+    {
+      "arm": "full",
+      "round": 2,
+      "folder": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/stage1_fair_baseline_r2_full_r2",
+      "metrics": {
+        "requests": 132,
+        "ttft_ms": {
+          "n": 132,
+          "mean": 130.85679994952497,
+          "p50": 110.81139207817614,
+          "p99": 518.0814303457737,
+          "max": 650.6921779364347
+        },
+        "completion_window_s": 17.746246125083417,
+        "completion_rps": 7.438192791286982,
+        "slo_ms": 500,
+        "slo_passed": 130,
+        "slo_goodput_rps": 7.325492900509906,
+        "active_tokens": {
+          "n": 132,
+          "mean": 628.189393939394,
+          "p50": 64.0,
+          "p99": 8222,
+          "max": 9523
+        },
+        "active_token_total": 82921,
+        "prompt_token_total": 791129,
+        "cached_token_total": 708208,
+        "send_lag_ms": {
+          "n": 132,
+          "mean": 0.857182992494947,
+          "p50": 0.7255655625677537,
+          "p99": 3.936433330910205,
+          "max": 4.709382137515483
+        }
+      }
+    },
+    {
+      "arm": "spc",
+      "round": 2,
+      "folder": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/stage1_fair_baseline_r2_spc_r2",
+      "metrics": {
+        "requests": 132,
+        "ttft_ms": {
+          "n": 132,
+          "mean": 128.68381595718816,
+          "p50": 100.67933145910501,
+          "p99": 381.09002681449056,
+          "max": 418.9505041576922
+        },
+        "completion_window_s": 17.709197713062167,
+        "completion_rps": 7.453753814191019,
+        "slo_ms": 500,
+        "slo_passed": 132,
+        "slo_goodput_rps": 7.453753814191019,
+        "active_tokens": {
+          "n": 132,
+          "mean": 2303.219696969697,
+          "p50": 1688.5,
+          "p99": 9541,
+          "max": 10488
+        },
+        "active_token_total": 304025,
+        "prompt_token_total": 791129,
+        "cached_token_total": 487104,
+        "send_lag_ms": {
+          "n": 132,
+          "mean": 0.8731905225745935,
+          "p50": 0.7991569490902427,
+          "p99": 3.154394314424991,
+          "max": 3.783563213654695
+        }
+      }
+    },
+    {
+      "arm": "spc",
+      "round": 3,
+      "folder": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/stage1_fair_baseline_r2_spc_r3",
+      "metrics": {
+        "requests": 132,
+        "ttft_ms": {
+          "n": 132,
+          "mean": 136.1792588952195,
+          "p50": 105.65204569138587,
+          "p99": 440.58771105483174,
+          "max": 440.91541413217783
+        },
+        "completion_window_s": 17.696979926899076,
+        "completion_rps": 7.458899797889384,
+        "slo_ms": 500,
+        "slo_passed": 132,
+        "slo_goodput_rps": 7.458899797889384,
+        "active_tokens": {
+          "n": 132,
+          "mean": 2303.219696969697,
+          "p50": 1688.5,
+          "p99": 9541,
+          "max": 10488
+        },
+        "active_token_total": 304025,
+        "prompt_token_total": 791129,
+        "cached_token_total": 487104,
+        "send_lag_ms": {
+          "n": 132,
+          "mean": 0.9843091518671503,
+          "p50": 0.9473962563504301,
+          "p99": 3.038480975465774,
+          "max": 3.6181277281128743
+        }
+      }
+    },
+    {
+      "arm": "full",
+      "round": 3,
+      "folder": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/stage1_fair_baseline_r2_full_r3",
+      "metrics": {
+        "requests": 132,
+        "ttft_ms": {
+          "n": 132,
+          "mean": 136.64562628378695,
+          "p50": 101.67865408584476,
+          "p99": 522.5404361262918,
+          "max": 660.7369431294501
+        },
+        "completion_window_s": 17.744867369998246,
+        "completion_rps": 7.438770730018313,
+        "slo_ms": 500,
+        "slo_passed": 130,
+        "slo_goodput_rps": 7.326062082593793,
+        "active_tokens": {
+          "n": 132,
+          "mean": 628.189393939394,
+          "p50": 64.0,
+          "p99": 8222,
+          "max": 9523
+        },
+        "active_token_total": 82921,
+        "prompt_token_total": 791129,
+        "cached_token_total": 708208,
+        "send_lag_ms": {
+          "n": 132,
+          "mean": 0.9538173967771737,
+          "p50": 0.8587178389900529,
+          "p99": 4.4339439876246445,
+          "max": 4.917215617605386
+        }
+      }
+    }
+  ]
+}

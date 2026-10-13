@@ -1,0 +1,1174 @@
+{
+  "ancillary_sha256": {
+    "README.md": "c6825f9e34d2b1068fbae87561f64550a5198d923acbabb853ea775228187982",
+    "environment.json": "c0aa20ff3779513b046c4e65c8c4012d20969739586f0d020f961f220b969e24",
+    "evidence/historical/round1/arrival_contract.json": "6f502d01926a6e0cc6e9aa2d4a16e41813721900d6d34f6213db54aa4a183661",
+    "evidence/historical/round1/configuration.json": "88b7886bca605ad95b95b09a5e0f6041db20b0097bdd6d009783bf2ce0a2b120",
+    "evidence/historical/round1/execution_warmup.json": "12669662edcd95a81dd845756a1394add41e1b6f7313d571237ff064ce05af9f",
+    "evidence/historical/round1/state_plain/memory_rank0_start.json": "e4299045fb915bebf78c55c71c61369f41668a95861275294d56729e4b94acdf",
+    "evidence/historical/round1/state_plain/memory_rank0_stop.json": "927a1a5cdf006018ed58a9283f1a5ce6617f92a1597eb5abc7d95bb178677535",
+    "evidence/historical/round1/state_plain/memory_rank1_start.json": "8577e805541544ed18cbcbdb443c735986ddaf0172f4276d1dde0a807897416d",
+    "evidence/historical/round1/state_plain/memory_rank1_stop.json": "d73be37a8ac747d145edee607937d2781d59228cd4e76fe311521bef14476f74",
+    "evidence/historical/round1/state_plain/memory_rank2_start.json": "1f919493456a90bc60650228cc63a80c2905b4f58a1eae0bdabf3f798270ab5f",
+    "evidence/historical/round1/state_plain/memory_rank2_stop.json": "d5b1521b1916bfa110d8921b5651e0f807e71d881919cc6c583457f75e7e8ced",
+    "evidence/historical/round1/state_plain/memory_rank3_start.json": "03cccf4ec643fa38c1c71a4f9a5785e1c68762c90af5d9910b019a0d5b6d152b",
+    "evidence/historical/round1/state_plain/memory_rank3_stop.json": "17620f9bd9e43e7827fd269610edfa52cc1f2164ad442363449dd3221267b2c7",
+    "evidence/historical/round1/state_plain/requests.json": "a7e73117a37f2513e0ee2d7c1e46b1c3e7267b73762208d53679354eef4aeabf",
+    "evidence/historical/round1/state_plain/server/launch.json": "74f8785544d5ea4c10a02de5aa559d31b5e9ab2f2dbff89979d5ad44cf0a9d58",
+    "evidence/historical/round1/validation.json": "460564af5515bceb0eed4ea721e027ff5878f984ffe824cc8219d91fbb0d4156",
+    "evidence/historical/round2/arrival_contract.json": "6f502d01926a6e0cc6e9aa2d4a16e41813721900d6d34f6213db54aa4a183661",
+    "evidence/historical/round2/configuration.json": "88b7886bca605ad95b95b09a5e0f6041db20b0097bdd6d009783bf2ce0a2b120",
+    "evidence/historical/round2/execution_warmup.json": "3e713f77d2228235c90e48b2e940781f7dfcbf583ce7b0b770811067829b18ac",
+    "evidence/historical/round2/state_plain/memory_rank0_start.json": "c42b80e51dca26ae7a10cec2a4f3368da95536256b969c94f49e0d6033c27378",
+    "evidence/historical/round2/state_plain/memory_rank0_stop.json": "eda6c0aadc1f8e3a6f84a24df446940db0895f75e1da3f6cd16410510e94c9db",
+    "evidence/historical/round2/state_plain/memory_rank1_start.json": "8d4a85e322bfa14b5184f6cf54fef2ae628538aecc6963c884d759e425eb1b5c",
+    "evidence/historical/round2/state_plain/memory_rank1_stop.json": "bd11f18dd6acb1d54c88d889de90fc4867405b6c16ddfcff21a27c2895e42016",
+    "evidence/historical/round2/state_plain/memory_rank2_start.json": "369e90f9355cbcd334af3782633b1c26a145d5d19e0e3bac3c48aa542b51305c",
+    "evidence/historical/round2/state_plain/memory_rank2_stop.json": "8e79d8027ea53ea1046260fcb62e225a6c5cc1ee026dc6f81bfae9bf51537da1",
+    "evidence/historical/round2/state_plain/memory_rank3_start.json": "239b194f0d158be2fe42197578345140c8fefb0092fbe43ffa74de465ed37f6f",
+    "evidence/historical/round2/state_plain/memory_rank3_stop.json": "bbcd7c3620f2153808dad816e8e57a95a58c3c3ec72d54370c72fd409f2c1426",
+    "evidence/historical/round2/state_plain/requests.json": "b8a282f4a28248967efe103801e003f7c92d896d72226b3b5bb7e457eb5a8338",
+    "evidence/historical/round2/state_plain/server/launch.json": "1995fb34dacd099ad5e0e15cd02b420a0e6042e759401cd6c7baaf3703088050",
+    "evidence/historical/round2/validation.json": "d7f4e69e0ce1975e4ee3f0bf9a0e72cda82341c497ec5e43b441a8663f956c54",
+    "evidence/historical/round3/arrival_contract.json": "6f502d01926a6e0cc6e9aa2d4a16e41813721900d6d34f6213db54aa4a183661",
+    "evidence/historical/round3/configuration.json": "88b7886bca605ad95b95b09a5e0f6041db20b0097bdd6d009783bf2ce0a2b120",
+    "evidence/historical/round3/execution_warmup.json": "3b5a1708290cb881bacfc71917b85d6c388284c12c480856b4de368e8d2df540",
+    "evidence/historical/round3/state_plain/memory_rank0_start.json": "1b131446ab9c0748959dca4f1f7006162a30fd66f5bf1c68ab6479dc1df72b77",
+    "evidence/historical/round3/state_plain/memory_rank0_stop.json": "b9d7d5951b4c763de136ae3f66fe8260f061de9bbc09c2dd57028c41d0c5e53a",
+    "evidence/historical/round3/state_plain/memory_rank1_start.json": "be4d43e1495de827f5b1294d32709b810b821e107d4ef369036cba00fd391bd4",
+    "evidence/historical/round3/state_plain/memory_rank1_stop.json": "16a5451b3c6f79c2bc3fb1186c721ef345fe5d0ea8a3b2023389426ec499ec45",
+    "evidence/historical/round3/state_plain/memory_rank2_start.json": "2d3eeb60d0486baf9e26c228b27058f2e50c7b5808265900baa6192348465def",
+    "evidence/historical/round3/state_plain/memory_rank2_stop.json": "dd32901334d01895d06f525a0923559ec5ce3ccb8350f14c583c479069b5ae01",
+    "evidence/historical/round3/state_plain/memory_rank3_start.json": "95d22e9cd667e0ce59929b8e4dc08a57e26acca152622d9a9acd351271c14285",
+    "evidence/historical/round3/state_plain/memory_rank3_stop.json": "1e078747e0f6bd06da7a2f63b4e008cf08223eee71e1142f675016b1d9382af2",
+    "evidence/historical/round3/state_plain/requests.json": "c94f0a93558edffe7ff84562f007224c4779b1d292b7ad611e053fbbda3a8ffb",
+    "evidence/historical/round3/state_plain/server/launch.json": "56c61b76534079ce91e93fff5ae511fdbbe3a486c529555db29364d822e24526",
+    "evidence/historical/round3/validation.json": "cb2a9a1d749018362df8b445ccf110c583aa80d930000af8bd7c5cc28e07c095",
+    "evidence/historical/summary.json": "1db6e2203033e5b01aa87a5d409f914584366cbb30ad50bf045630dfa89a635d",
+    "evidence/replay/contract.json": "2a27cd6d060413c53d5e45c39f28d469cde0045f4111a797476b3f4520739c84",
+    "evidence/replay/historical_activation.json": "e33fd2470989eef4d46818042f4ebc936ac728cb05d8d35be969428c1218e27e",
+    "evidence/replay/round1/arrival_contract.json": "6f502d01926a6e0cc6e9aa2d4a16e41813721900d6d34f6213db54aa4a183661",
+    "evidence/replay/round1/configuration.json": "88b7886bca605ad95b95b09a5e0f6041db20b0097bdd6d009783bf2ce0a2b120",
+    "evidence/replay/round1/execution_warmup.json": "aa15f014f250c9742bcbc36ba314c431f74cfb363298bc8724f6b0e9a8df2390",
+    "evidence/replay/round1/state_plain/memory_rank0_start.json": "6c088ce2c4ab2d49b35d7bc31929c6c4fc58eb305784f0581f27831a38637dd7",
+    "evidence/replay/round1/state_plain/memory_rank0_stop.json": "3b768c75e697df7588e800420f3a044a5a3212e28a1cec437d88c2eba7db37e4",
+    "evidence/replay/round1/state_plain/memory_rank1_start.json": "d8a72bd02ab92f40b339874d907d7249dc2be4b67555dc5121ee759e1480d47e",
+    "evidence/replay/round1/state_plain/memory_rank1_stop.json": "d0c8c135fa47685b4c7d63b3d61977a2ab4899af922efe3a2a0069da44a5145b",
+    "evidence/replay/round1/state_plain/memory_rank2_start.json": "3c3139ec9d767ca3f078569a1482af8f67e7b316ed2e5abee1fd785d85598627",
+    "evidence/replay/round1/state_plain/memory_rank2_stop.json": "94c1bcf572a3159265113c981ab78b9e49f9a9571592fe5320ab43144305578b",
+    "evidence/replay/round1/state_plain/memory_rank3_start.json": "66afa9763e67668e17803cde289898e47a0f794f0ee6a4460385b6636d7b0f38",
+    "evidence/replay/round1/state_plain/memory_rank3_stop.json": "d693b114075f52db135f18ff5d431da643755eb6553863ddb3f6f6c551d4a302",
+    "evidence/replay/round1/state_plain/requests.json": "d75154c3905c3bbdb4edfa2e4550dabd09d435ea6b0ead75a02c546b4361f192",
+    "evidence/replay/round1/state_plain/server/launch.json": "c31b8766cba603d3260b5186a8f668a25446563ff7aaa1898f7c64740ce34096",
+    "evidence/replay/round1/validation.json": "6fd19d8ac917653a4a5c876755c17f9c063059ba4e6b088df322cfdc6615d2e2",
+    "evidence/replay/round2/arrival_contract.json": "6f502d01926a6e0cc6e9aa2d4a16e41813721900d6d34f6213db54aa4a183661",
+    "evidence/replay/round2/configuration.json": "88b7886bca605ad95b95b09a5e0f6041db20b0097bdd6d009783bf2ce0a2b120",
+    "evidence/replay/round2/execution_warmup.json": "235bd7b0165f8fdebb16ad592dca44207eb2d106c370f75c9f0d54192bb95a75",
+    "evidence/replay/round2/state_plain/memory_rank0_start.json": "3638e54d5d56716610ddf295d06f0147c01db3aa5d7d78f3300b0c6fc1c1a5f9",
+    "evidence/replay/round2/state_plain/memory_rank0_stop.json": "f77e321459fe4835f0b606700cc49ab0bda2312be72868cb95959c86bec17313",
+    "evidence/replay/round2/state_plain/memory_rank1_start.json": "034a6bb0102fea8cb76c33674ffcdb29d68e31769ba2d49f641d278d199e4a1f",
+    "evidence/replay/round2/state_plain/memory_rank1_stop.json": "76e208a1719da0d8db46d17e0014e0dbbaa4abc4e7c6218e6c236f12eea450fc",
+    "evidence/replay/round2/state_plain/memory_rank2_start.json": "b827217a4be3c8862b68801ed5d4b68ee0d343dc464b6dfe3788e731fd1214a8",
+    "evidence/replay/round2/state_plain/memory_rank2_stop.json": "ba7fa2a9b1254d6a2730a7f57ba441238355d0d0c5a1e2732f5cce5547b7b206",
+    "evidence/replay/round2/state_plain/memory_rank3_start.json": "43c1a48539614a6acdd9c860a70ff91eeed0b3215462e60519ace8cd066df035",
+    "evidence/replay/round2/state_plain/memory_rank3_stop.json": "5a06805f4f30818f330609d1ce3d6f8aac527674772849b8cbf6e7ceec380aa5",
+    "evidence/replay/round2/state_plain/requests.json": "c7329c2cd18cd22865c224ad9c540d2385a05b133c702b860831cfbc8d3da4dc",
+    "evidence/replay/round2/state_plain/server/launch.json": "5890519825b7403f94c6ef1ea377bb09a42a7590727ad59d79c5ccce59b3d449",
+    "evidence/replay/round2/validation.json": "33065257524d76a0fc9807245bb7fb3798939192659de86c988dc8f05efbeba8",
+    "evidence/replay/round3/arrival_contract.json": "6f502d01926a6e0cc6e9aa2d4a16e41813721900d6d34f6213db54aa4a183661",
+    "evidence/replay/round3/configuration.json": "88b7886bca605ad95b95b09a5e0f6041db20b0097bdd6d009783bf2ce0a2b120",
+    "evidence/replay/round3/execution_warmup.json": "d710f490c3f3f2cf6e9900318bcf8f2d31f117873507b1729db756f012798a7c",
+    "evidence/replay/round3/state_plain/memory_rank0_start.json": "d10eccd284a575f44575b4e59f8c02ddd30d9eb4c1d5cdc4296685716f84c70a",
+    "evidence/replay/round3/state_plain/memory_rank0_stop.json": "297eca340badc63f7ea46ba2871703d396565afc1b61ea2a93735c9da53f33b9",
+    "evidence/replay/round3/state_plain/memory_rank1_start.json": "0a71f383693984c809066d36cf21736f4500a0357345ae5736c08233ce789feb",
+    "evidence/replay/round3/state_plain/memory_rank1_stop.json": "b0774d21e2e5004b16c585710916381667a9c924bb30f37a5e19c5266d35d62f",
+    "evidence/replay/round3/state_plain/memory_rank2_start.json": "3bbd8bd291f41fe505bca27d1b617bbd99b8a61e9017f2e875af98d64718482e",
+    "evidence/replay/round3/state_plain/memory_rank2_stop.json": "a8d3823670ef6be0fb76870dece9401a2ec284d8c553e641f87efcbd441f9c9a",
+    "evidence/replay/round3/state_plain/memory_rank3_start.json": "09d28a0e3cec3c7ac925264c3f5f9aae5e2f26b98a15b0c7de7a0954d0d65a00",
+    "evidence/replay/round3/state_plain/memory_rank3_stop.json": "0c0302024154f410a2b75855d9cf547df16075bc63a8b73e58cb200a62dfd53f",
+    "evidence/replay/round3/state_plain/requests.json": "b1fc9ff70627fc06468393d088dfed56d74d2ffa89120e597d9a8b77b0ec0e72",
+    "evidence/replay/round3/state_plain/server/launch.json": "49d1dadfff4fabc4d74b12bf6e02576aaec07fc724ad1d2cd31a059fe6b02468",
+    "evidence/replay/round3/validation.json": "efde9b1b766a7052a90fd4d863a1cfc793824191d107bd1f6fb7f9428256f820",
+    "evidence/replay/summary.json": "35a05c6393c6c2e45a6b33ee0f8842c14a001d324ba62fec2afd2f6dc69cbe48",
+    "evidence/replay/workspace_restoration.json": "2f37090dd39812c43145b9092b6717b8f99aac94366166ea89f0accaaee05996",
+    "evidence/spc_exact_stage1_fair_baseline_r2/analysis/summary.json": "cf2e1854f1da1e036ba7a9e2ec6e853ddde0352c2516b4e0d05c8d8649b17fca",
+    "evidence/spc_exact_stage1_fair_baseline_r2/analysis/summary.md": "dbd5c6ccc5b7e4dfffdbaeeb1fa34434b16a01b1cf529e68c96fe8a699fda173",
+    "evidence/spc_exact_stage1_fair_baseline_r2/contract.json": "982eab7b0b480e8564cc81b8ade51416362b2467b1d29620def95ac22e2359ce",
+    "evidence/spc_exact_stage1_fair_baseline_r2/current_sources/factor_management_observer.py": "eb42b54294509b375590bfa0527d737643c4b10dac13ecf01b9fd7ca42ac3da6",
+    "evidence/spc_exact_stage1_fair_baseline_r2/current_sources/factor_reclaim_value.py": "1f5a5b4d97f482a1174130695d8d24d0b82f309e4377d0a525348d58095a8cb5",
+    "evidence/spc_exact_stage1_fair_baseline_r2/current_sources/focused_tail_observer.py": "80ffe35f8862d6574e6fac3a2a3db77fd7a66e93ab05fdc861e23b2bb0813409",
+    "evidence/spc_exact_stage1_fair_baseline_r2/current_sources/launch_factor_management.py": "e8b72b2ee2086cb514b066f7b7b8ce970d1c6e093a781c64a88e0600d4e69eee",
+    "evidence/spc_exact_stage1_fair_baseline_r2/current_sources/run_focused_tail.py": "17c760fea0c2b8382d3764ca259d3937a7a4ebb9e8662afe5bea223b629eed47",
+    "evidence/spc_exact_stage1_fair_baseline_r2/current_sources/tree_factor_facts.py": "2cced27c918cdcdeb6aab2e90de7153f38a3f571617071c5bc34134fa166da34",
+    "evidence/spc_exact_stage1_fair_baseline_r2/full_r1.log": "2765150cb069f941979148fb33c5d92a3bfba98b8fc1e21294f519e063bc51e3",
+    "evidence/spc_exact_stage1_fair_baseline_r2/full_r2.log": "46d419e2616723e66b0286a648dc93affb4c62b06a38d43f423292d95aa660af",
+    "evidence/spc_exact_stage1_fair_baseline_r2/full_r3.log": "1bbb928c807d1d14a81ad5ef05b2b8dac3ff9cba71cb88f1871cb660d6f21b50",
+    "evidence/spc_exact_stage1_fair_baseline_r2/resources_after.json": "6bdf4c66435f9e3c2626511e5b4df9d38831872c96a0aadb5de9ca5da32b5a1e",
+    "evidence/spc_exact_stage1_fair_baseline_r2/resources_after_full_r1.json": "a8520f2d3f3027d9a2f3f8472183c5b69ba00f6d41dd4b015b76b4088c3e7b2c",
+    "evidence/spc_exact_stage1_fair_baseline_r2/resources_after_full_r2.json": "97ea95eb12fffa025a5bb3550a15d437b603702e03fef90ea910be1a4a7769a3",
+    "evidence/spc_exact_stage1_fair_baseline_r2/resources_after_full_r3.json": "6bdf4c66435f9e3c2626511e5b4df9d38831872c96a0aadb5de9ca5da32b5a1e",
+    "evidence/spc_exact_stage1_fair_baseline_r2/resources_after_spc_r1.json": "10938b8cfa2c60c8a807659be5e1b8b8aa97a77aac85910c0fd2bfda70682acb",
+    "evidence/spc_exact_stage1_fair_baseline_r2/resources_after_spc_r2.json": "d2de78442f2271fb45c16f0a877770a5958c3b8e63fb3c4648ad49c5a41d4a4d",
+    "evidence/spc_exact_stage1_fair_baseline_r2/resources_after_spc_r3.json": "b70730d7877176037fc3a5486783d012a43561e9824dae7168ebc2b294cb8aee",
+    "evidence/spc_exact_stage1_fair_baseline_r2/resources_before.json": "5896406b3f9329f52742fffa8c80a245a33651add2aa8d344d99985130f2549e",
+    "evidence/spc_exact_stage1_fair_baseline_r2/spc_r1.log": "c356fd846334ed6b47b16c973e5ad66acd6b28f44d744296e31455d0a1d6f922",
+    "evidence/spc_exact_stage1_fair_baseline_r2/spc_r2.log": "c356fd846334ed6b47b16c973e5ad66acd6b28f44d744296e31455d0a1d6f922",
+    "evidence/spc_exact_stage1_fair_baseline_r2/spc_r3.log": "c356fd846334ed6b47b16c973e5ad66acd6b28f44d744296e31455d0a1d6f922",
+    "evidence/spc_exact_stage1_fair_baseline_r2/status.json": "e60cb8f2383d78e0f26755d1202b86da444cb14f58111bf52f6961acb3f7d32d",
+    "evidence/spc_exact_stage1_fair_baseline_r2/workspace_restoration.json": "2f37090dd39812c43145b9092b6717b8f99aac94366166ea89f0accaaee05996",
+    "evidence/spc_execution_replay_r1/analysis/summary.json": "de988f1b1dd5adab0eead255a734652eb31bb64c9e67bcfe659b8f65cc418cb9",
+    "evidence/spc_execution_replay_r1/analysis/summary.md": "46a6f831cfaf1a8bcc265f6521ba37c36e6f8729f77f569e60cb88bde01b3084",
+    "evidence/spc_execution_replay_r1/contract.json": "ec369a98d3c2f414dc95e87b42f538e59a4859d68950bfef406df30c5273b01e",
+    "evidence/spc_execution_replay_r1/current_r1.log": "c356fd846334ed6b47b16c973e5ad66acd6b28f44d744296e31455d0a1d6f922",
+    "evidence/spc_execution_replay_r1/current_r1_command.json": "c8c150f26ac9a5ead3204ee16a4d4917c95d07d00334035501ef1e61c68ec839",
+    "evidence/spc_execution_replay_r1/current_r2.log": "c356fd846334ed6b47b16c973e5ad66acd6b28f44d744296e31455d0a1d6f922",
+    "evidence/spc_execution_replay_r1/current_r2_command.json": "a465a36ead9b8361c5787b88260c9ed9a362a28dd3a2584a5991250849ca23ff",
+    "evidence/spc_execution_replay_r1/current_r3.log": "c356fd846334ed6b47b16c973e5ad66acd6b28f44d744296e31455d0a1d6f922",
+    "evidence/spc_execution_replay_r1/current_r3_command.json": "34ad104546dfcc9dc8376344eddbc8d009571488c3c0d425d7d32b5feff9f8c4",
+    "evidence/spc_execution_replay_r1/current_sources/factor_management_observer.py": "eb42b54294509b375590bfa0527d737643c4b10dac13ecf01b9fd7ca42ac3da6",
+    "evidence/spc_execution_replay_r1/current_sources/factor_reclaim_value.py": "1f5a5b4d97f482a1174130695d8d24d0b82f309e4377d0a525348d58095a8cb5",
+    "evidence/spc_execution_replay_r1/current_sources/focused_tail_observer.py": "80ffe35f8862d6574e6fac3a2a3db77fd7a66e93ab05fdc861e23b2bb0813409",
+    "evidence/spc_execution_replay_r1/current_sources/launch_factor_management.py": "e8b72b2ee2086cb514b066f7b7b8ce970d1c6e093a781c64a88e0600d4e69eee",
+    "evidence/spc_execution_replay_r1/current_sources/run_focused_tail.py": "17c760fea0c2b8382d3764ca259d3937a7a4ebb9e8662afe5bea223b629eed47",
+    "evidence/spc_execution_replay_r1/current_sources/tree_factor_facts.py": "2cced27c918cdcdeb6aab2e90de7153f38a3f571617071c5bc34134fa166da34",
+    "evidence/spc_execution_replay_r1/legacy_r1.log": "c356fd846334ed6b47b16c973e5ad66acd6b28f44d744296e31455d0a1d6f922",
+    "evidence/spc_execution_replay_r1/legacy_r1_command.json": "e9f9aabcfe37d73086ada2918e160afccc885f6070fd860622f8f573f6da83db",
+    "evidence/spc_execution_replay_r1/legacy_r2.log": "c356fd846334ed6b47b16c973e5ad66acd6b28f44d744296e31455d0a1d6f922",
+    "evidence/spc_execution_replay_r1/legacy_r2_command.json": "77fcd799201fd3fb05fbadc48cd35641d60d18c7618348aed1e8a8b2b81ed39b",
+    "evidence/spc_execution_replay_r1/legacy_r3.log": "c356fd846334ed6b47b16c973e5ad66acd6b28f44d744296e31455d0a1d6f922",
+    "evidence/spc_execution_replay_r1/legacy_r3_command.json": "5b9f183cead7d1464aa9c43306d25ffa6af56729e3e5262005f78392917345c0",
+    "evidence/spc_execution_replay_r1/resources_after.json": "836af1acba11d40922f6011163d53791c1dd3050899c247cc7a6cc03d2f6d227",
+    "evidence/spc_execution_replay_r1/resources_after_current_r1.json": "d1e0544d432e9192f6e550a22815d8957b87c117884ebce689064245b96ea972",
+    "evidence/spc_execution_replay_r1/resources_after_current_r2.json": "c750d7c09403edbad816c2c34fa4987a356b1af730090adfdf38d9867ce7b464",
+    "evidence/spc_execution_replay_r1/resources_after_current_r3.json": "7be43bab808e1970b6823602ceac6bbf373566965da767aacec4659fee298790",
+    "evidence/spc_execution_replay_r1/resources_after_legacy_r1.json": "b030b605ff298f7ed0dae886ec9e958af2345dab3256a70b31a1c3b34a7b6626",
+    "evidence/spc_execution_replay_r1/resources_after_legacy_r2.json": "4299de1dd7ecdcb6ff89c2e0769dd350c041b9abac3b2dc7a8a7cf21d378e672",
+    "evidence/spc_execution_replay_r1/resources_after_legacy_r3.json": "bbcc7aad06ee01bcb8fff412b43ce17399b69ca0b89f27e9f49f5a59440ead38",
+    "evidence/spc_execution_replay_r1/resources_before.json": "587f0a1ae7e21a9017e61c70790acbd746d7b6fcf942190a0a3783da9e933226",
+    "evidence/spc_execution_replay_r1/status.json": "58fec671c8f96dfc607a71f9718b79e02a7267259969a0d96073aa8719e287fa",
+    "evidence/spc_execution_replay_r1/workspace_restoration.json": "2f37090dd39812c43145b9092b6717b8f99aac94366166ea89f0accaaee05996",
+    "launch.json": "09eea15a6ddadb1d93ea88061d9eece2babc625676531140fd0887476a5c3e6e",
+    "restore-map.json": "1637787ad6b287163ec764382f79b427436b6c70f727f16e66e39eec8c52d1f7",
+    "spc_baseline.json": "5e381a756aef05323014503d72adc95432201f586141ef98cce0047162b5f1c1",
+    "tools/restore_deferix_checkpoint.py": "173bbd5ebd7f0f951e701a4cfaed70dd2bdbcaca6907ebdbb0df3cc421d5e091",
+    "tools/save_accepted_coverage_checkpoint.py": "5b26e7b174d946abdf1810005ab967241da995e0f1c9554c3f8eedcf8a84c750",
+    "tools/test_restore_deferix_checkpoint.py": "a534bb470d082f43b0c76aa186d9b5b56de9dfad0822afd1bbc468b780af58ed",
+    "tools/validate_coverage_checkpoint.py": "269a9ce1aec2eaa21a55e5ac2c9cbb52d5b327ba25a933789f22cfd033028ddd",
+    "validation.json": "32b9d53cd086041cad0d5a429e5ff46d00f54a7309e5702a93f0a827a445e88d"
+  },
+  "benchmark_entrypoint": "codex_coding/src/v0.1.20.62/run_stage1_fair_baseline.py",
+  "diagnostic_reference": {
+    "configuration": "4096 prefill graphs + 16 MiB custom all-reduce",
+    "mean_ttft_ms": 152.35255530922475,
+    "mode": "SPC State-only exact, legacy execution",
+    "result": "spc_execution_replay_r1/analysis/summary.json"
+  },
+  "engine_base_commit": "b83f801e02aa5f55f5a4eba2e7094f6857187fe0",
+  "engine_source_sha256": {
+    "python/sglang/kernels/ops/mamba/convreplay_paged_capture.py": "b77c7496c42f4c50b2deb88900b90908ff23d560fc9511e5322692a2c1a4c211",
+    "python/sglang/kernels/ops/mamba/convreplay_paged_restore.py": "d62637305c6ba9acd96dfb517a95a8a1b34d5f8fbd619488b6e41595698697f0",
+    "python/sglang/srt/managers/schedule_batch.py": "77f24d84974e856568a871845f34df7b3ea60fd0b003119201f582c45a7da53d",
+    "python/sglang/srt/managers/scheduler.py": "a61c2d915ccdaca84ca6a7475c6ad3204c1ba8db46cfd75e8b3dc14653a3c240",
+    "python/sglang/srt/mem_cache/convreplay_ab_planner.py": "b09c850e8af2b9b556358d1f25d7c68458ac8f1095e5af56721f5085d551b641",
+    "python/sglang/srt/mem_cache/convreplay_async_planner.py": "372a67d0c7068bbec60282a290c819aff66e619cb57ec4747c655517ec719209",
+    "python/sglang/srt/mem_cache/convreplay_demand_posterior.py": "19f15a3fd128fe74fc74ce899b9408bf122c8c9d9bcfe74be56edaf6f19a8f6d",
+    "python/sglang/srt/mem_cache/convreplay_demand_profile.py": "20a6ff843ee7ce49910faf4fc374e94deb5a37e6ad579e7253d4d3133d7398b8",
+    "python/sglang/srt/mem_cache/convreplay_online_planner.py": "74b680a8acb895750723a7e1c122e4bba760df1fc4ee300b38488fe749603aad",
+    "python/sglang/srt/mem_cache/convreplay_unified_value.py": "5404aca0bd549ef7e6df2794d000f09cc2c414daef2f6c22812b0715b001779d",
+    "python/sglang/srt/mem_cache/replayssm_convreplay_factor.py": "7346751abec398c5809247324826d83ad3e61b2ca740b2271b4c1e02247fc55a",
+    "python/sglang/srt/mem_cache/replayssm_convreplay_hot_arena.py": "ce268c21b2b4b217b96c12177f9f6f47f75e398bab411df192fd27c80cfbcdfb",
+    "python/sglang/srt/mem_cache/replayssm_convreplay_hot_state_store.py": "499e95607ac7dd2da5a826d0a33a2d9fa6ba3135813cb4bbc9c2bf3b51dabce0",
+    "python/sglang/srt/mem_cache/replayssm_convreplay_runtime.py": "19b1534cfc28c7e617e6d38c5b8c4c0141e6804ee3b9ec1342e93451279665ec",
+    "python/sglang/srt/mem_cache/unified_cache/components/mamba_component.py": "9d2ebf1cf58598e73e43eb7dd9d898e2425afa538687cc2255d4ff2448c3d4c3",
+    "python/sglang/srt/mem_cache/unified_cache/unified_tree_core.py": "f930f2d960d33d02d250ab4c3888fd8cbba220098d493bd278f8aa2e5d20237b",
+    "python/sglang/srt/mem_cache/unified_radix_cache.py": "3502bda9472b3bf9b4f05cf31e9d58fdf70bf7dcee7d2f09fa77bb60444d214a",
+    "python/sglang/srt/model_executor/forward_batch_info.py": "8dd8a07eb2eab2abf8d6711f8ebc28f2d2e7a99da4a31079e48b7a03660babce",
+    "python/sglang/srt/model_executor/gdn_convreplay_paged_restore.py": "c478a4380281b52f74763479f676e82c0951863c5e5f017a2d1f029722ef06eb",
+    "python/sglang/srt/model_executor/gdn_prefill_graph.py": "67739911a413c348b7c74ec24011c270b8072000b3afb3380919825574692406",
+    "python/sglang/srt/model_executor/runner/prefill_cuda_graph_runner.py": "92bd98acc32b5281f5120d082f74dd790c9896efeadd67132efa0f28daa89af8",
+    "python/sglang/srt/server_args.py": "4d88cb9de4275641729ed58a47ea83af2548d6ce0cdc854e83db7fd4ef0d632d"
+  },
+  "entrypoint": "codex_coding/src/v0.1.20.62/launch_stage1_spc.py",
+  "external_requirements": {
+    "model_path": "/home/wuhang/models/Qwen3.5-35B-A3B",
+    "model_weights_bundled": false,
+    "native_dependencies_bundled": false,
+    "python_environment": "/home/wuhang/miniconda3/envs/cachem"
+  },
+  "historical_metrics": {
+    "active_token_total": 248763,
+    "completion_rps": 7.437592021114101,
+    "completion_window_s": 53.24303872487508,
+    "requests": 396,
+    "round_mean_variability_ms": {
+      "maximum": 144.93330150920278,
+      "minimum": 134.89372429621378,
+      "population_stddev": 4.729903478751582,
+      "range": 10.039577212989002,
+      "sample_stddev": 5.792925027778235
+    },
+    "round_means": [
+      144.93330150920278,
+      134.89372429621378,
+      134.9056083338589
+    ],
+    "send_lag_ms": {
+      "max": 4.842532860346971,
+      "mean": 0.8985320356050502,
+      "n": 396,
+      "p50": 0.7931591158154561,
+      "p99": 3.46098593881905
+    },
+    "slo_goodput_rps": 7.324901232915403,
+    "slo_ms": 500,
+    "slo_passed": 390,
+    "ttft_ms": {
+      "max": 664.2112119589001,
+      "mean": 138.2442113797585,
+      "n": 396,
+      "p50": 111.19525856338441,
+      "p99": 519.7885751258582
+    }
+  },
+  "limitations": [
+    "Exact147 recorded source/input hashes, launch configuration, arrivals, warmup protocol and core commit reproduced.",
+    "Installed native dependencies, model-weight bytes and machine execution state were not exhaustively pinned historically.",
+    "Three ordinary repeats, not proof of universal stable performance or numerical equivalence.",
+    "SPC is historical same workload/nominal budget272State but older4K graphs; exact current-executor SPC unavailable.",
+    "Original recent candidate files were backed up and restored byte-for-byte after measurement; no integration or commit.",
+    "Supplemental dependencies are captured now and explicitly not claimed to have historical manifest provenance.",
+    "Complete reproduction requires the recorded workspace layout and external model/dependency environment."
+  ],
+  "name": "v0.1.20.62-spc-exact-baseline",
+  "official_baseline": {
+    "active_token_total": 912075,
+    "configuration": "current 6144/8192 prefill graphs + 32 MiB custom all-reduce",
+    "goodput_rps": 7.457242073444806,
+    "mean_ttft_ms": 134.14066772193019,
+    "mode": "SPC State-only exact",
+    "p95_ms": 336.16352500393987,
+    "p99_ms": 440.58771105483174,
+    "result": "stage1_fair_baseline_r2/analysis/summary.json"
+  },
+  "original_external_data": 8,
+  "original_external_python": 117,
+  "original_manifest_entries": 147,
+  "payload_sha256": {
+    "codex_coding/results/v0.1.20.60/ab_skeleton_budget_serving/planning_fast.json": "addf1fd63a828c9c889ec8a1a5ff1f77f68cdae7c6469557bba469659b2aeac0",
+    "codex_coding/results/v0.1.20.62/batch_bucket_probe_r3/arrival_contract.json": "e614628ef3118aa6bcf56d6a3f5a51f5a0a3e9130e30fc63a93f80468d020a04",
+    "codex_coding/results/v0.1.20.62/batch_bucket_probe_r3/configuration.json": "514e2008e03ed982b6532fea25aa7b47eb69ffa02a89bd83efd134348ed504bf",
+    "codex_coding/results/v0.1.20.62/chunk_prefill_cost/prefill_cost.json": "f990877b274ea3bea22535294a3f521683129f5802233e21123f00c0c8035997",
+    "codex_coding/results/v0.1.20.62/chunk_restore_cost/restore_cost.json": "fb116b6e041dd71cdc20ff24b8dd67683ff07d8a731ac33c79bbcd8a22b1ab73",
+    "codex_coding/results/v0.1.20.62/custom_ar32_serving_acceptance_r1/configuration.json": "e24e09432276b28a46b0275080bb17599cc0423e4b8da3a2451ed2fe071a7db7",
+    "codex_coding/results/v0.1.20.62/factor_aware_planner/recovery_cost.json": "e1fcf943b8285cbf248bad0cbee9fbcf52f5fcc075624e7264bd0bd294692ed1",
+    "codex_coding/results/v0.1.20.62/quality_spc_periodic_272/rate8/spc_state_only_r1/state_plain/server/launch.json": "1bd94913caccbdb7c29e74b0554b5f412288656449c2b4ebfee16e41a67a2184",
+    "codex_coding/results/v0.1.20.62/runtime_plan_reuse/serving/reuse_r1/state_plain/server/launch.json": "5d223f0a8cf0ea745d509169e70aa69096893c46070bbcaa38e32a1446ec37be",
+    "codex_coding/results/v0.1.20.62/tail_reclaim_r1/configuration.json": "4e399625d0e17d98caddb4fd2d17a817bb48c76d267636d51595d46e3dd1adc3",
+    "codex_coding/results/v0.1.20.62/toolmind_four_family/manifest.json": "788be02654ad1e3f8ce709db14fa87e470e0564410aed60319758881281a1264",
+    "codex_coding/results/v0.1.20.62/toolmind_four_family/workload.json": "ddba9836cd4c7f7249dd396746fb6e01528dbc4ae716e8a4732cce1da1bc0016",
+    "codex_coding/src/v0.1.20.54/prefill_graph_log.py": "b4394140d12b966ace5fe6a2b6480d41631a8811eb2b4e77933aa89997864df9",
+    "codex_coding/src/v0.1.20.60/analyze_ab_budget_breakdown.py": "0a42512763b911d9b238c5019b9c88108571766854c70258d649160e0a87a26f",
+    "codex_coding/src/v0.1.20.60/measure_ab_budget_serving.py": "2c9150d4838af426ff7de9fcf4d3769cd1f9c724fde6aeb4391a578842f45853",
+    "codex_coding/src/v0.1.20.60/prefill_token_metrics.py": "36bf68d918c7f866dc0403b94d22e942a56955dc88c0c958185980b309cf344e",
+    "codex_coding/src/v0.1.20.60/run_quality_comb_rates.py": "8f08bd482585cb3524a25ef5ad2fa7ab3f0cb01dcbe3e71b4a96dc5137229cb3",
+    "codex_coding/src/v0.1.20.61/analyze_online_lifecycle.py": "4063359e114fbf1ab1dab1d599fa265d8bd3396248c988a31a3ed7866671ff0b",
+    "codex_coding/src/v0.1.20.61/factor_capture_capacity.py": "2269736ecbb8d464b24f05d4cbab43b23921ad67417fdc6fec7e1aa02507c12d",
+    "codex_coding/src/v0.1.20.61/factor_reclaim_policy.py": "baaad7100e08374ad0028b8077bb8cc40d91cf33572c9ad73d29a71fc905332d",
+    "codex_coding/src/v0.1.20.61/full_factor_cache.py": "d1fff3cb25b64d27c189fdf9ec1133988ca2e737ea157c7c308b1413115be928",
+    "codex_coding/src/v0.1.20.61/launch_full_factor.py": "31b45b7f60c869787123d18eba0c39be1d7c9c1844b2922392d716c2e32036e5",
+    "codex_coding/src/v0.1.20.61/launch_online_lifecycle.py": "9f4e7a87b870058c1bb22d499a8f1e0d6e39685b056bb9be4f873f2506e75695",
+    "codex_coding/src/v0.1.20.61/launch_state_breakdown.py": "a5a8b223fb08adad5c3557b03073b81fbed0e79cf60980198b7f0cf1d46b4b25",
+    "codex_coding/src/v0.1.20.61/run_gdn_graph_serving.py": "d92fb58ff870c2cb680f2cb97a83d5475d95b2f2909cedc61e5cb45e6be39424",
+    "codex_coding/src/v0.1.20.61/run_online_lifecycle.py": "7bfc9b508af9acc9107321191e04e6831519466ffa0e32a5b14f9fcab65cfb6d",
+    "codex_coding/src/v0.1.20.61/token_restore_probe.py": "1e618516fe7ab4e0a2356d8199dcf70c929b908d71fb26b41dc689c3b3b0fcf9",
+    "codex_coding/src/v0.1.20.62/analyze_cold_tail_serving.py": "07e502258f3952ce12d21afffbfb73b891ce6493e5b7d8ca43f2b741f3c4875d",
+    "codex_coding/src/v0.1.20.62/analyze_demand_posterior_serving.py": "8b0cbc1a649ffb9a59966a583430159acfd8788589b3374e9017621c6e2e002e",
+    "codex_coding/src/v0.1.20.62/analyze_factor_cost_reclaim.py": "c9c5de228b194434294cce0060053c1aa57e1ac69dcd133ec17a68c3c1780575",
+    "codex_coding/src/v0.1.20.62/analyze_factor_reclaim_minimal.py": "abaa2f6a82451a7eb6b77919d0d5c3ae56208e3b4dcda704744815f622805e3c",
+    "codex_coding/src/v0.1.20.62/analyze_prefill_admission.py": "d23f4d9db3e74cb726dad2e5326f9821db91fb5549e2fe4300aef6410214a384",
+    "codex_coding/src/v0.1.20.62/analyze_reclaim_strategy_confirmation.py": "44e0ef908cb8033866b6fb18213b973e2a46f181127f8afd73fd058c005da65f",
+    "codex_coding/src/v0.1.20.62/analyze_sequential_reclaim_serving.py": "525f7eaec7f4917a9bb0fb4ec75aaccf0ebbb3c3e9c57717d55d6d2f0702532b",
+    "codex_coding/src/v0.1.20.62/analyze_spc_execution_replay.py": "ffd6e278106364de58395b9ce595130b6a10983cf5f4a4ae7131bc5fc909018c",
+    "codex_coding/src/v0.1.20.62/analyze_stage1_fair_baseline.py": "583212d7fec357ad890f30b61ccaf1401d27518d26e9a11a5809da8906711a63",
+    "codex_coding/src/v0.1.20.62/analyze_tail_headroom_serving.py": "c46544b0483fd3453a0c1d369fbf777edf49e994a1156666b473fd86123a0113",
+    "codex_coding/src/v0.1.20.62/analyze_tail_reclaim_granularity.py": "e151bc7521bb70fc75fe7b8d3e4d7d0c5403cb1585edd834ab69bd4d91176b98",
+    "codex_coding/src/v0.1.20.62/analyze_tail_reclaim_overhead.py": "bbc2056615503eb09a328fb006c1d4ab47a3a87d4a26198ba962d940c34fc1cc",
+    "codex_coding/src/v0.1.20.62/analyze_tail_reclaim_serving.py": "f6fc9237f308a7658b83eddba59730a63327c018642b57847ee7144299b31016",
+    "codex_coding/src/v0.1.20.62/analyze_toolmind_branch_serving.py": "37a79f021100387d61b06e4e07161711b298a304cd091e6aa3106664e7c7c33c",
+    "codex_coding/src/v0.1.20.62/analyze_toolmind_four_family.py": "d2eb6b82bc9a3e2fac368f5f9ebbb82f1d244a0770572380d888f7be44a897ad",
+    "codex_coding/src/v0.1.20.62/analyze_tree_factor_serving.py": "b6302843f2b1e64d2df74874aa59dddafd16d9d90fce99c2d7efa43d73eba799",
+    "codex_coding/src/v0.1.20.62/analyze_whole_common_serving.py": "0c266b7673e8d7745fe8ab347736abc3f8bc67251bf88100a62be10ea42b81db",
+    "codex_coding/src/v0.1.20.62/batch_bucket_contract.py": "1004dbb7bbfab1014c0aaf424d935ec433e8892e09f2ffdab993c75f28074f14",
+    "codex_coding/src/v0.1.20.62/batch_bucket_probe.py": "8be664d400644d7d62ec0e4aadccdb3c7184515851998e4249b1327269a8da73",
+    "codex_coding/src/v0.1.20.62/check_whole_common_bootstrap.py": "0d4a9fb85b6f49245478d89de2947bcbec25ccbdaff10ddc80648f5421a06703",
+    "codex_coding/src/v0.1.20.62/chunk_prefill_cost.py": "f94a7d83287cd454911a1baa27877f7037bda4e6f2bd2cc3dd17a0a1d82adfdc",
+    "codex_coding/src/v0.1.20.62/chunk_prefill_planner.py": "dc1ad9c2a313598af0780d6b22723d34347ec75aebc523b02582cfcd3b5573be",
+    "codex_coding/src/v0.1.20.62/chunk_restore_cost.py": "cb2c59090b8bab83936cf3e85cbf422824e95ece5d98b4dad2b1238e3f9e110b",
+    "codex_coding/src/v0.1.20.62/cold_tail_value.py": "0e8f3b5253ebe3f7c6629cbbc41d5a4cd2e5ae5a2cf968792c6b152d36644a34",
+    "codex_coding/src/v0.1.20.62/custom_ar32_config.py": "c974af7410e236d6b818f261739a12f49a08b783f9f40f795d40680e00386541",
+    "codex_coding/src/v0.1.20.62/factor_aware_async.py": "b45d3992c5670a5fe5479ef010bdfc3476317c405e207dfa54f450b47a393dda",
+    "codex_coding/src/v0.1.20.62/factor_aware_coverage.py": "6102a59b803a9eef80092ad5e1c588d3e172825884c4aa3766ddd36e7716d81e",
+    "codex_coding/src/v0.1.20.62/factor_aware_value.py": "ae1ce35be2757625063cdc3a33f50cefcdbba3bf09f7657c8a5cf5558cee7019",
+    "codex_coding/src/v0.1.20.62/factor_coverage_view.py": "0b24d60fc83f25d980bacf3fc03faacbcb7ea97213929d22ce111364fd166349",
+    "codex_coding/src/v0.1.20.62/factor_management_observer.py": "de342e40a9debdc492df009a94f468b112b1b31b41f4d2bad479693c77fb36f5",
+    "codex_coding/src/v0.1.20.62/factor_reclaim_candidates.py": "c8bf1b17343498a65f480be03545c5f8715370b142e60e9a383fafba1fe3c625",
+    "codex_coding/src/v0.1.20.62/factor_reclaim_value.py": "181771d2bde99367b740b9933e0380d70e330a397e008b126fcd364c6d793dff",
+    "codex_coding/src/v0.1.20.62/factor_restore_segments.py": "c398f4012688a2867a69363bffdd1533287017b47c1d4b7dc0572bab967b8bf4",
+    "codex_coding/src/v0.1.20.62/factor_timeline_events.py": "f90d79ce4c50715a7e51a0680a917a233832355fde9e45a49df7b682846ba75d",
+    "codex_coding/src/v0.1.20.62/factor_timeline_ingress.py": "ea55346911e6131ec137e5e7f84725bb2ad175191de53a07cc38b747bb50150a",
+    "codex_coding/src/v0.1.20.62/focused_tail_observer.py": "4e1177865f0916ea2c78bbbfa4396dffa50c739d46a44d9066c3c3ece6099db3",
+    "codex_coding/src/v0.1.20.62/freeze_tail8_default.py": "cc8309c4d2af5168afb648e1bf1e176c69c9ae4996549efff54a13683c0dab46",
+    "codex_coding/src/v0.1.20.62/full_factor_cost_reclaim.py": "5446c1c771cd2101a02b9d9458a54b56c5964de07a0ebed3d069160d4d12b7e6",
+    "codex_coding/src/v0.1.20.62/full_factor_paged_cache.py": "6e788e5415d2b46d110c7cce8946928e7db4b2b581d7704d8f0c5d81e6d8258e",
+    "codex_coding/src/v0.1.20.62/full_factor_prefix_reclaim.py": "c8f926eece7034e53daade70dd8268e9ee2fc1a2b9b004de33273962d33f1bdb",
+    "codex_coding/src/v0.1.20.62/launch_batch_bucket_probe.py": "872942f0509ae5f6c651e4bd540e096916813cf610c7640bac31249e724e973a",
+    "codex_coding/src/v0.1.20.62/launch_chunk_prefill_planner.py": "0fac71c74148bf39a5cacfdfca68485338374e1743fde29eda67145dce82530f",
+    "codex_coding/src/v0.1.20.62/launch_cold_tail_factor.py": "0f6863324d4fcfea60d6c37eff6fde03c52fc95b641c2eaf2dda406f452ee16a",
+    "codex_coding/src/v0.1.20.62/launch_factor_aware_planner.py": "0387992f112735ee1a9cb9f08f4ede869fe21a8b711d812bed34f6e9e92ef12b",
+    "codex_coding/src/v0.1.20.62/launch_factor_coverage_reuse.py": "84cd0c5d61f95a6cc9a32ceb3a3a8a2d758ae7aab7971450a77060cd803b57d4",
+    "codex_coding/src/v0.1.20.62/launch_factor_management.py": "c65a170de7ae450621b56d3790f02f3d86ede73d79d83d30120bca4bcd118e64",
+    "codex_coding/src/v0.1.20.62/launch_focused_tail.py": "027d1c2ee6c4ebe089180d9b06e05edb425008ea4398d72712c760b2024e572f",
+    "codex_coding/src/v0.1.20.62/launch_long_restore_serving.py": "6b2523eabddbe7039401075431e8ff061529dc89a8e13a2919fb6acbde600c7c",
+    "codex_coding/src/v0.1.20.62/launch_memory_comparison.py": "1d8172c1e364c5232518e313265a27b74d1963a8ebba6c6f8140d56871211e84",
+    "codex_coding/src/v0.1.20.62/launch_posterior_factor.py": "bcfbab8f5b132f39b8f02d8b62892017f7a980133f5aecfea085d01f1a4b53e7",
+    "codex_coding/src/v0.1.20.62/launch_quality_full_baseline.py": "4f601129a44db8788e82131ecfdbdc9f072af793c977b6a59bad9abdd10308cf",
+    "codex_coding/src/v0.1.20.62/launch_reclaim_strategy_confirmation.py": "9718a8d50396b0f8c7e76ed14fa9db9625f683d4e7bb679cc8e5fd052b16eadc",
+    "codex_coding/src/v0.1.20.62/launch_runtime_plan_reuse.py": "350489233f25364025e0f6d5a05a86f5fde4bc816cd1fce1d0e207f5fe32fecc",
+    "codex_coding/src/v0.1.20.62/launch_spc_execution_replay.py": "22071d31c3e140abd5c39a3397498c933c504762447a4af5bc776e1f830a704b",
+    "codex_coding/src/v0.1.20.62/launch_stage1_spc.py": "2d76b5968365d390655817c022a33a5e40e9b0a534fe1cf3bf3fd55b5328b441",
+    "codex_coding/src/v0.1.20.62/launch_tail_headroom_serving.py": "f1f8d3580e34f6fe1a6ac46fcea82dd0bdd4ba8eef598c1c0589e18b28d346c4",
+    "codex_coding/src/v0.1.20.62/launch_tail_reclaim_serving.py": "0a394d1950d939102c48a8fb671f753f6dc2e07ba2cdf8946e13aa309777faa0",
+    "codex_coding/src/v0.1.20.62/launch_toolmind_paged_full.py": "706649cb928bf3923bb9532eee8e13d57e52404ca77227c9f120334a058e20d8",
+    "codex_coding/src/v0.1.20.62/launch_tree_factor.py": "3e5c4849f28624faa98f4a5fd653e5d0392ed5569669ed46a3c1897b6f89c414",
+    "codex_coding/src/v0.1.20.62/launch_whole_common_path.py": "2cd50a6614ecc8f2a2a85b73a2f14567528f20caf98e987c7d3e53ebdd4f76e6",
+    "codex_coding/src/v0.1.20.62/long_token_restore.py": "6a806de98c9cc4e9963aacded9fe4adbed74899ab78a1bad190781d8a86285e8",
+    "codex_coding/src/v0.1.20.62/run_batch_bucket_probe.py": "77817933f7c95925cb6f978d8bc68fdb13648d97aea93c2b90df9575177f349f",
+    "codex_coding/src/v0.1.20.62/run_cold_tail_serving.py": "81f77021e954eb8f79a2605c5261d85f5dfed1a29ac79375b3a38f5286c6bf9e",
+    "codex_coding/src/v0.1.20.62/run_custom_ar32_serving_acceptance.py": "65a9c23803bab3e6c8201c310ad82ecc65f511621b983ad7108f9231be3cbe52",
+    "codex_coding/src/v0.1.20.62/run_demand_posterior_serving.py": "72dc1f78abd18411ae408982bf096cc772d2fd4de445cb66361f72e1ca52bf2e",
+    "codex_coding/src/v0.1.20.62/run_execution_warmup.py": "9aa339432290ebf08079f087ddddbd0e9eeb488123fced2bc4503d6bb20c30f6",
+    "codex_coding/src/v0.1.20.62/run_factor_cost_reclaim.py": "77b8cfc1b2c1ad51c89f936f55e728338de824cc52d02a7c8709466d6e98eff0",
+    "codex_coding/src/v0.1.20.62/run_factor_reclaim_minimal.py": "f39634d69388b7985d60af0b5ae66d0d424f21aa9e7909a0da072f615d82dba5",
+    "codex_coding/src/v0.1.20.62/run_focused_tail.py": "17d0b273c2248ab2bb6ba52796ff1eac3f0f7e8c94979fe9e006d89bca98f746",
+    "codex_coding/src/v0.1.20.62/run_memory_comparison.py": "fbffe8108b69364ce4e7c40c3710e9c00a3e015b0ab85aeb6986197ca3919ba6",
+    "codex_coding/src/v0.1.20.62/run_prefill8192_serving.py": "e66b6cd75e7a5439cff1cad50522bbd25ef9df23f6a0e7752396d10e43ddbeb7",
+    "codex_coding/src/v0.1.20.62/run_quality_full_baseline.py": "e0d777fa53b942b90d92c5fafe130cb088e690c6f795e4dfdd240a15992802f1",
+    "codex_coding/src/v0.1.20.62/run_reclaim_strategy_confirmation.py": "65aa5099a14a9f79c07abc355a0e22428ec4412ff356a88dd15535adaab61121",
+    "codex_coding/src/v0.1.20.62/run_sequential_reclaim_serving.py": "698951c60ab676ddff05606a5666d49d898b20e3e47ed18f1c842992acf0e5b1",
+    "codex_coding/src/v0.1.20.62/run_spc_execution_replay.py": "199621adb64d6e3a1a4d6e4b52c675f3341d0380591c96034b1b03e9b7ff6668",
+    "codex_coding/src/v0.1.20.62/run_stage1_fair_baseline.py": "7b76a22e8de4cf67f295987121df60f7d365679b022bc699439439aa7aca9691",
+    "codex_coding/src/v0.1.20.62/run_tail_headroom_serving.py": "6a8b05dbabc68cb7605b927177c561a736c83b51c2af0fb77e1df5fda6896960",
+    "codex_coding/src/v0.1.20.62/run_tail_reclaim_serving.py": "e82d019900a57c94c19728ea8db488fdcdd684c678b7fb054e413147e4f5585d",
+    "codex_coding/src/v0.1.20.62/run_toolmind_branch_serving.py": "c4d8b7b5710e43a003becf8d9c627bebaef7e37e4e6aa2836f081991232a4f31",
+    "codex_coding/src/v0.1.20.62/run_toolmind_four_family.py": "1b646f9abcefe326674c622e6bd5980705bf43d80086e8eaf303b46d16f13622",
+    "codex_coding/src/v0.1.20.62/run_toolmind_paged_full.py": "c8aa38538382d8a51817da819825e2e992d90edb749103acea5f1118dfa32771",
+    "codex_coding/src/v0.1.20.62/run_tree_factor_serving.py": "e31f1eb0d35aace1299af5711c5a2ac7e84243cd298600a89511e9b2c8f0a430",
+    "codex_coding/src/v0.1.20.62/run_whole_common_serving.py": "8cd34ac342359c45fed8883070d65e90a5cbdb8dabf39b3b269d428f88471457",
+    "codex_coding/src/v0.1.20.62/run_whole_tail_stability.py": "4303d679b05b69fc9da6b8a82bee0648124a295481cfebf4a3e275b59a17a050",
+    "codex_coding/src/v0.1.20.62/runtime_plan_reuse.py": "c4f4a9013b294c290839ec0eb5266cb1911d617fdaa5bcca2a92d65d79376e40",
+    "codex_coding/src/v0.1.20.62/save_reclaim_checkpoint.py": "8b27d373bb7fd7df3bfeb3a30067db009378e33e23320890f5f4e9e50d3bb7ce",
+    "codex_coding/src/v0.1.20.62/test_batch_bucket_probe.py": "408239954868030ac8479d951550aa75715eb471b235b65f01e8f5eda0eb29ac",
+    "codex_coding/src/v0.1.20.62/test_chunk_prefill_cost.py": "7c8ed3db712fce793e03fd854902bcd53002ed5901782dcb3f2eeee832f2d649",
+    "codex_coding/src/v0.1.20.62/test_chunk_restore_cost.py": "52127d08b0d19b39a6e7ec22d678702073e115a3b9ada8264f0832e71435fc36",
+    "codex_coding/src/v0.1.20.62/test_cold_tail_serving.py": "3016905fb130f5352febc8f1d50306799941729ba3108007659b04e4dd0fe839",
+    "codex_coding/src/v0.1.20.62/test_cold_tail_value.py": "1ae76139bf860b2296d23ba520aae2032e30a5d4d2a9f3495413f6d403b83630",
+    "codex_coding/src/v0.1.20.62/test_demand_posterior.py": "07934ea6735e8f607e00a554f476871600b69ab766f0b31a0b17ecabcf4920ff",
+    "codex_coding/src/v0.1.20.62/test_demand_posterior_serving.py": "f9faacf847212c9d125a01017154b794356aec21f35cecad2a28faaf804b0892",
+    "codex_coding/src/v0.1.20.62/test_factor_reclaim_value.py": "9447679e02c8caf165d88a05d0183779908a61bf41407e635ff910de165a8152",
+    "codex_coding/src/v0.1.20.62/test_full_factor_chunk_capture.py": "19160bcb8b76e2fe0cf82aec5bacdf75059b4c00b26d4075c91da1736424e2bb",
+    "codex_coding/src/v0.1.20.62/test_full_factor_eager_capture.py": "195625b94514e263572464a1ecd983cb3d9e33ac91dcee87f0776caeea6bb98b",
+    "codex_coding/src/v0.1.20.62/test_full_factor_paged_cache.py": "cd5efc5f3e2a445443c798d75fa83f02a01cc913b7ffd5d90690e5ac3f131bba",
+    "codex_coding/src/v0.1.20.62/test_full_factor_prefix_reclaim.py": "00e85aebe08abb83222dec251982719a23f1da91e6dfe5e1e97d95b4ef166b85",
+    "codex_coding/src/v0.1.20.62/test_headroom_allocation_sequence.py": "af22f4cb360849a5ae0c38f6bcaeb48bd783bfc13bb1246b58f32a6356b05a21",
+    "codex_coding/src/v0.1.20.62/test_prefill6144_graph.py": "53b6dd8aaaa42dde8e7dfe171ae6df47930c59625e6921ef5e2dd431e06920e4",
+    "codex_coding/src/v0.1.20.62/test_prefill8192_graph.py": "ec7baef447ac893942d87a53d1542762198a5d031ae54fcc57f82ea04368aecd",
+    "codex_coding/src/v0.1.20.62/test_prefill8192_launch.py": "c5b26c06ad2346f4726571abf5e9d2a4f667c83c477356e78787e694fff29da7",
+    "codex_coding/src/v0.1.20.62/test_prefill8192_serving.py": "4c8b10bc7f844e76b695e29d94714d9235f0e29178aec260684123fb700a008d",
+    "codex_coding/src/v0.1.20.62/test_reclaim_strategy_confirmation.py": "9f01eedbc782aca4b68353256e8f6487988f5077d81c11a7685a839cc3dea68f",
+    "codex_coding/src/v0.1.20.62/test_run_spc_execution_replay.py": "edbabd268ddd002fa4d03a66f2f18a611b131b4ac7e7f7a901fcbf292427d844",
+    "codex_coding/src/v0.1.20.62/test_run_stage1_fair_baseline.py": "9862432319a289091bff9638ffe8cbc6e1025d80ff1fa847c647d12de2b953b1",
+    "codex_coding/src/v0.1.20.62/test_sequential_reclaim_serving.py": "27c80cfd33c7056b26315eee7b5b5a4ce56c896c08e73feece5dc5e79d81ab80",
+    "codex_coding/src/v0.1.20.62/test_sequential_tree_reclaim.py": "1150bf45e230fd560e2594e274ed82f8d7b66117b9b7360864b42d477bdd36ce",
+    "codex_coding/src/v0.1.20.62/test_spc_execution_replay.py": "923872aca1f5fa91cf65fe75bfded38c4f16d9e5bffb98e3b382e21cbc730ba0",
+    "codex_coding/src/v0.1.20.62/test_stage1_spc.py": "9815cf0696d0e7eee31b20bfa8da165cabddc713ce7088209a5545321b4b10d9",
+    "codex_coding/src/v0.1.20.62/test_tail8_default.py": "03ed5f1306bd21bfe48b6b495e3c3729d610f71629e9b9ce1394ca162ba839d8",
+    "codex_coding/src/v0.1.20.62/test_tail_headroom_serving.py": "a10f3d51f31b829eb0e9ab5b6738d2952b93a9f81e027b572b3cdfdbc022aafa",
+    "codex_coding/src/v0.1.20.62/test_tail_reclaim_headroom.py": "610a33049eec34d960fc183b167120e55b7215e7028c86d05e5aea8fa57dc953",
+    "codex_coding/src/v0.1.20.62/test_tail_reclaim_serving.py": "03cd27343fe0cf1d94eb7b7a0dabe0197c8d299b0422ceed08bbe228f3e15255",
+    "codex_coding/src/v0.1.20.62/test_tail_value_integration.py": "6cb44f8a9bc79413175e4f9878362b804227e7d16a994204da666e2ed8e98fdf",
+    "codex_coding/src/v0.1.20.62/test_tree_factor_cache.py": "6de80ba341b2c025588b4255cf6e465629478996adfdd503d4ba75dadfb5ba77",
+    "codex_coding/src/v0.1.20.62/test_tree_factor_tail_reclaim.py": "e97cccf5991b88dc6d147b8d370704e2f9b7471c950229ea542397f13b33ccea",
+    "codex_coding/src/v0.1.20.62/test_whole_common_fastpath.py": "9648b6537828e4203773b8627728b8d8469238dfec1909d790239c7795538207",
+    "codex_coding/src/v0.1.20.62/test_whole_common_path.py": "08a364d6c0237065cf2a34108fdf7054b72f9984a8a95a3f91df0861cce74da0",
+    "codex_coding/src/v0.1.20.62/test_whole_common_serving.py": "5306689cded6f8e0690836beaffcef58a425d0cc3ca153fce05a21e37f626087",
+    "codex_coding/src/v0.1.20.62/test_whole_tail_stability.py": "c61ab77e742070ef1ee1b49e452db3767b45d3a95238c3290162e5543d5b9638",
+    "codex_coding/src/v0.1.20.62/tree_factor_cache.py": "9d309bd5ca4f3626a413fd9160c8c7b780fd5660cb56c56948b02792e9e2da06",
+    "codex_coding/src/v0.1.20.62/tree_factor_facts.py": "f0c20d7b0398f109ffcad774362ab2c9cd368c60d04279c7699c9e4449b0cde3",
+    "codex_coding/src/v0.1.20.62/whole_common_fastpath.py": "38453d42912e05b3a01aaa7238189972fa7e57c6b69bed8bf0cb22ed32394f22"
+  },
+  "provenance": {
+    "codex_coding/results/v0.1.20.60/ab_skeleton_budget_serving/planning_fast.json": {
+      "kind": "historical_manifest",
+      "sha256": "addf1fd63a828c9c889ec8a1a5ff1f77f68cdae7c6469557bba469659b2aeac0",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.60/ab_skeleton_budget_serving/planning_fast.json"
+    },
+    "codex_coding/results/v0.1.20.62/batch_bucket_probe_r3/arrival_contract.json": {
+      "historical_hash_pinned": false,
+      "kind": "supplemental_dependency_current_capture",
+      "sha256": "e614628ef3118aa6bcf56d6a3f5a51f5a0a3e9130e30fc63a93f80468d020a04",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/batch_bucket_probe_r3/arrival_contract.json"
+    },
+    "codex_coding/results/v0.1.20.62/batch_bucket_probe_r3/configuration.json": {
+      "historical_hash_pinned": false,
+      "kind": "supplemental_dependency_current_capture",
+      "sha256": "514e2008e03ed982b6532fea25aa7b47eb69ffa02a89bd83efd134348ed504bf",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/batch_bucket_probe_r3/configuration.json"
+    },
+    "codex_coding/results/v0.1.20.62/chunk_prefill_cost/prefill_cost.json": {
+      "kind": "historical_manifest",
+      "sha256": "f990877b274ea3bea22535294a3f521683129f5802233e21123f00c0c8035997",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/chunk_prefill_cost/prefill_cost.json"
+    },
+    "codex_coding/results/v0.1.20.62/chunk_restore_cost/restore_cost.json": {
+      "kind": "historical_manifest",
+      "sha256": "fb116b6e041dd71cdc20ff24b8dd67683ff07d8a731ac33c79bbcd8a22b1ab73",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/chunk_restore_cost/restore_cost.json"
+    },
+    "codex_coding/results/v0.1.20.62/custom_ar32_serving_acceptance_r1/configuration.json": {
+      "historical_hash_pinned": false,
+      "kind": "supplemental_dependency_current_capture",
+      "sha256": "e24e09432276b28a46b0275080bb17599cc0423e4b8da3a2451ed2fe071a7db7",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/custom_ar32_serving_acceptance_r1/configuration.json"
+    },
+    "codex_coding/results/v0.1.20.62/factor_aware_planner/recovery_cost.json": {
+      "kind": "historical_manifest",
+      "sha256": "e1fcf943b8285cbf248bad0cbee9fbcf52f5fcc075624e7264bd0bd294692ed1",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/factor_aware_planner/recovery_cost.json"
+    },
+    "codex_coding/results/v0.1.20.62/quality_spc_periodic_272/rate8/spc_state_only_r1/state_plain/server/launch.json": {
+      "kind": "historical_manifest",
+      "sha256": "1bd94913caccbdb7c29e74b0554b5f412288656449c2b4ebfee16e41a67a2184",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/quality_spc_periodic_272/rate8/spc_state_only_r1/state_plain/server/launch.json"
+    },
+    "codex_coding/results/v0.1.20.62/runtime_plan_reuse/serving/reuse_r1/state_plain/server/launch.json": {
+      "kind": "historical_manifest",
+      "sha256": "5d223f0a8cf0ea745d509169e70aa69096893c46070bbcaa38e32a1446ec37be",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/runtime_plan_reuse/serving/reuse_r1/state_plain/server/launch.json"
+    },
+    "codex_coding/results/v0.1.20.62/tail_reclaim_r1/configuration.json": {
+      "historical_hash_pinned": false,
+      "kind": "supplemental_dependency_current_capture",
+      "sha256": "4e399625d0e17d98caddb4fd2d17a817bb48c76d267636d51595d46e3dd1adc3",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/tail_reclaim_r1/configuration.json"
+    },
+    "codex_coding/results/v0.1.20.62/toolmind_four_family/manifest.json": {
+      "kind": "historical_manifest",
+      "sha256": "788be02654ad1e3f8ce709db14fa87e470e0564410aed60319758881281a1264",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/toolmind_four_family/manifest.json"
+    },
+    "codex_coding/results/v0.1.20.62/toolmind_four_family/workload.json": {
+      "kind": "historical_manifest",
+      "sha256": "ddba9836cd4c7f7249dd396746fb6e01528dbc4ae716e8a4732cce1da1bc0016",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/toolmind_four_family/workload.json"
+    },
+    "codex_coding/src/v0.1.20.54/prefill_graph_log.py": {
+      "historical_hash_pinned": false,
+      "kind": "supplemental_dependency_current_capture",
+      "matching_root_repository_blob": "b515d84269e96f3da23825233a6921c7ef877db6:codex_coding/src/v0.1.20.54/prefill_graph_log.py",
+      "sha256": "b4394140d12b966ace5fe6a2b6480d41631a8811eb2b4e77933aa89997864df9",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.54/prefill_graph_log.py"
+    },
+    "codex_coding/src/v0.1.20.60/analyze_ab_budget_breakdown.py": {
+      "historical_hash_pinned": false,
+      "kind": "supplemental_dependency_current_capture",
+      "sha256": "0a42512763b911d9b238c5019b9c88108571766854c70258d649160e0a87a26f",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.60/analyze_ab_budget_breakdown.py"
+    },
+    "codex_coding/src/v0.1.20.60/measure_ab_budget_serving.py": {
+      "kind": "historical_manifest",
+      "sha256": "2c9150d4838af426ff7de9fcf4d3769cd1f9c724fde6aeb4391a578842f45853",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.60/measure_ab_budget_serving.py"
+    },
+    "codex_coding/src/v0.1.20.60/prefill_token_metrics.py": {
+      "historical_hash_pinned": false,
+      "kind": "supplemental_dependency_current_capture",
+      "matching_root_repository_blob": "2b93c9b3d32f17b4d8e0569ac0ec153602a2d336:codex_coding/src/v0.1.20.60/prefill_token_metrics.py",
+      "sha256": "36bf68d918c7f866dc0403b94d22e942a56955dc88c0c958185980b309cf344e",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.60/prefill_token_metrics.py"
+    },
+    "codex_coding/src/v0.1.20.60/run_quality_comb_rates.py": {
+      "kind": "historical_manifest",
+      "sha256": "8f08bd482585cb3524a25ef5ad2fa7ab3f0cb01dcbe3e71b4a96dc5137229cb3",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.60/run_quality_comb_rates.py"
+    },
+    "codex_coding/src/v0.1.20.61/analyze_online_lifecycle.py": {
+      "historical_hash_pinned": false,
+      "kind": "supplemental_dependency_current_capture",
+      "sha256": "4063359e114fbf1ab1dab1d599fa265d8bd3396248c988a31a3ed7866671ff0b",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.61/analyze_online_lifecycle.py"
+    },
+    "codex_coding/src/v0.1.20.61/factor_capture_capacity.py": {
+      "kind": "historical_manifest",
+      "sha256": "2269736ecbb8d464b24f05d4cbab43b23921ad67417fdc6fec7e1aa02507c12d",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.61/factor_capture_capacity.py"
+    },
+    "codex_coding/src/v0.1.20.61/factor_reclaim_policy.py": {
+      "kind": "historical_manifest",
+      "sha256": "baaad7100e08374ad0028b8077bb8cc40d91cf33572c9ad73d29a71fc905332d",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.61/factor_reclaim_policy.py"
+    },
+    "codex_coding/src/v0.1.20.61/full_factor_cache.py": {
+      "kind": "historical_manifest",
+      "sha256": "d1fff3cb25b64d27c189fdf9ec1133988ca2e737ea157c7c308b1413115be928",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.61/full_factor_cache.py"
+    },
+    "codex_coding/src/v0.1.20.61/launch_full_factor.py": {
+      "kind": "historical_manifest",
+      "sha256": "31b45b7f60c869787123d18eba0c39be1d7c9c1844b2922392d716c2e32036e5",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.61/launch_full_factor.py"
+    },
+    "codex_coding/src/v0.1.20.61/launch_online_lifecycle.py": {
+      "kind": "historical_manifest",
+      "sha256": "9f4e7a87b870058c1bb22d499a8f1e0d6e39685b056bb9be4f873f2506e75695",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.61/launch_online_lifecycle.py"
+    },
+    "codex_coding/src/v0.1.20.61/launch_state_breakdown.py": {
+      "kind": "historical_manifest",
+      "sha256": "a5a8b223fb08adad5c3557b03073b81fbed0e79cf60980198b7f0cf1d46b4b25",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.61/launch_state_breakdown.py"
+    },
+    "codex_coding/src/v0.1.20.61/run_gdn_graph_serving.py": {
+      "kind": "historical_manifest",
+      "sha256": "d92fb58ff870c2cb680f2cb97a83d5475d95b2f2909cedc61e5cb45e6be39424",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.61/run_gdn_graph_serving.py"
+    },
+    "codex_coding/src/v0.1.20.61/run_online_lifecycle.py": {
+      "kind": "historical_manifest",
+      "sha256": "7bfc9b508af9acc9107321191e04e6831519466ffa0e32a5b14f9fcab65cfb6d",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.61/run_online_lifecycle.py"
+    },
+    "codex_coding/src/v0.1.20.61/token_restore_probe.py": {
+      "kind": "historical_manifest",
+      "sha256": "1e618516fe7ab4e0a2356d8199dcf70c929b908d71fb26b41dc689c3b3b0fcf9",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.61/token_restore_probe.py"
+    },
+    "codex_coding/src/v0.1.20.62/analyze_cold_tail_serving.py": {
+      "kind": "historical_manifest",
+      "sha256": "07e502258f3952ce12d21afffbfb73b891ce6493e5b7d8ca43f2b741f3c4875d",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/analyze_cold_tail_serving.py"
+    },
+    "codex_coding/src/v0.1.20.62/analyze_demand_posterior_serving.py": {
+      "kind": "historical_manifest",
+      "sha256": "8b0cbc1a649ffb9a59966a583430159acfd8788589b3374e9017621c6e2e002e",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/analyze_demand_posterior_serving.py"
+    },
+    "codex_coding/src/v0.1.20.62/analyze_factor_cost_reclaim.py": {
+      "kind": "historical_manifest",
+      "sha256": "c9c5de228b194434294cce0060053c1aa57e1ac69dcd133ec17a68c3c1780575",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/analyze_factor_cost_reclaim.py"
+    },
+    "codex_coding/src/v0.1.20.62/analyze_factor_reclaim_minimal.py": {
+      "kind": "historical_manifest",
+      "sha256": "abaa2f6a82451a7eb6b77919d0d5c3ae56208e3b4dcda704744815f622805e3c",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/analyze_factor_reclaim_minimal.py"
+    },
+    "codex_coding/src/v0.1.20.62/analyze_prefill_admission.py": {
+      "kind": "historical_manifest",
+      "sha256": "d23f4d9db3e74cb726dad2e5326f9821db91fb5549e2fe4300aef6410214a384",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/analyze_prefill_admission.py"
+    },
+    "codex_coding/src/v0.1.20.62/analyze_reclaim_strategy_confirmation.py": {
+      "kind": "historical_manifest",
+      "sha256": "44e0ef908cb8033866b6fb18213b973e2a46f181127f8afd73fd058c005da65f",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/analyze_reclaim_strategy_confirmation.py"
+    },
+    "codex_coding/src/v0.1.20.62/analyze_sequential_reclaim_serving.py": {
+      "kind": "historical_manifest",
+      "sha256": "525f7eaec7f4917a9bb0fb4ec75aaccf0ebbb3c3e9c57717d55d6d2f0702532b",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/analyze_sequential_reclaim_serving.py"
+    },
+    "codex_coding/src/v0.1.20.62/analyze_tail_headroom_serving.py": {
+      "kind": "historical_manifest",
+      "sha256": "c46544b0483fd3453a0c1d369fbf777edf49e994a1156666b473fd86123a0113",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/analyze_tail_headroom_serving.py"
+    },
+    "codex_coding/src/v0.1.20.62/analyze_tail_reclaim_granularity.py": {
+      "kind": "historical_manifest",
+      "sha256": "e151bc7521bb70fc75fe7b8d3e4d7d0c5403cb1585edd834ab69bd4d91176b98",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/analyze_tail_reclaim_granularity.py"
+    },
+    "codex_coding/src/v0.1.20.62/analyze_tail_reclaim_overhead.py": {
+      "kind": "historical_manifest",
+      "sha256": "bbc2056615503eb09a328fb006c1d4ab47a3a87d4a26198ba962d940c34fc1cc",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/analyze_tail_reclaim_overhead.py"
+    },
+    "codex_coding/src/v0.1.20.62/analyze_tail_reclaim_serving.py": {
+      "kind": "historical_manifest",
+      "sha256": "f6fc9237f308a7658b83eddba59730a63327c018642b57847ee7144299b31016",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/analyze_tail_reclaim_serving.py"
+    },
+    "codex_coding/src/v0.1.20.62/analyze_toolmind_branch_serving.py": {
+      "kind": "historical_manifest",
+      "sha256": "37a79f021100387d61b06e4e07161711b298a304cd091e6aa3106664e7c7c33c",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/analyze_toolmind_branch_serving.py"
+    },
+    "codex_coding/src/v0.1.20.62/analyze_toolmind_four_family.py": {
+      "kind": "historical_manifest",
+      "sha256": "d2eb6b82bc9a3e2fac368f5f9ebbb82f1d244a0770572380d888f7be44a897ad",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/analyze_toolmind_four_family.py"
+    },
+    "codex_coding/src/v0.1.20.62/analyze_tree_factor_serving.py": {
+      "kind": "historical_manifest",
+      "sha256": "b6302843f2b1e64d2df74874aa59dddafd16d9d90fce99c2d7efa43d73eba799",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/analyze_tree_factor_serving.py"
+    },
+    "codex_coding/src/v0.1.20.62/analyze_whole_common_serving.py": {
+      "kind": "historical_manifest",
+      "sha256": "0c266b7673e8d7745fe8ab347736abc3f8bc67251bf88100a62be10ea42b81db",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/analyze_whole_common_serving.py"
+    },
+    "codex_coding/src/v0.1.20.62/batch_bucket_contract.py": {
+      "kind": "historical_manifest",
+      "sha256": "1004dbb7bbfab1014c0aaf424d935ec433e8892e09f2ffdab993c75f28074f14",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/batch_bucket_contract.py"
+    },
+    "codex_coding/src/v0.1.20.62/batch_bucket_probe.py": {
+      "kind": "historical_manifest",
+      "sha256": "8be664d400644d7d62ec0e4aadccdb3c7184515851998e4249b1327269a8da73",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/batch_bucket_probe.py"
+    },
+    "codex_coding/src/v0.1.20.62/check_whole_common_bootstrap.py": {
+      "kind": "historical_manifest",
+      "sha256": "0d4a9fb85b6f49245478d89de2947bcbec25ccbdaff10ddc80648f5421a06703",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/check_whole_common_bootstrap.py"
+    },
+    "codex_coding/src/v0.1.20.62/chunk_prefill_cost.py": {
+      "kind": "historical_manifest",
+      "sha256": "f94a7d83287cd454911a1baa27877f7037bda4e6f2bd2cc3dd17a0a1d82adfdc",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/chunk_prefill_cost.py"
+    },
+    "codex_coding/src/v0.1.20.62/chunk_prefill_planner.py": {
+      "kind": "historical_manifest",
+      "sha256": "dc1ad9c2a313598af0780d6b22723d34347ec75aebc523b02582cfcd3b5573be",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/chunk_prefill_planner.py"
+    },
+    "codex_coding/src/v0.1.20.62/chunk_restore_cost.py": {
+      "kind": "historical_manifest",
+      "sha256": "cb2c59090b8bab83936cf3e85cbf422824e95ece5d98b4dad2b1238e3f9e110b",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/chunk_restore_cost.py"
+    },
+    "codex_coding/src/v0.1.20.62/cold_tail_value.py": {
+      "kind": "historical_manifest",
+      "sha256": "0e8f3b5253ebe3f7c6629cbbc41d5a4cd2e5ae5a2cf968792c6b152d36644a34",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/cold_tail_value.py"
+    },
+    "codex_coding/src/v0.1.20.62/custom_ar32_config.py": {
+      "kind": "historical_manifest",
+      "sha256": "c974af7410e236d6b818f261739a12f49a08b783f9f40f795d40680e00386541",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/custom_ar32_config.py"
+    },
+    "codex_coding/src/v0.1.20.62/factor_aware_async.py": {
+      "kind": "historical_manifest",
+      "sha256": "b45d3992c5670a5fe5479ef010bdfc3476317c405e207dfa54f450b47a393dda",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/factor_aware_async.py"
+    },
+    "codex_coding/src/v0.1.20.62/factor_aware_coverage.py": {
+      "kind": "historical_manifest",
+      "sha256": "6102a59b803a9eef80092ad5e1c588d3e172825884c4aa3766ddd36e7716d81e",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/factor_aware_coverage.py"
+    },
+    "codex_coding/src/v0.1.20.62/factor_aware_value.py": {
+      "kind": "historical_manifest",
+      "sha256": "ae1ce35be2757625063cdc3a33f50cefcdbba3bf09f7657c8a5cf5558cee7019",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/factor_aware_value.py"
+    },
+    "codex_coding/src/v0.1.20.62/factor_coverage_view.py": {
+      "kind": "historical_manifest",
+      "sha256": "0b24d60fc83f25d980bacf3fc03faacbcb7ea97213929d22ce111364fd166349",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/factor_coverage_view.py"
+    },
+    "codex_coding/src/v0.1.20.62/factor_management_observer.py": {
+      "kind": "historical_manifest",
+      "sha256": "de342e40a9debdc492df009a94f468b112b1b31b41f4d2bad479693c77fb36f5",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/coverage_summary_plain_r1_candidate1/diagnostic_sources/factor_management_observer.py"
+    },
+    "codex_coding/src/v0.1.20.62/factor_reclaim_candidates.py": {
+      "kind": "historical_manifest",
+      "sha256": "c8bf1b17343498a65f480be03545c5f8715370b142e60e9a383fafba1fe3c625",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/factor_reclaim_candidates.py"
+    },
+    "codex_coding/src/v0.1.20.62/factor_reclaim_value.py": {
+      "kind": "historical_manifest",
+      "sha256": "181771d2bde99367b740b9933e0380d70e330a397e008b126fcd364c6d793dff",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/coverage_summary_plain_r1_candidate1/diagnostic_sources/factor_reclaim_value.py"
+    },
+    "codex_coding/src/v0.1.20.62/factor_restore_segments.py": {
+      "kind": "historical_manifest",
+      "sha256": "c398f4012688a2867a69363bffdd1533287017b47c1d4b7dc0572bab967b8bf4",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/factor_restore_segments.py"
+    },
+    "codex_coding/src/v0.1.20.62/factor_timeline_events.py": {
+      "kind": "historical_manifest",
+      "sha256": "f90d79ce4c50715a7e51a0680a917a233832355fde9e45a49df7b682846ba75d",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/factor_timeline_events.py"
+    },
+    "codex_coding/src/v0.1.20.62/factor_timeline_ingress.py": {
+      "kind": "historical_manifest",
+      "sha256": "ea55346911e6131ec137e5e7f84725bb2ad175191de53a07cc38b747bb50150a",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/factor_timeline_ingress.py"
+    },
+    "codex_coding/src/v0.1.20.62/focused_tail_observer.py": {
+      "kind": "historical_manifest",
+      "sha256": "4e1177865f0916ea2c78bbbfa4396dffa50c739d46a44d9066c3c3ece6099db3",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/coverage_summary_plain_r1_candidate1/diagnostic_sources/focused_tail_observer.py"
+    },
+    "codex_coding/src/v0.1.20.62/freeze_tail8_default.py": {
+      "kind": "historical_manifest",
+      "sha256": "cc8309c4d2af5168afb648e1bf1e176c69c9ae4996549efff54a13683c0dab46",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/freeze_tail8_default.py"
+    },
+    "codex_coding/src/v0.1.20.62/full_factor_cost_reclaim.py": {
+      "kind": "historical_manifest",
+      "sha256": "5446c1c771cd2101a02b9d9458a54b56c5964de07a0ebed3d069160d4d12b7e6",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/full_factor_cost_reclaim.py"
+    },
+    "codex_coding/src/v0.1.20.62/full_factor_paged_cache.py": {
+      "kind": "historical_manifest",
+      "sha256": "6e788e5415d2b46d110c7cce8946928e7db4b2b581d7704d8f0c5d81e6d8258e",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/full_factor_paged_cache.py"
+    },
+    "codex_coding/src/v0.1.20.62/full_factor_prefix_reclaim.py": {
+      "kind": "historical_manifest",
+      "sha256": "c8f926eece7034e53daade70dd8268e9ee2fc1a2b9b004de33273962d33f1bdb",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/full_factor_prefix_reclaim.py"
+    },
+    "codex_coding/src/v0.1.20.62/launch_batch_bucket_probe.py": {
+      "kind": "historical_manifest",
+      "sha256": "872942f0509ae5f6c651e4bd540e096916813cf610c7640bac31249e724e973a",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/launch_batch_bucket_probe.py"
+    },
+    "codex_coding/src/v0.1.20.62/launch_chunk_prefill_planner.py": {
+      "kind": "historical_manifest",
+      "sha256": "0fac71c74148bf39a5cacfdfca68485338374e1743fde29eda67145dce82530f",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/launch_chunk_prefill_planner.py"
+    },
+    "codex_coding/src/v0.1.20.62/launch_cold_tail_factor.py": {
+      "kind": "historical_manifest",
+      "sha256": "0f6863324d4fcfea60d6c37eff6fde03c52fc95b641c2eaf2dda406f452ee16a",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/launch_cold_tail_factor.py"
+    },
+    "codex_coding/src/v0.1.20.62/launch_factor_aware_planner.py": {
+      "kind": "historical_manifest",
+      "sha256": "0387992f112735ee1a9cb9f08f4ede869fe21a8b711d812bed34f6e9e92ef12b",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/launch_factor_aware_planner.py"
+    },
+    "codex_coding/src/v0.1.20.62/launch_factor_coverage_reuse.py": {
+      "kind": "historical_manifest",
+      "sha256": "84cd0c5d61f95a6cc9a32ceb3a3a8a2d758ae7aab7971450a77060cd803b57d4",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/launch_factor_coverage_reuse.py"
+    },
+    "codex_coding/src/v0.1.20.62/launch_factor_management.py": {
+      "kind": "historical_manifest",
+      "sha256": "c65a170de7ae450621b56d3790f02f3d86ede73d79d83d30120bca4bcd118e64",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/coverage_summary_plain_r1_candidate1/diagnostic_sources/launch_factor_management.py"
+    },
+    "codex_coding/src/v0.1.20.62/launch_focused_tail.py": {
+      "kind": "historical_manifest",
+      "sha256": "027d1c2ee6c4ebe089180d9b06e05edb425008ea4398d72712c760b2024e572f",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/launch_focused_tail.py"
+    },
+    "codex_coding/src/v0.1.20.62/launch_long_restore_serving.py": {
+      "kind": "historical_manifest",
+      "sha256": "6b2523eabddbe7039401075431e8ff061529dc89a8e13a2919fb6acbde600c7c",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/launch_long_restore_serving.py"
+    },
+    "codex_coding/src/v0.1.20.62/launch_memory_comparison.py": {
+      "kind": "historical_manifest",
+      "sha256": "1d8172c1e364c5232518e313265a27b74d1963a8ebba6c6f8140d56871211e84",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/launch_memory_comparison.py"
+    },
+    "codex_coding/src/v0.1.20.62/launch_posterior_factor.py": {
+      "kind": "historical_manifest",
+      "sha256": "bcfbab8f5b132f39b8f02d8b62892017f7a980133f5aecfea085d01f1a4b53e7",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/launch_posterior_factor.py"
+    },
+    "codex_coding/src/v0.1.20.62/launch_quality_full_baseline.py": {
+      "kind": "historical_manifest",
+      "sha256": "4f601129a44db8788e82131ecfdbdc9f072af793c977b6a59bad9abdd10308cf",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/launch_quality_full_baseline.py"
+    },
+    "codex_coding/src/v0.1.20.62/launch_reclaim_strategy_confirmation.py": {
+      "kind": "historical_manifest",
+      "sha256": "9718a8d50396b0f8c7e76ed14fa9db9625f683d4e7bb679cc8e5fd052b16eadc",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/launch_reclaim_strategy_confirmation.py"
+    },
+    "codex_coding/src/v0.1.20.62/launch_runtime_plan_reuse.py": {
+      "kind": "historical_manifest",
+      "sha256": "350489233f25364025e0f6d5a05a86f5fde4bc816cd1fce1d0e207f5fe32fecc",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/launch_runtime_plan_reuse.py"
+    },
+    "codex_coding/src/v0.1.20.62/launch_tail_headroom_serving.py": {
+      "kind": "historical_manifest",
+      "sha256": "f1f8d3580e34f6fe1a6ac46fcea82dd0bdd4ba8eef598c1c0589e18b28d346c4",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/launch_tail_headroom_serving.py"
+    },
+    "codex_coding/src/v0.1.20.62/launch_tail_reclaim_serving.py": {
+      "kind": "historical_manifest",
+      "sha256": "0a394d1950d939102c48a8fb671f753f6dc2e07ba2cdf8946e13aa309777faa0",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/launch_tail_reclaim_serving.py"
+    },
+    "codex_coding/src/v0.1.20.62/launch_toolmind_paged_full.py": {
+      "kind": "historical_manifest",
+      "sha256": "706649cb928bf3923bb9532eee8e13d57e52404ca77227c9f120334a058e20d8",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/launch_toolmind_paged_full.py"
+    },
+    "codex_coding/src/v0.1.20.62/launch_tree_factor.py": {
+      "kind": "historical_manifest",
+      "sha256": "3e5c4849f28624faa98f4a5fd653e5d0392ed5569669ed46a3c1897b6f89c414",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/launch_tree_factor.py"
+    },
+    "codex_coding/src/v0.1.20.62/launch_whole_common_path.py": {
+      "kind": "historical_manifest",
+      "sha256": "2cd50a6614ecc8f2a2a85b73a2f14567528f20caf98e987c7d3e53ebdd4f76e6",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/launch_whole_common_path.py"
+    },
+    "codex_coding/src/v0.1.20.62/long_token_restore.py": {
+      "kind": "historical_manifest",
+      "sha256": "6a806de98c9cc4e9963aacded9fe4adbed74899ab78a1bad190781d8a86285e8",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/long_token_restore.py"
+    },
+    "codex_coding/src/v0.1.20.62/run_batch_bucket_probe.py": {
+      "kind": "historical_manifest",
+      "sha256": "77817933f7c95925cb6f978d8bc68fdb13648d97aea93c2b90df9575177f349f",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/run_batch_bucket_probe.py"
+    },
+    "codex_coding/src/v0.1.20.62/run_cold_tail_serving.py": {
+      "kind": "historical_manifest",
+      "sha256": "81f77021e954eb8f79a2605c5261d85f5dfed1a29ac79375b3a38f5286c6bf9e",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/run_cold_tail_serving.py"
+    },
+    "codex_coding/src/v0.1.20.62/run_custom_ar32_serving_acceptance.py": {
+      "kind": "historical_manifest",
+      "sha256": "65a9c23803bab3e6c8201c310ad82ecc65f511621b983ad7108f9231be3cbe52",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/run_custom_ar32_serving_acceptance.py"
+    },
+    "codex_coding/src/v0.1.20.62/run_demand_posterior_serving.py": {
+      "kind": "historical_manifest",
+      "sha256": "72dc1f78abd18411ae408982bf096cc772d2fd4de445cb66361f72e1ca52bf2e",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/run_demand_posterior_serving.py"
+    },
+    "codex_coding/src/v0.1.20.62/run_execution_warmup.py": {
+      "kind": "historical_manifest",
+      "sha256": "9aa339432290ebf08079f087ddddbd0e9eeb488123fced2bc4503d6bb20c30f6",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/run_execution_warmup.py"
+    },
+    "codex_coding/src/v0.1.20.62/run_factor_cost_reclaim.py": {
+      "kind": "historical_manifest",
+      "sha256": "77b8cfc1b2c1ad51c89f936f55e728338de824cc52d02a7c8709466d6e98eff0",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/run_factor_cost_reclaim.py"
+    },
+    "codex_coding/src/v0.1.20.62/run_factor_reclaim_minimal.py": {
+      "kind": "historical_manifest",
+      "sha256": "f39634d69388b7985d60af0b5ae66d0d424f21aa9e7909a0da072f615d82dba5",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/run_factor_reclaim_minimal.py"
+    },
+    "codex_coding/src/v0.1.20.62/run_focused_tail.py": {
+      "kind": "historical_manifest",
+      "sha256": "17d0b273c2248ab2bb6ba52796ff1eac3f0f7e8c94979fe9e006d89bca98f746",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/coverage_summary_plain_r1_candidate1/diagnostic_sources/run_focused_tail.py"
+    },
+    "codex_coding/src/v0.1.20.62/run_memory_comparison.py": {
+      "kind": "historical_manifest",
+      "sha256": "fbffe8108b69364ce4e7c40c3710e9c00a3e015b0ab85aeb6986197ca3919ba6",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/run_memory_comparison.py"
+    },
+    "codex_coding/src/v0.1.20.62/run_prefill8192_serving.py": {
+      "kind": "historical_manifest",
+      "sha256": "e66b6cd75e7a5439cff1cad50522bbd25ef9df23f6a0e7752396d10e43ddbeb7",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/run_prefill8192_serving.py"
+    },
+    "codex_coding/src/v0.1.20.62/run_quality_full_baseline.py": {
+      "kind": "historical_manifest",
+      "sha256": "e0d777fa53b942b90d92c5fafe130cb088e690c6f795e4dfdd240a15992802f1",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/run_quality_full_baseline.py"
+    },
+    "codex_coding/src/v0.1.20.62/run_reclaim_strategy_confirmation.py": {
+      "kind": "historical_manifest",
+      "sha256": "65aa5099a14a9f79c07abc355a0e22428ec4412ff356a88dd15535adaab61121",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/run_reclaim_strategy_confirmation.py"
+    },
+    "codex_coding/src/v0.1.20.62/run_sequential_reclaim_serving.py": {
+      "kind": "historical_manifest",
+      "sha256": "698951c60ab676ddff05606a5666d49d898b20e3e47ed18f1c842992acf0e5b1",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/run_sequential_reclaim_serving.py"
+    },
+    "codex_coding/src/v0.1.20.62/run_tail_headroom_serving.py": {
+      "kind": "historical_manifest",
+      "sha256": "6a8b05dbabc68cb7605b927177c561a736c83b51c2af0fb77e1df5fda6896960",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/run_tail_headroom_serving.py"
+    },
+    "codex_coding/src/v0.1.20.62/run_tail_reclaim_serving.py": {
+      "kind": "historical_manifest",
+      "sha256": "e82d019900a57c94c19728ea8db488fdcdd684c678b7fb054e413147e4f5585d",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/run_tail_reclaim_serving.py"
+    },
+    "codex_coding/src/v0.1.20.62/run_toolmind_branch_serving.py": {
+      "kind": "historical_manifest",
+      "sha256": "c4d8b7b5710e43a003becf8d9c627bebaef7e37e4e6aa2836f081991232a4f31",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/run_toolmind_branch_serving.py"
+    },
+    "codex_coding/src/v0.1.20.62/run_toolmind_four_family.py": {
+      "kind": "historical_manifest",
+      "sha256": "1b646f9abcefe326674c622e6bd5980705bf43d80086e8eaf303b46d16f13622",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/run_toolmind_four_family.py"
+    },
+    "codex_coding/src/v0.1.20.62/run_toolmind_paged_full.py": {
+      "kind": "historical_manifest",
+      "sha256": "c8aa38538382d8a51817da819825e2e992d90edb749103acea5f1118dfa32771",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/run_toolmind_paged_full.py"
+    },
+    "codex_coding/src/v0.1.20.62/run_tree_factor_serving.py": {
+      "kind": "historical_manifest",
+      "sha256": "e31f1eb0d35aace1299af5711c5a2ac7e84243cd298600a89511e9b2c8f0a430",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/run_tree_factor_serving.py"
+    },
+    "codex_coding/src/v0.1.20.62/run_whole_common_serving.py": {
+      "kind": "historical_manifest",
+      "sha256": "8cd34ac342359c45fed8883070d65e90a5cbdb8dabf39b3b269d428f88471457",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/run_whole_common_serving.py"
+    },
+    "codex_coding/src/v0.1.20.62/run_whole_tail_stability.py": {
+      "kind": "historical_manifest",
+      "sha256": "4303d679b05b69fc9da6b8a82bee0648124a295481cfebf4a3e275b59a17a050",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/run_whole_tail_stability.py"
+    },
+    "codex_coding/src/v0.1.20.62/runtime_plan_reuse.py": {
+      "kind": "historical_manifest",
+      "sha256": "c4f4a9013b294c290839ec0eb5266cb1911d617fdaa5bcca2a92d65d79376e40",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/runtime_plan_reuse.py"
+    },
+    "codex_coding/src/v0.1.20.62/save_reclaim_checkpoint.py": {
+      "kind": "historical_manifest",
+      "sha256": "8b27d373bb7fd7df3bfeb3a30067db009378e33e23320890f5f4e9e50d3bb7ce",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/save_reclaim_checkpoint.py"
+    },
+    "codex_coding/src/v0.1.20.62/test_batch_bucket_probe.py": {
+      "kind": "historical_manifest",
+      "sha256": "408239954868030ac8479d951550aa75715eb471b235b65f01e8f5eda0eb29ac",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/test_batch_bucket_probe.py"
+    },
+    "codex_coding/src/v0.1.20.62/test_chunk_prefill_cost.py": {
+      "historical_hash_pinned": false,
+      "kind": "supplemental_dependency_current_capture",
+      "sha256": "7c8ed3db712fce793e03fd854902bcd53002ed5901782dcb3f2eeee832f2d649",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/test_chunk_prefill_cost.py"
+    },
+    "codex_coding/src/v0.1.20.62/test_chunk_restore_cost.py": {
+      "historical_hash_pinned": false,
+      "kind": "supplemental_dependency_current_capture",
+      "sha256": "52127d08b0d19b39a6e7ec22d678702073e115a3b9ada8264f0832e71435fc36",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/test_chunk_restore_cost.py"
+    },
+    "codex_coding/src/v0.1.20.62/test_cold_tail_serving.py": {
+      "kind": "historical_manifest",
+      "sha256": "3016905fb130f5352febc8f1d50306799941729ba3108007659b04e4dd0fe839",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/test_cold_tail_serving.py"
+    },
+    "codex_coding/src/v0.1.20.62/test_cold_tail_value.py": {
+      "historical_hash_pinned": false,
+      "kind": "supplemental_dependency_current_capture",
+      "sha256": "1ae76139bf860b2296d23ba520aae2032e30a5d4d2a9f3495413f6d403b83630",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/test_cold_tail_value.py"
+    },
+    "codex_coding/src/v0.1.20.62/test_demand_posterior.py": {
+      "historical_hash_pinned": false,
+      "kind": "supplemental_dependency_current_capture",
+      "sha256": "07934ea6735e8f607e00a554f476871600b69ab766f0b31a0b17ecabcf4920ff",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/test_demand_posterior.py"
+    },
+    "codex_coding/src/v0.1.20.62/test_demand_posterior_serving.py": {
+      "kind": "historical_manifest",
+      "sha256": "f9faacf847212c9d125a01017154b794356aec21f35cecad2a28faaf804b0892",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/test_demand_posterior_serving.py"
+    },
+    "codex_coding/src/v0.1.20.62/test_factor_reclaim_value.py": {
+      "historical_hash_pinned": false,
+      "kind": "supplemental_dependency_current_capture",
+      "sha256": "9447679e02c8caf165d88a05d0183779908a61bf41407e635ff910de165a8152",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/test_factor_reclaim_value.py"
+    },
+    "codex_coding/src/v0.1.20.62/test_full_factor_chunk_capture.py": {
+      "historical_hash_pinned": false,
+      "kind": "supplemental_dependency_current_capture",
+      "sha256": "19160bcb8b76e2fe0cf82aec5bacdf75059b4c00b26d4075c91da1736424e2bb",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/test_full_factor_chunk_capture.py"
+    },
+    "codex_coding/src/v0.1.20.62/test_full_factor_eager_capture.py": {
+      "kind": "historical_manifest",
+      "sha256": "195625b94514e263572464a1ecd983cb3d9e33ac91dcee87f0776caeea6bb98b",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/test_full_factor_eager_capture.py"
+    },
+    "codex_coding/src/v0.1.20.62/test_full_factor_paged_cache.py": {
+      "historical_hash_pinned": false,
+      "kind": "supplemental_dependency_current_capture",
+      "sha256": "cd5efc5f3e2a445443c798d75fa83f02a01cc913b7ffd5d90690e5ac3f131bba",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/test_full_factor_paged_cache.py"
+    },
+    "codex_coding/src/v0.1.20.62/test_full_factor_prefix_reclaim.py": {
+      "historical_hash_pinned": false,
+      "kind": "supplemental_dependency_current_capture",
+      "sha256": "00e85aebe08abb83222dec251982719a23f1da91e6dfe5e1e97d95b4ef166b85",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/test_full_factor_prefix_reclaim.py"
+    },
+    "codex_coding/src/v0.1.20.62/test_headroom_allocation_sequence.py": {
+      "kind": "historical_manifest",
+      "sha256": "af22f4cb360849a5ae0c38f6bcaeb48bd783bfc13bb1246b58f32a6356b05a21",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/test_headroom_allocation_sequence.py"
+    },
+    "codex_coding/src/v0.1.20.62/test_prefill6144_graph.py": {
+      "kind": "historical_manifest",
+      "sha256": "53b6dd8aaaa42dde8e7dfe171ae6df47930c59625e6921ef5e2dd431e06920e4",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/test_prefill6144_graph.py"
+    },
+    "codex_coding/src/v0.1.20.62/test_prefill8192_graph.py": {
+      "kind": "historical_manifest",
+      "sha256": "ec7baef447ac893942d87a53d1542762198a5d031ae54fcc57f82ea04368aecd",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/test_prefill8192_graph.py"
+    },
+    "codex_coding/src/v0.1.20.62/test_prefill8192_launch.py": {
+      "kind": "historical_manifest",
+      "sha256": "c5b26c06ad2346f4726571abf5e9d2a4f667c83c477356e78787e694fff29da7",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/test_prefill8192_launch.py"
+    },
+    "codex_coding/src/v0.1.20.62/test_prefill8192_serving.py": {
+      "kind": "historical_manifest",
+      "sha256": "4c8b10bc7f844e76b695e29d94714d9235f0e29178aec260684123fb700a008d",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/test_prefill8192_serving.py"
+    },
+    "codex_coding/src/v0.1.20.62/test_reclaim_strategy_confirmation.py": {
+      "kind": "historical_manifest",
+      "sha256": "9f01eedbc782aca4b68353256e8f6487988f5077d81c11a7685a839cc3dea68f",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/test_reclaim_strategy_confirmation.py"
+    },
+    "codex_coding/src/v0.1.20.62/test_sequential_reclaim_serving.py": {
+      "kind": "historical_manifest",
+      "sha256": "27c80cfd33c7056b26315eee7b5b5a4ce56c896c08e73feece5dc5e79d81ab80",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/test_sequential_reclaim_serving.py"
+    },
+    "codex_coding/src/v0.1.20.62/test_sequential_tree_reclaim.py": {
+      "kind": "historical_manifest",
+      "sha256": "1150bf45e230fd560e2594e274ed82f8d7b66117b9b7360864b42d477bdd36ce",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/test_sequential_tree_reclaim.py"
+    },
+    "codex_coding/src/v0.1.20.62/test_tail8_default.py": {
+      "kind": "historical_manifest",
+      "sha256": "03ed5f1306bd21bfe48b6b495e3c3729d610f71629e9b9ce1394ca162ba839d8",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/test_tail8_default.py"
+    },
+    "codex_coding/src/v0.1.20.62/test_tail_headroom_serving.py": {
+      "kind": "historical_manifest",
+      "sha256": "a10f3d51f31b829eb0e9ab5b6738d2952b93a9f81e027b572b3cdfdbc022aafa",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/test_tail_headroom_serving.py"
+    },
+    "codex_coding/src/v0.1.20.62/test_tail_reclaim_headroom.py": {
+      "kind": "historical_manifest",
+      "sha256": "610a33049eec34d960fc183b167120e55b7215e7028c86d05e5aea8fa57dc953",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/test_tail_reclaim_headroom.py"
+    },
+    "codex_coding/src/v0.1.20.62/test_tail_reclaim_serving.py": {
+      "kind": "historical_manifest",
+      "sha256": "03cd27343fe0cf1d94eb7b7a0dabe0197c8d299b0422ceed08bbe228f3e15255",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/test_tail_reclaim_serving.py"
+    },
+    "codex_coding/src/v0.1.20.62/test_tail_value_integration.py": {
+      "kind": "historical_manifest",
+      "sha256": "6cb44f8a9bc79413175e4f9878362b804227e7d16a994204da666e2ed8e98fdf",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/test_tail_value_integration.py"
+    },
+    "codex_coding/src/v0.1.20.62/test_tree_factor_cache.py": {
+      "kind": "historical_manifest",
+      "sha256": "6de80ba341b2c025588b4255cf6e465629478996adfdd503d4ba75dadfb5ba77",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/test_tree_factor_cache.py"
+    },
+    "codex_coding/src/v0.1.20.62/test_tree_factor_tail_reclaim.py": {
+      "kind": "historical_manifest",
+      "sha256": "e97cccf5991b88dc6d147b8d370704e2f9b7471c950229ea542397f13b33ccea",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/test_tree_factor_tail_reclaim.py"
+    },
+    "codex_coding/src/v0.1.20.62/test_whole_common_fastpath.py": {
+      "kind": "historical_manifest",
+      "sha256": "9648b6537828e4203773b8627728b8d8469238dfec1909d790239c7795538207",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/test_whole_common_fastpath.py"
+    },
+    "codex_coding/src/v0.1.20.62/test_whole_common_path.py": {
+      "kind": "historical_manifest",
+      "sha256": "08a364d6c0237065cf2a34108fdf7054b72f9984a8a95a3f91df0861cce74da0",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/test_whole_common_path.py"
+    },
+    "codex_coding/src/v0.1.20.62/test_whole_common_serving.py": {
+      "kind": "historical_manifest",
+      "sha256": "5306689cded6f8e0690836beaffcef58a425d0cc3ca153fce05a21e37f626087",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/test_whole_common_serving.py"
+    },
+    "codex_coding/src/v0.1.20.62/test_whole_tail_stability.py": {
+      "kind": "historical_manifest",
+      "sha256": "c61ab77e742070ef1ee1b49e452db3767b45d3a95238c3290162e5543d5b9638",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/test_whole_tail_stability.py"
+    },
+    "codex_coding/src/v0.1.20.62/tree_factor_cache.py": {
+      "kind": "historical_manifest",
+      "sha256": "9d309bd5ca4f3626a413fd9160c8c7b780fd5660cb56c56948b02792e9e2da06",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/coverage_summary_plain_r1_candidate1/diagnostic_sources/tree_factor_cache.py"
+    },
+    "codex_coding/src/v0.1.20.62/tree_factor_facts.py": {
+      "kind": "historical_manifest",
+      "sha256": "f0c20d7b0398f109ffcad774362ab2c9cd368c60d04279c7699c9e4449b0cde3",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/coverage_summary_plain_r1_candidate1/diagnostic_sources/tree_factor_facts.py"
+    },
+    "codex_coding/src/v0.1.20.62/whole_common_fastpath.py": {
+      "kind": "historical_manifest",
+      "sha256": "38453d42912e05b3a01aaa7238189972fa7e57c6b69bed8bf0cb22ed32394f22",
+      "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/whole_common_fastpath.py"
+    }
+  },
+  "recorded_workspace": "/home/wuhang/wuhang/cachem_wh",
+  "replay_metrics": {
+    "active_token_total": 248763,
+    "completion_rps": 7.439144762369227,
+    "completion_window_s": 53.23192553035915,
+    "requests": 396,
+    "round_mean_variability_ms": {
+      "maximum": 145.5228542027092,
+      "minimum": 131.38439698906785,
+      "population_stddev": 5.851306117783968,
+      "range": 14.138457213641345,
+      "sample_stddev": 7.166357158698143
+    },
+    "round_means": [
+      136.41695048885816,
+      145.5228542027092,
+      131.38439698906785
+    ],
+    "send_lag_ms": {
+      "max": 4.770709729053912,
+      "mean": 0.9099944845694914,
+      "n": 396,
+      "p50": 0.8345072586052327,
+      "p99": 3.4694667591237405
+    },
+    "slo_goodput_rps": 7.307644728690983,
+    "slo_ms": 500,
+    "slo_passed": 389,
+    "ttft_ms": {
+      "max": 672.3389909602702,
+      "mean": 137.77473389354506,
+      "n": 396,
+      "p50": 109.87641755491495,
+      "p99": 519.237169995904
+    }
+  },
+  "restore_scope": "payload paths only; no core source or Git mutations",
+  "schema_version": 2,
+  "status": "accepted_spc_exact_baseline",
+  "supplemental_dependencies": 16
+}

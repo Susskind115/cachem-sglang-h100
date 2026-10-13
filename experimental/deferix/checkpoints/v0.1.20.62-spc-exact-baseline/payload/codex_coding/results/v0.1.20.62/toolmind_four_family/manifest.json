@@ -1,0 +1,1579 @@
+{
+  "source_file": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/toolmind_branch_v2/workload.json",
+  "source_file_sha256": "c66687e747430a609fba569224b8145195de4097fbd0300a516b44e45a02edde",
+  "source_jobs_sha256": "3da1df5897759a07016edb40706aed176850f70b151623042d19c407b1599e51",
+  "source_seeds": {
+    "source": 20261009,
+    "endpoints": 20261010,
+    "order": 20261011,
+    "suffix_assignment": 20261012
+  },
+  "seeds": {
+    "families": 20261013,
+    "branch_seed_base": 20261014,
+    "branches_by_family": {
+      "5": 20261019,
+      "6": 20261020,
+      "0": 20261014,
+      "3": 20261017
+    }
+  },
+  "source_family_ids_sorted": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7
+  ],
+  "family_shuffle_result": [
+    5,
+    6,
+    0,
+    3,
+    2,
+    4,
+    1,
+    7
+  ],
+  "selected_family_ids": [
+    5,
+    6,
+    0,
+    3
+  ],
+  "family_selection": "Random(20261013).shuffle(sorted(source family IDs)); first 4",
+  "branch_selection": "Random(20261014 + family).sample(branches sorted by family_ordinal, 32)",
+  "ordering": "filter source jobs in their existing globally shuffled relative order",
+  "indexing": "source_original_index = old original_index; original_index = 0..131",
+  "selected_original_indices": [
+    2,
+    9,
+    11,
+    19,
+    25,
+    37,
+    78,
+    81,
+    87,
+    98,
+    116,
+    119,
+    122,
+    123,
+    130,
+    137,
+    146,
+    156,
+    163,
+    167,
+    172,
+    178,
+    182,
+    222,
+    226,
+    233,
+    238,
+    250,
+    252,
+    258,
+    265,
+    268,
+    270,
+    276,
+    278,
+    285,
+    290,
+    295,
+    298,
+    309,
+    310,
+    326,
+    340,
+    353,
+    366,
+    369,
+    371,
+    377,
+    380,
+    393,
+    413,
+    428,
+    439,
+    444,
+    453,
+    460,
+    461,
+    463,
+    466,
+    476,
+    490,
+    496,
+    510,
+    515,
+    528,
+    533,
+    539,
+    542,
+    554,
+    561,
+    563,
+    574,
+    581,
+    582,
+    584,
+    586,
+    603,
+    608,
+    617,
+    621,
+    630,
+    658,
+    662,
+    665,
+    684,
+    688,
+    692,
+    696,
+    697,
+    702,
+    706,
+    725,
+    728,
+    747,
+    761,
+    780,
+    785,
+    790,
+    791,
+    792,
+    793,
+    796,
+    803,
+    808,
+    811,
+    814,
+    817,
+    829,
+    838,
+    859,
+    861,
+    866,
+    869,
+    871,
+    874,
+    881,
+    892,
+    905,
+    915,
+    921,
+    927,
+    937,
+    949,
+    957,
+    959,
+    975,
+    1004,
+    1008,
+    1017,
+    1021,
+    1022,
+    1028
+  ],
+  "role_counts": {
+    "branch": 128,
+    "full_trunk": 4
+  },
+  "role_counts_by_family": {
+    "5": {
+      "branch": 32,
+      "full_trunk": 1
+    },
+    "6": {
+      "branch": 32,
+      "full_trunk": 1
+    },
+    "0": {
+      "branch": 32,
+      "full_trunk": 1
+    },
+    "3": {
+      "branch": 32,
+      "full_trunk": 1
+    }
+  },
+  "tokens_sha256": "4df8c26956ef4bf424182a3b1868d12cfed5097f5a616e3d337c81630251993c",
+  "token_ids_only_sha256": "b8313fc2e8bb6b1ff6af0af6cdc05b44a687300e85c4c2723722accc6bc2af5b",
+  "suffix_max_tokens": 64,
+  "workload_file": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/toolmind_four_family/workload.json",
+  "workload_file_sha256": "ddba9836cd4c7f7249dd396746fb6e01528dbc4ae716e8a4732cce1da1bc0016",
+  "hash_encoding": "SHA-256 of json.dumps(value, sort_keys=True, ensure_ascii=True), UTF-8",
+  "hash_definitions": {
+    "tokens_sha256": "entire jobs list including metadata",
+    "token_ids_only_sha256": "ordered list of job token lists"
+  },
+  "families": [
+    {
+      "family": 5,
+      "branch_seed": 20261019,
+      "sampled_family_ordinals_draw_order": [
+        82,
+        123,
+        92,
+        121,
+        15,
+        27,
+        60,
+        69,
+        37,
+        34,
+        91,
+        3,
+        44,
+        17,
+        0,
+        125,
+        120,
+        119,
+        56,
+        127,
+        118,
+        71,
+        40,
+        9,
+        10,
+        49,
+        108,
+        32,
+        29,
+        57,
+        103,
+        23
+      ],
+      "sampled_source_original_indices_draw_order": [
+        167,
+        238,
+        122,
+        582,
+        278,
+        460,
+        123,
+        81,
+        490,
+        309,
+        959,
+        658,
+        1028,
+        702,
+        915,
+        290,
+        871,
+        178,
+        975,
+        621,
+        182,
+        528,
+        37,
+        937,
+        791,
+        9,
+        608,
+        377,
+        662,
+        1021,
+        761,
+        814
+      ],
+      "full_trunk_source_original_index": 466,
+      "full_trunk_tokens_sha256": "bc10a70d564661a5db582fc5abab6d14d46bea13ab17db24d067ba4577ce5dae",
+      "retained_jobs_source_order": [
+        {
+          "original_index": 1,
+          "source_original_index": 9,
+          "role": "branch",
+          "family_ordinal": 49,
+          "endpoint": 3057,
+          "suffix_tokens": 6
+        },
+        {
+          "original_index": 5,
+          "source_original_index": 37,
+          "role": "branch",
+          "family_ordinal": 40,
+          "endpoint": 4664,
+          "suffix_tokens": 55
+        },
+        {
+          "original_index": 7,
+          "source_original_index": 81,
+          "role": "branch",
+          "family_ordinal": 69,
+          "endpoint": 7787,
+          "suffix_tokens": 64
+        },
+        {
+          "original_index": 12,
+          "source_original_index": 122,
+          "role": "branch",
+          "family_ordinal": 92,
+          "endpoint": 3852,
+          "suffix_tokens": 19
+        },
+        {
+          "original_index": 13,
+          "source_original_index": 123,
+          "role": "branch",
+          "family_ordinal": 60,
+          "endpoint": 3282,
+          "suffix_tokens": 64
+        },
+        {
+          "original_index": 19,
+          "source_original_index": 167,
+          "role": "branch",
+          "family_ordinal": 82,
+          "endpoint": 6651,
+          "suffix_tokens": 64
+        },
+        {
+          "original_index": 21,
+          "source_original_index": 178,
+          "role": "branch",
+          "family_ordinal": 119,
+          "endpoint": 7583,
+          "suffix_tokens": 52
+        },
+        {
+          "original_index": 22,
+          "source_original_index": 182,
+          "role": "branch",
+          "family_ordinal": 118,
+          "endpoint": 3376,
+          "suffix_tokens": 64
+        },
+        {
+          "original_index": 26,
+          "source_original_index": 238,
+          "role": "branch",
+          "family_ordinal": 123,
+          "endpoint": 3161,
+          "suffix_tokens": 9
+        },
+        {
+          "original_index": 34,
+          "source_original_index": 278,
+          "role": "branch",
+          "family_ordinal": 15,
+          "endpoint": 6457,
+          "suffix_tokens": 64
+        },
+        {
+          "original_index": 36,
+          "source_original_index": 290,
+          "role": "branch",
+          "family_ordinal": 125,
+          "endpoint": 5067,
+          "suffix_tokens": 37
+        },
+        {
+          "original_index": 39,
+          "source_original_index": 309,
+          "role": "branch",
+          "family_ordinal": 34,
+          "endpoint": 7333,
+          "suffix_tokens": 3
+        },
+        {
+          "original_index": 47,
+          "source_original_index": 377,
+          "role": "branch",
+          "family_ordinal": 32,
+          "endpoint": 2206,
+          "suffix_tokens": 12
+        },
+        {
+          "original_index": 55,
+          "source_original_index": 460,
+          "role": "branch",
+          "family_ordinal": 27,
+          "endpoint": 5833,
+          "suffix_tokens": 64
+        },
+        {
+          "original_index": 58,
+          "source_original_index": 466,
+          "role": "full_trunk",
+          "family_ordinal": -1,
+          "endpoint": 11191,
+          "suffix_tokens": 0
+        },
+        {
+          "original_index": 60,
+          "source_original_index": 490,
+          "role": "branch",
+          "family_ordinal": 37,
+          "endpoint": 9819,
+          "suffix_tokens": 19
+        },
+        {
+          "original_index": 64,
+          "source_original_index": 528,
+          "role": "branch",
+          "family_ordinal": 71,
+          "endpoint": 4889,
+          "suffix_tokens": 64
+        },
+        {
+          "original_index": 73,
+          "source_original_index": 582,
+          "role": "branch",
+          "family_ordinal": 121,
+          "endpoint": 1478,
+          "suffix_tokens": 55
+        },
+        {
+          "original_index": 77,
+          "source_original_index": 608,
+          "role": "branch",
+          "family_ordinal": 108,
+          "endpoint": 7615,
+          "suffix_tokens": 64
+        },
+        {
+          "original_index": 79,
+          "source_original_index": 621,
+          "role": "branch",
+          "family_ordinal": 127,
+          "endpoint": 9623,
+          "suffix_tokens": 19
+        },
+        {
+          "original_index": 81,
+          "source_original_index": 658,
+          "role": "branch",
+          "family_ordinal": 3,
+          "endpoint": 8003,
+          "suffix_tokens": 3
+        },
+        {
+          "original_index": 82,
+          "source_original_index": 662,
+          "role": "branch",
+          "family_ordinal": 29,
+          "endpoint": 9302,
+          "suffix_tokens": 13
+        },
+        {
+          "original_index": 89,
+          "source_original_index": 702,
+          "role": "branch",
+          "family_ordinal": 17,
+          "endpoint": 7147,
+          "suffix_tokens": 64
+        },
+        {
+          "original_index": 94,
+          "source_original_index": 761,
+          "role": "branch",
+          "family_ordinal": 103,
+          "endpoint": 2531,
+          "suffix_tokens": 17
+        },
+        {
+          "original_index": 98,
+          "source_original_index": 791,
+          "role": "branch",
+          "family_ordinal": 10,
+          "endpoint": 3506,
+          "suffix_tokens": 7
+        },
+        {
+          "original_index": 105,
+          "source_original_index": 814,
+          "role": "branch",
+          "family_ordinal": 23,
+          "endpoint": 5331,
+          "suffix_tokens": 25
+        },
+        {
+          "original_index": 113,
+          "source_original_index": 871,
+          "role": "branch",
+          "family_ordinal": 120,
+          "endpoint": 7930,
+          "suffix_tokens": 36
+        },
+        {
+          "original_index": 118,
+          "source_original_index": 915,
+          "role": "branch",
+          "family_ordinal": 0,
+          "endpoint": 7335,
+          "suffix_tokens": 64
+        },
+        {
+          "original_index": 121,
+          "source_original_index": 937,
+          "role": "branch",
+          "family_ordinal": 9,
+          "endpoint": 9716,
+          "suffix_tokens": 15
+        },
+        {
+          "original_index": 124,
+          "source_original_index": 959,
+          "role": "branch",
+          "family_ordinal": 91,
+          "endpoint": 6695,
+          "suffix_tokens": 36
+        },
+        {
+          "original_index": 125,
+          "source_original_index": 975,
+          "role": "branch",
+          "family_ordinal": 56,
+          "endpoint": 5291,
+          "suffix_tokens": 64
+        },
+        {
+          "original_index": 129,
+          "source_original_index": 1021,
+          "role": "branch",
+          "family_ordinal": 57,
+          "endpoint": 3948,
+          "suffix_tokens": 6
+        },
+        {
+          "original_index": 131,
+          "source_original_index": 1028,
+          "role": "branch",
+          "family_ordinal": 44,
+          "endpoint": 8823,
+          "suffix_tokens": 6
+        }
+      ]
+    },
+    {
+      "family": 6,
+      "branch_seed": 20261020,
+      "sampled_family_ordinals_draw_order": [
+        117,
+        95,
+        83,
+        104,
+        40,
+        27,
+        61,
+        7,
+        125,
+        109,
+        101,
+        63,
+        10,
+        18,
+        4,
+        41,
+        65,
+        26,
+        8,
+        31,
+        54,
+        11,
+        71,
+        28,
+        80,
+        85,
+        67,
+        122,
+        19,
+        6,
+        113,
+        20
+      ],
+      "sampled_source_original_indices_draw_order": [
+        298,
+        808,
+        533,
+        892,
+        11,
+        561,
+        156,
+        665,
+        697,
+        515,
+        444,
+        130,
+        811,
+        366,
+        1017,
+        539,
+        439,
+        226,
+        921,
+        866,
+        838,
+        796,
+        554,
+        603,
+        584,
+        428,
+        747,
+        98,
+        19,
+        369,
+        380,
+        137
+      ],
+      "full_trunk_source_original_index": 340,
+      "full_trunk_tokens_sha256": "30f8df34ac7c45a8a03d01c48d36bb75c45924207f9a9de992c3853ce8f8d9c8",
+      "retained_jobs_source_order": [
+        {
+          "original_index": 2,
+          "source_original_index": 11,
+          "role": "branch",
+          "family_ordinal": 40,
+          "endpoint": 3474,
+          "suffix_tokens": 11
+        },
+        {
+          "original_index": 3,
+          "source_original_index": 19,
+          "role": "branch",
+          "family_ordinal": 19,
+          "endpoint": 12981,
+          "suffix_tokens": 16
+        },
+        {
+          "original_index": 9,
+          "source_original_index": 98,
+          "role": "branch",
+          "family_ordinal": 122,
+          "endpoint": 13923,
+          "suffix_tokens": 21
+        },
+        {
+          "original_index": 14,
+          "source_original_index": 130,
+          "role": "branch",
+          "family_ordinal": 63,
+          "endpoint": 9485,
+          "suffix_tokens": 8
+        },
+        {
+          "original_index": 15,
+          "source_original_index": 137,
+          "role": "branch",
+          "family_ordinal": 20,
+          "endpoint": 4095,
+          "suffix_tokens": 10
+        },
+        {
+          "original_index": 17,
+          "source_original_index": 156,
+          "role": "branch",
+          "family_ordinal": 61,
+          "endpoint": 13336,
+          "suffix_tokens": 64
+        },
+        {
+          "original_index": 24,
+          "source_original_index": 226,
+          "role": "branch",
+          "family_ordinal": 26,
+          "endpoint": 12127,
+          "suffix_tokens": 62
+        },
+        {
+          "original_index": 38,
+          "source_original_index": 298,
+          "role": "branch",
+          "family_ordinal": 117,
+          "endpoint": 12570,
+          "suffix_tokens": 16
+        },
+        {
+          "original_index": 42,
+          "source_original_index": 340,
+          "role": "full_trunk",
+          "family_ordinal": -1,
+          "endpoint": 14957,
+          "suffix_tokens": 0
+        },
+        {
+          "original_index": 44,
+          "source_original_index": 366,
+          "role": "branch",
+          "family_ordinal": 18,
+          "endpoint": 3179,
+          "suffix_tokens": 64
+        },
+        {
+          "original_index": 45,
+          "source_original_index": 369,
+          "role": "branch",
+          "family_ordinal": 6,
+          "endpoint": 2347,
+          "suffix_tokens": 13
+        },
+        {
+          "original_index": 48,
+          "source_original_index": 380,
+          "role": "branch",
+          "family_ordinal": 113,
+          "endpoint": 11583,
+          "suffix_tokens": 42
+        },
+        {
+          "original_index": 51,
+          "source_original_index": 428,
+          "role": "branch",
+          "family_ordinal": 85,
+          "endpoint": 13284,
+          "suffix_tokens": 64
+        },
+        {
+          "original_index": 52,
+          "source_original_index": 439,
+          "role": "branch",
+          "family_ordinal": 65,
+          "endpoint": 4360,
+          "suffix_tokens": 62
+        },
+        {
+          "original_index": 53,
+          "source_original_index": 444,
+          "role": "branch",
+          "family_ordinal": 101,
+          "endpoint": 1855,
+          "suffix_tokens": 44
+        },
+        {
+          "original_index": 63,
+          "source_original_index": 515,
+          "role": "branch",
+          "family_ordinal": 109,
+          "endpoint": 1451,
+          "suffix_tokens": 19
+        },
+        {
+          "original_index": 65,
+          "source_original_index": 533,
+          "role": "branch",
+          "family_ordinal": 83,
+          "endpoint": 2263,
+          "suffix_tokens": 6
+        },
+        {
+          "original_index": 66,
+          "source_original_index": 539,
+          "role": "branch",
+          "family_ordinal": 41,
+          "endpoint": 1782,
+          "suffix_tokens": 64
+        },
+        {
+          "original_index": 68,
+          "source_original_index": 554,
+          "role": "branch",
+          "family_ordinal": 71,
+          "endpoint": 12492,
+          "suffix_tokens": 64
+        },
+        {
+          "original_index": 69,
+          "source_original_index": 561,
+          "role": "branch",
+          "family_ordinal": 27,
+          "endpoint": 6538,
+          "suffix_tokens": 64
+        },
+        {
+          "original_index": 74,
+          "source_original_index": 584,
+          "role": "branch",
+          "family_ordinal": 80,
+          "endpoint": 6478,
+          "suffix_tokens": 14
+        },
+        {
+          "original_index": 76,
+          "source_original_index": 603,
+          "role": "branch",
+          "family_ordinal": 28,
+          "endpoint": 11947,
+          "suffix_tokens": 7
+        },
+        {
+          "original_index": 83,
+          "source_original_index": 665,
+          "role": "branch",
+          "family_ordinal": 7,
+          "endpoint": 12070,
+          "suffix_tokens": 58
+        },
+        {
+          "original_index": 88,
+          "source_original_index": 697,
+          "role": "branch",
+          "family_ordinal": 125,
+          "endpoint": 1966,
+          "suffix_tokens": 13
+        },
+        {
+          "original_index": 93,
+          "source_original_index": 747,
+          "role": "branch",
+          "family_ordinal": 67,
+          "endpoint": 13203,
+          "suffix_tokens": 12
+        },
+        {
+          "original_index": 101,
+          "source_original_index": 796,
+          "role": "branch",
+          "family_ordinal": 11,
+          "endpoint": 5292,
+          "suffix_tokens": 8
+        },
+        {
+          "original_index": 103,
+          "source_original_index": 808,
+          "role": "branch",
+          "family_ordinal": 95,
+          "endpoint": 6502,
+          "suffix_tokens": 10
+        },
+        {
+          "original_index": 104,
+          "source_original_index": 811,
+          "role": "branch",
+          "family_ordinal": 10,
+          "endpoint": 10600,
+          "suffix_tokens": 10
+        },
+        {
+          "original_index": 108,
+          "source_original_index": 838,
+          "role": "branch",
+          "family_ordinal": 54,
+          "endpoint": 13287,
+          "suffix_tokens": 54
+        },
+        {
+          "original_index": 111,
+          "source_original_index": 866,
+          "role": "branch",
+          "family_ordinal": 31,
+          "endpoint": 1387,
+          "suffix_tokens": 58
+        },
+        {
+          "original_index": 116,
+          "source_original_index": 892,
+          "role": "branch",
+          "family_ordinal": 104,
+          "endpoint": 10596,
+          "suffix_tokens": 36
+        },
+        {
+          "original_index": 119,
+          "source_original_index": 921,
+          "role": "branch",
+          "family_ordinal": 8,
+          "endpoint": 1431,
+          "suffix_tokens": 28
+        },
+        {
+          "original_index": 128,
+          "source_original_index": 1017,
+          "role": "branch",
+          "family_ordinal": 4,
+          "endpoint": 7631,
+          "suffix_tokens": 9
+        }
+      ]
+    },
+    {
+      "family": 0,
+      "branch_seed": 20261014,
+      "sampled_family_ordinals_draw_order": [
+        44,
+        86,
+        98,
+        19,
+        103,
+        61,
+        75,
+        65,
+        42,
+        81,
+        45,
+        40,
+        67,
+        117,
+        101,
+        124,
+        69,
+        55,
+        123,
+        39,
+        56,
+        110,
+        34,
+        30,
+        7,
+        89,
+        57,
+        90,
+        116,
+        84,
+        64,
+        80
+      ],
+      "sampled_source_original_indices_draw_order": [
+        688,
+        393,
+        233,
+        250,
+        574,
+        310,
+        172,
+        542,
+        25,
+        581,
+        285,
+        957,
+        927,
+        270,
+        252,
+        630,
+        276,
+        463,
+        1008,
+        461,
+        617,
+        353,
+        696,
+        1022,
+        869,
+        905,
+        371,
+        563,
+        78,
+        268,
+        146,
+        510
+      ],
+      "full_trunk_source_original_index": 476,
+      "full_trunk_tokens_sha256": "9676169b76f79bc13c54cb41636c88959e3bbe7a4bb84ff727e83971456c7dc7",
+      "retained_jobs_source_order": [
+        {
+          "original_index": 4,
+          "source_original_index": 25,
+          "role": "branch",
+          "family_ordinal": 42,
+          "endpoint": 8248,
+          "suffix_tokens": 6
+        },
+        {
+          "original_index": 6,
+          "source_original_index": 78,
+          "role": "branch",
+          "family_ordinal": 116,
+          "endpoint": 3477,
+          "suffix_tokens": 4
+        },
+        {
+          "original_index": 16,
+          "source_original_index": 146,
+          "role": "branch",
+          "family_ordinal": 64,
+          "endpoint": 7489,
+          "suffix_tokens": 10
+        },
+        {
+          "original_index": 20,
+          "source_original_index": 172,
+          "role": "branch",
+          "family_ordinal": 75,
+          "endpoint": 8806,
+          "suffix_tokens": 4
+        },
+        {
+          "original_index": 25,
+          "source_original_index": 233,
+          "role": "branch",
+          "family_ordinal": 98,
+          "endpoint": 6933,
+          "suffix_tokens": 11
+        },
+        {
+          "original_index": 27,
+          "source_original_index": 250,
+          "role": "branch",
+          "family_ordinal": 19,
+          "endpoint": 4736,
+          "suffix_tokens": 64
+        },
+        {
+          "original_index": 28,
+          "source_original_index": 252,
+          "role": "branch",
+          "family_ordinal": 101,
+          "endpoint": 4405,
+          "suffix_tokens": 17
+        },
+        {
+          "original_index": 31,
+          "source_original_index": 268,
+          "role": "branch",
+          "family_ordinal": 84,
+          "endpoint": 4321,
+          "suffix_tokens": 8
+        },
+        {
+          "original_index": 32,
+          "source_original_index": 270,
+          "role": "branch",
+          "family_ordinal": 117,
+          "endpoint": 3861,
+          "suffix_tokens": 64
+        },
+        {
+          "original_index": 33,
+          "source_original_index": 276,
+          "role": "branch",
+          "family_ordinal": 69,
+          "endpoint": 7407,
+          "suffix_tokens": 19
+        },
+        {
+          "original_index": 35,
+          "source_original_index": 285,
+          "role": "branch",
+          "family_ordinal": 45,
+          "endpoint": 4249,
+          "suffix_tokens": 14
+        },
+        {
+          "original_index": 40,
+          "source_original_index": 310,
+          "role": "branch",
+          "family_ordinal": 61,
+          "endpoint": 7804,
+          "suffix_tokens": 64
+        },
+        {
+          "original_index": 43,
+          "source_original_index": 353,
+          "role": "branch",
+          "family_ordinal": 110,
+          "endpoint": 5531,
+          "suffix_tokens": 53
+        },
+        {
+          "original_index": 46,
+          "source_original_index": 371,
+          "role": "branch",
+          "family_ordinal": 57,
+          "endpoint": 1344,
+          "suffix_tokens": 6
+        },
+        {
+          "original_index": 49,
+          "source_original_index": 393,
+          "role": "branch",
+          "family_ordinal": 86,
+          "endpoint": 1844,
+          "suffix_tokens": 15
+        },
+        {
+          "original_index": 56,
+          "source_original_index": 461,
+          "role": "branch",
+          "family_ordinal": 39,
+          "endpoint": 1721,
+          "suffix_tokens": 64
+        },
+        {
+          "original_index": 57,
+          "source_original_index": 463,
+          "role": "branch",
+          "family_ordinal": 55,
+          "endpoint": 5619,
+          "suffix_tokens": 47
+        },
+        {
+          "original_index": 59,
+          "source_original_index": 476,
+          "role": "full_trunk",
+          "family_ordinal": -1,
+          "endpoint": 9988,
+          "suffix_tokens": 0
+        },
+        {
+          "original_index": 62,
+          "source_original_index": 510,
+          "role": "branch",
+          "family_ordinal": 80,
+          "endpoint": 2743,
+          "suffix_tokens": 10
+        },
+        {
+          "original_index": 67,
+          "source_original_index": 542,
+          "role": "branch",
+          "family_ordinal": 65,
+          "endpoint": 1585,
+          "suffix_tokens": 25
+        },
+        {
+          "original_index": 70,
+          "source_original_index": 563,
+          "role": "branch",
+          "family_ordinal": 90,
+          "endpoint": 4999,
+          "suffix_tokens": 64
+        },
+        {
+          "original_index": 71,
+          "source_original_index": 574,
+          "role": "branch",
+          "family_ordinal": 103,
+          "endpoint": 7428,
+          "suffix_tokens": 26
+        },
+        {
+          "original_index": 72,
+          "source_original_index": 581,
+          "role": "branch",
+          "family_ordinal": 81,
+          "endpoint": 6559,
+          "suffix_tokens": 17
+        },
+        {
+          "original_index": 78,
+          "source_original_index": 617,
+          "role": "branch",
+          "family_ordinal": 56,
+          "endpoint": 5477,
+          "suffix_tokens": 64
+        },
+        {
+          "original_index": 80,
+          "source_original_index": 630,
+          "role": "branch",
+          "family_ordinal": 124,
+          "endpoint": 3175,
+          "suffix_tokens": 64
+        },
+        {
+          "original_index": 85,
+          "source_original_index": 688,
+          "role": "branch",
+          "family_ordinal": 44,
+          "endpoint": 8259,
+          "suffix_tokens": 52
+        },
+        {
+          "original_index": 87,
+          "source_original_index": 696,
+          "role": "branch",
+          "family_ordinal": 34,
+          "endpoint": 1909,
+          "suffix_tokens": 64
+        },
+        {
+          "original_index": 112,
+          "source_original_index": 869,
+          "role": "branch",
+          "family_ordinal": 7,
+          "endpoint": 3130,
+          "suffix_tokens": 17
+        },
+        {
+          "original_index": 117,
+          "source_original_index": 905,
+          "role": "branch",
+          "family_ordinal": 89,
+          "endpoint": 5021,
+          "suffix_tokens": 10
+        },
+        {
+          "original_index": 120,
+          "source_original_index": 927,
+          "role": "branch",
+          "family_ordinal": 67,
+          "endpoint": 5626,
+          "suffix_tokens": 64
+        },
+        {
+          "original_index": 123,
+          "source_original_index": 957,
+          "role": "branch",
+          "family_ordinal": 40,
+          "endpoint": 3205,
+          "suffix_tokens": 9
+        },
+        {
+          "original_index": 127,
+          "source_original_index": 1008,
+          "role": "branch",
+          "family_ordinal": 123,
+          "endpoint": 6576,
+          "suffix_tokens": 59
+        },
+        {
+          "original_index": 130,
+          "source_original_index": 1022,
+          "role": "branch",
+          "family_ordinal": 30,
+          "endpoint": 2598,
+          "suffix_tokens": 5
+        }
+      ]
+    },
+    {
+      "family": 3,
+      "branch_seed": 20261017,
+      "sampled_family_ordinals_draw_order": [
+        71,
+        3,
+        56,
+        23,
+        84,
+        15,
+        62,
+        114,
+        101,
+        67,
+        118,
+        66,
+        96,
+        127,
+        70,
+        109,
+        42,
+        75,
+        22,
+        61,
+        65,
+        50,
+        113,
+        72,
+        11,
+        112,
+        90,
+        124,
+        20,
+        32,
+        40,
+        57
+      ],
+      "sampled_source_original_indices_draw_order": [
+        780,
+        265,
+        496,
+        326,
+        725,
+        790,
+        586,
+        258,
+        793,
+        803,
+        859,
+        861,
+        817,
+        222,
+        881,
+        453,
+        684,
+        785,
+        295,
+        874,
+        728,
+        706,
+        2,
+        163,
+        692,
+        829,
+        116,
+        792,
+        949,
+        119,
+        87,
+        413
+      ],
+      "full_trunk_source_original_index": 1004,
+      "full_trunk_tokens_sha256": "849d6c2ca50971364c7dfdfe980b613b9499220067ab77f039e55ed277e0a38d",
+      "retained_jobs_source_order": [
+        {
+          "original_index": 0,
+          "source_original_index": 2,
+          "role": "branch",
+          "family_ordinal": 113,
+          "endpoint": 5957,
+          "suffix_tokens": 24
+        },
+        {
+          "original_index": 8,
+          "source_original_index": 87,
+          "role": "branch",
+          "family_ordinal": 40,
+          "endpoint": 5576,
+          "suffix_tokens": 6
+        },
+        {
+          "original_index": 10,
+          "source_original_index": 116,
+          "role": "branch",
+          "family_ordinal": 90,
+          "endpoint": 2092,
+          "suffix_tokens": 15
+        },
+        {
+          "original_index": 11,
+          "source_original_index": 119,
+          "role": "branch",
+          "family_ordinal": 32,
+          "endpoint": 1535,
+          "suffix_tokens": 12
+        },
+        {
+          "original_index": 18,
+          "source_original_index": 163,
+          "role": "branch",
+          "family_ordinal": 72,
+          "endpoint": 2499,
+          "suffix_tokens": 43
+        },
+        {
+          "original_index": 23,
+          "source_original_index": 222,
+          "role": "branch",
+          "family_ordinal": 127,
+          "endpoint": 5008,
+          "suffix_tokens": 13
+        },
+        {
+          "original_index": 29,
+          "source_original_index": 258,
+          "role": "branch",
+          "family_ordinal": 114,
+          "endpoint": 1210,
+          "suffix_tokens": 14
+        },
+        {
+          "original_index": 30,
+          "source_original_index": 265,
+          "role": "branch",
+          "family_ordinal": 3,
+          "endpoint": 5820,
+          "suffix_tokens": 26
+        },
+        {
+          "original_index": 37,
+          "source_original_index": 295,
+          "role": "branch",
+          "family_ordinal": 22,
+          "endpoint": 1109,
+          "suffix_tokens": 64
+        },
+        {
+          "original_index": 41,
+          "source_original_index": 326,
+          "role": "branch",
+          "family_ordinal": 23,
+          "endpoint": 3657,
+          "suffix_tokens": 7
+        },
+        {
+          "original_index": 50,
+          "source_original_index": 413,
+          "role": "branch",
+          "family_ordinal": 57,
+          "endpoint": 6422,
+          "suffix_tokens": 21
+        },
+        {
+          "original_index": 54,
+          "source_original_index": 453,
+          "role": "branch",
+          "family_ordinal": 109,
+          "endpoint": 8250,
+          "suffix_tokens": 64
+        },
+        {
+          "original_index": 61,
+          "source_original_index": 496,
+          "role": "branch",
+          "family_ordinal": 56,
+          "endpoint": 5626,
+          "suffix_tokens": 15
+        },
+        {
+          "original_index": 75,
+          "source_original_index": 586,
+          "role": "branch",
+          "family_ordinal": 62,
+          "endpoint": 6980,
+          "suffix_tokens": 51
+        },
+        {
+          "original_index": 84,
+          "source_original_index": 684,
+          "role": "branch",
+          "family_ordinal": 42,
+          "endpoint": 7781,
+          "suffix_tokens": 15
+        },
+        {
+          "original_index": 86,
+          "source_original_index": 692,
+          "role": "branch",
+          "family_ordinal": 11,
+          "endpoint": 4856,
+          "suffix_tokens": 23
+        },
+        {
+          "original_index": 90,
+          "source_original_index": 706,
+          "role": "branch",
+          "family_ordinal": 50,
+          "endpoint": 3603,
+          "suffix_tokens": 13
+        },
+        {
+          "original_index": 91,
+          "source_original_index": 725,
+          "role": "branch",
+          "family_ordinal": 84,
+          "endpoint": 7656,
+          "suffix_tokens": 4
+        },
+        {
+          "original_index": 92,
+          "source_original_index": 728,
+          "role": "branch",
+          "family_ordinal": 65,
+          "endpoint": 5331,
+          "suffix_tokens": 41
+        },
+        {
+          "original_index": 95,
+          "source_original_index": 780,
+          "role": "branch",
+          "family_ordinal": 71,
+          "endpoint": 1938,
+          "suffix_tokens": 64
+        },
+        {
+          "original_index": 96,
+          "source_original_index": 785,
+          "role": "branch",
+          "family_ordinal": 75,
+          "endpoint": 3665,
+          "suffix_tokens": 49
+        },
+        {
+          "original_index": 97,
+          "source_original_index": 790,
+          "role": "branch",
+          "family_ordinal": 15,
+          "endpoint": 5289,
+          "suffix_tokens": 17
+        },
+        {
+          "original_index": 99,
+          "source_original_index": 792,
+          "role": "branch",
+          "family_ordinal": 124,
+          "endpoint": 2416,
+          "suffix_tokens": 64
+        },
+        {
+          "original_index": 100,
+          "source_original_index": 793,
+          "role": "branch",
+          "family_ordinal": 101,
+          "endpoint": 8146,
+          "suffix_tokens": 61
+        },
+        {
+          "original_index": 102,
+          "source_original_index": 803,
+          "role": "branch",
+          "family_ordinal": 67,
+          "endpoint": 2487,
+          "suffix_tokens": 9
+        },
+        {
+          "original_index": 106,
+          "source_original_index": 817,
+          "role": "branch",
+          "family_ordinal": 96,
+          "endpoint": 4054,
+          "suffix_tokens": 64
+        },
+        {
+          "original_index": 107,
+          "source_original_index": 829,
+          "role": "branch",
+          "family_ordinal": 112,
+          "endpoint": 6362,
+          "suffix_tokens": 64
+        },
+        {
+          "original_index": 109,
+          "source_original_index": 859,
+          "role": "branch",
+          "family_ordinal": 118,
+          "endpoint": 4064,
+          "suffix_tokens": 64
+        },
+        {
+          "original_index": 110,
+          "source_original_index": 861,
+          "role": "branch",
+          "family_ordinal": 66,
+          "endpoint": 8320,
+          "suffix_tokens": 41
+        },
+        {
+          "original_index": 114,
+          "source_original_index": 874,
+          "role": "branch",
+          "family_ordinal": 61,
+          "endpoint": 6482,
+          "suffix_tokens": 64
+        },
+        {
+          "original_index": 115,
+          "source_original_index": 881,
+          "role": "branch",
+          "family_ordinal": 70,
+          "endpoint": 2892,
+          "suffix_tokens": 2
+        },
+        {
+          "original_index": 122,
+          "source_original_index": 949,
+          "role": "branch",
+          "family_ordinal": 20,
+          "endpoint": 2589,
+          "suffix_tokens": 8
+        },
+        {
+          "original_index": 126,
+          "source_original_index": 1004,
+          "role": "full_trunk",
+          "family_ordinal": -1,
+          "endpoint": 10183,
+          "suffix_tokens": 0
+        }
+      ]
+    }
+  ]
+}

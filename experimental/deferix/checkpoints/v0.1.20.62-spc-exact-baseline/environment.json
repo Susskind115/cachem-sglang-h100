@@ -1,0 +1,13 @@
+{
+  "python": "/home/wuhang/miniconda3/envs/cachem/bin/python",
+  "python_version": "3.12.13",
+  "kernel": "5.15.0-191-generic",
+  "packages": {
+    "torch": "2.13.0",
+    "triton": "3.7.1",
+    "transformers": "5.12.1",
+    "sglang": "0.5.6.post3.dev8557+g22958eb2b",
+    "sgl-kernel": null,
+    "flashinfer-python": "0.6.15.post1"
+  }
+}
