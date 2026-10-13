@@ -1,0 +1,43 @@
+{
+  "status": "passed",
+  "requests": 132,
+  "frozen_inputs": true,
+  "frozen_arrivals": true,
+  "sources_unchanged": true,
+  "diagnostic": false,
+  "candidate": false,
+  "tree_facts": "on",
+  "coverage_summary": "on",
+  "metrics": {
+    "requests": 132,
+    "ttft_ms": {
+      "n": 132,
+      "mean": 134.89372429621378,
+      "p50": 110.76527158729732,
+      "p99": 517.9797969758511,
+      "max": 652.5942902080715
+    },
+    "completion_window_s": 17.755111383041367,
+    "completion_rps": 7.4344788468113245,
+    "slo_ms": 500,
+    "slo_passed": 130,
+    "slo_goodput_rps": 7.321835227920244,
+    "active_tokens": {
+      "n": 132,
+      "mean": 628.189393939394,
+      "p50": 64.0,
+      "p99": 8222,
+      "max": 9523
+    },
+    "active_token_total": 82921,
+    "prompt_token_total": 791129,
+    "cached_token_total": 708208,
+    "send_lag_ms": {
+      "n": 132,
+      "mean": 0.8126481647289665,
+      "p50": 0.7609777190782374,
+      "p99": 2.937506050603389,
+      "max": 3.7856917513989785
+    }
+  }
+}
