@@ -5,7 +5,6 @@ from __future__ import annotations
 import logging
 import json
 import time
-import hashlib
 import os
 import contextlib
 from array import array
@@ -21,6 +20,7 @@ from sglang.srt.mem_cache.convreplay_runtime_plan import (
     ConvReplayPlanCatalog,
     envelope_from_dict,
 )
+from sglang.srt.mem_cache.convreplay_identity import canonical_prefix_identity
 from sglang.srt.mem_cache.convreplay_online_planner import (
     ConvReplayOnlinePlanner,
 )
@@ -78,10 +78,7 @@ logger = logging.getLogger(__name__)
 
 
 def _token_prefix_identity(token_ids) -> str:
-    digest = hashlib.sha256()
-    for token in token_ids:
-        digest.update(int(token).to_bytes(8, "little", signed=False))
-    return "sha256:" + digest.hexdigest()
+    return canonical_prefix_identity(token_ids)
 
 
 @dataclass

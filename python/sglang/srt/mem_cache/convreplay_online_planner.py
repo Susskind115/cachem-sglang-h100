@@ -12,6 +12,7 @@ if TYPE_CHECKING:
     from sglang.srt.mem_cache.base_prefix_cache import PrefixMatchEvidence
 
 from sglang.srt.mem_cache.convreplay_demand_profile import GroupDemandProfile
+from sglang.srt.mem_cache.convreplay_identity import canonical_prefix_identity
 from sglang.srt.mem_cache.convreplay_global_allocator import (
     allocate_options_exact,
     layout_key as portfolio_layout_key,
@@ -58,14 +59,11 @@ NATIVE_HISTORY_LIMIT = 16
 
 
 def _token_hash(tokens: list[int]) -> str:
-    digest = hashlib.sha256()
-    for token in tokens:
-        digest.update(int(token).to_bytes(8, "little", signed=False))
-    return digest.hexdigest()
+    return canonical_prefix_identity(tokens).removeprefix("sha256:")
 
 
 def _prefix_hash(tokens: list[int], length: int) -> str:
-    return "sha256:" + _token_hash(tokens[:length])
+    return canonical_prefix_identity(tokens[:length])
 
 
 def _lcp(left: list[int], right: list[int]) -> int:
