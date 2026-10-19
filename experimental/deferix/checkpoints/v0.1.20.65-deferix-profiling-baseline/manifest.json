@@ -16,6 +16,7 @@
     "evidence/snapshot_phase_analysis/summary.json": "7305903b7c0f69c34c52ed1c9ef0688a7059156040d840365685d63c53e226e0",
     "launch.json": "03800f548ada23d175e5665ce5f3cacec46cee4dfdde349a02f78e863859f826",
     "restore-map.json": "17b063ab420d0b4b74a44a429b77b323a28fc5f69cd18733b6d71ca7f8b465c3",
+    "validation.json": "556d9508b13097bce99c76aa92cfbd1f11855136c5f64b9e1ed0155b6fbdd95f",
     "tools/restore_deferix_checkpoint.py": "173bbd5ebd7f0f951e701a4cfaed70dd2bdbcaca6907ebdbb0df3cc421d5e091",
     "tools/test_restore_deferix_checkpoint.py": "a534bb470d082f43b0c76aa186d9b5b56de9dfad0822afd1bbc468b780af58ed"
   },

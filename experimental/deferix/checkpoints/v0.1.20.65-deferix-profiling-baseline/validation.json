@@ -1,0 +1,37 @@
+{
+  "status": "verified_diagnostic_checkpoint",
+  "official_baseline": false,
+  "development": "v0.1.20.65",
+  "engine_commit": "d03f860a673df760d3a4b045e0c31abf5e70a406",
+  "engine_checkpoint_commit": "1b04e742da1cbb0b3a982ddd45b9edb3a838aa51",
+  "payload_hashes_verified": true,
+  "ancillary_hashes_verified": true,
+  "engine_hashes_verified": true,
+  "engine_tracked_execution_clean": true,
+  "restore_scope_verified": true,
+  "restore_tool_tests": {
+    "command": "tools/test_restore_deferix_checkpoint.py",
+    "passed": 64
+  },
+  "profiling_evidence": {
+    "run": "codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019",
+    "requests": 132,
+    "rank0_target_captures": 120,
+    "rank0_inner_snapshot_ms": 404.161,
+    "identity_hash_ms": 95.706,
+    "record_ms": 85.262,
+    "tree_fact_ms": 66.418,
+    "precision_certified": false,
+    "ttft_acceptance": false
+  },
+  "runtime_regression_validation": {
+    "shared_storage_unittest": 20,
+    "shared_pool_runtime_pytest": 30,
+    "convreplay_planner_transition_pytest": 74
+  },
+  "external_requirements": {
+    "model_weights_bundled": false,
+    "native_dependencies_bundled": false,
+    "workspace_layout_required": true
+  }
+}
