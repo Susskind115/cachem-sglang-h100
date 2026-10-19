@@ -1,0 +1,15 @@
+{
+  "engine_commit": "d03f860a673df760d3a4b045e0c31abf5e70a406",
+  "gpus": [
+    4,
+    5,
+    6,
+    7
+  ],
+  "model": "Qwen3.5-35B-A3B",
+  "model_weights_bundled": false,
+  "native_dependencies_bundled": false,
+  "profiling_run": "snapshot_phase_measure_20261019",
+  "python": "/home/wuhang/miniconda3/envs/cachem/bin/python",
+  "pythonpath": "/home/wuhang/wuhang/cachem_wh/main_lib/sglang/python"
+}

@@ -1,0 +1,513 @@
+{
+  "chunk_tokens": 8192,
+  "graph_buckets": [
+    16,
+    32,
+    64,
+    128,
+    256,
+    512,
+    1024,
+    2048,
+    4096
+  ],
+  "graph_token_points": [
+    16,
+    32,
+    64,
+    128,
+    256,
+    512,
+    1024,
+    2048,
+    4096
+  ],
+  "eager_token_points": [
+    4097,
+    6144,
+    8192
+  ],
+  "prefix_lengths": [
+    0,
+    8192,
+    16384
+  ],
+  "max_context_tokens": 16384,
+  "execution": {
+    "model": "Qwen3.5-35B-A3B",
+    "tp": 4,
+    "gpus": [
+      4,
+      5,
+      6,
+      7
+    ],
+    "batch_size": 1,
+    "chunk_tokens": 8192,
+    "prefill_graph_max_tokens": 4096,
+    "head_weight_cache": false,
+    "fp32_lm_head": true,
+    "overlap": false
+  },
+  "schema_version": 1,
+  "points": [
+    {
+      "prefix_tokens": 0,
+      "active_tokens": 16,
+      "mode": "graph",
+      "bucket": 16,
+      "cost_ms": 11.207679595798254,
+      "samples_ms": [
+        11.291648004204035,
+        11.145215589553118,
+        11.207679595798254
+      ]
+    },
+    {
+      "prefix_tokens": 0,
+      "active_tokens": 32,
+      "mode": "graph",
+      "bucket": 32,
+      "cost_ms": 12.987392272800207,
+      "samples_ms": [
+        12.769280280917883,
+        12.987392272800207,
+        14.372863616794348
+      ]
+    },
+    {
+      "prefix_tokens": 0,
+      "active_tokens": 64,
+      "mode": "graph",
+      "bucket": 64,
+      "cost_ms": 16.05939206853509,
+      "samples_ms": [
+        16.05939206853509,
+        15.876095864921808,
+        17.608704660087824
+      ]
+    },
+    {
+      "prefix_tokens": 0,
+      "active_tokens": 128,
+      "mode": "graph",
+      "bucket": 128,
+      "cost_ms": 19.465216483920813,
+      "samples_ms": [
+        19.465216483920813,
+        19.335167732089758,
+        19.579903695732355
+      ]
+    },
+    {
+      "prefix_tokens": 0,
+      "active_tokens": 256,
+      "mode": "graph",
+      "bucket": 256,
+      "cost_ms": 25.102336023002863,
+      "samples_ms": [
+        23.903231468051672,
+        25.102336023002863,
+        28.241919364780188
+      ]
+    },
+    {
+      "prefix_tokens": 0,
+      "active_tokens": 512,
+      "mode": "graph",
+      "bucket": 512,
+      "cost_ms": 27.96339139714837,
+      "samples_ms": [
+        27.96339139714837,
+        27.675648782402277,
+        28.303359124809504
+      ]
+    },
+    {
+      "prefix_tokens": 0,
+      "active_tokens": 1024,
+      "mode": "graph",
+      "bucket": 1024,
+      "cost_ms": 38.71846303716302,
+      "samples_ms": [
+        38.86592182144523,
+        37.50707324966788,
+        38.71846303716302
+      ]
+    },
+    {
+      "prefix_tokens": 0,
+      "active_tokens": 2048,
+      "mode": "graph",
+      "bucket": 2048,
+      "cost_ms": 52.813824500888586,
+      "samples_ms": [
+        53.19270404800773,
+        52.813824500888586,
+        52.64076694473624
+      ]
+    },
+    {
+      "prefix_tokens": 0,
+      "active_tokens": 4096,
+      "mode": "graph",
+      "bucket": 4096,
+      "cost_ms": 85.80630357936025,
+      "samples_ms": [
+        85.64435276016593,
+        85.90966329351068,
+        85.80630357936025
+      ]
+    },
+    {
+      "prefix_tokens": 0,
+      "active_tokens": 4097,
+      "mode": "eager",
+      "bucket": 0,
+      "cost_ms": 104.93555149063468,
+      "samples_ms": [
+        102.40924533829093,
+        104.93555149063468,
+        107.77980503067374
+      ]
+    },
+    {
+      "prefix_tokens": 0,
+      "active_tokens": 6144,
+      "mode": "eager",
+      "bucket": 0,
+      "cost_ms": 131.5944641493261,
+      "samples_ms": [
+        129.87903890386224,
+        134.78950199112296,
+        131.5944641493261
+      ]
+    },
+    {
+      "prefix_tokens": 0,
+      "active_tokens": 8192,
+      "mode": "eager",
+      "bucket": 0,
+      "cost_ms": 163.11437520757318,
+      "samples_ms": [
+        163.11437520757318,
+        164.27123722061515,
+        160.68362125381827
+      ]
+    },
+    {
+      "prefix_tokens": 8192,
+      "active_tokens": 16,
+      "mode": "graph",
+      "bucket": 16,
+      "cost_ms": 11.442175712436438,
+      "samples_ms": [
+        12.407808151096106,
+        11.267072279006243,
+        11.442175712436438
+      ]
+    },
+    {
+      "prefix_tokens": 8192,
+      "active_tokens": 32,
+      "mode": "graph",
+      "bucket": 32,
+      "cost_ms": 13.000704366713762,
+      "samples_ms": [
+        13.000704366713762,
+        12.867583829909563,
+        13.062144126743078
+      ]
+    },
+    {
+      "prefix_tokens": 8192,
+      "active_tokens": 64,
+      "mode": "graph",
+      "bucket": 64,
+      "cost_ms": 16.03481538966298,
+      "samples_ms": [
+        16.03481538966298,
+        17.405951347202063,
+        15.910912115126848
+      ]
+    },
+    {
+      "prefix_tokens": 8192,
+      "active_tokens": 128,
+      "mode": "graph",
+      "bucket": 128,
+      "cost_ms": 19.021824438124895,
+      "samples_ms": [
+        19.232767906039953,
+        19.021824438124895,
+        18.967552740126848
+      ]
+    },
+    {
+      "prefix_tokens": 8192,
+      "active_tokens": 256,
+      "mode": "graph",
+      "bucket": 256,
+      "cost_ms": 22.388735372573137,
+      "samples_ms": [
+        22.39488084986806,
+        22.388735372573137,
+        22.35596712306142
+      ]
+    },
+    {
+      "prefix_tokens": 8192,
+      "active_tokens": 512,
+      "mode": "graph",
+      "bucket": 512,
+      "cost_ms": 28.349440421909094,
+      "samples_ms": [
+        29.495296786539257,
+        28.24601610377431,
+        28.349440421909094
+      ]
+    },
+    {
+      "prefix_tokens": 8192,
+      "active_tokens": 1024,
+      "mode": "graph",
+      "bucket": 1024,
+      "cost_ms": 37.43744142726064,
+      "samples_ms": [
+        37.43744142726064,
+        37.393406715244055,
+        37.55827196314931
+      ]
+    },
+    {
+      "prefix_tokens": 8192,
+      "active_tokens": 2048,
+      "mode": "graph",
+      "bucket": 2048,
+      "cost_ms": 56.96819170191884,
+      "samples_ms": [
+        56.713217336684465,
+        58.02086553350091,
+        56.96819170191884
+      ]
+    },
+    {
+      "prefix_tokens": 8192,
+      "active_tokens": 4096,
+      "mode": "graph",
+      "bucket": 4096,
+      "cost_ms": 96.44678492471576,
+      "samples_ms": [
+        99.12159890215844,
+        96.44678492471576,
+        96.25737457256764
+      ]
+    },
+    {
+      "prefix_tokens": 8192,
+      "active_tokens": 4097,
+      "mode": "eager",
+      "bucket": 0,
+      "cost_ms": 103.97939187008888,
+      "samples_ms": [
+        103.97939187008888,
+        129.1963871093467,
+        103.28320347238332
+      ]
+    },
+    {
+      "prefix_tokens": 8192,
+      "active_tokens": 6144,
+      "mode": "eager",
+      "bucket": 0,
+      "cost_ms": 132.98824963532388,
+      "samples_ms": [
+        136.71197479311377,
+        132.98824963532388,
+        132.97302703838795
+      ]
+    },
+    {
+      "prefix_tokens": 8192,
+      "active_tokens": 8192,
+      "mode": "eager",
+      "bucket": 0,
+      "cost_ms": 174.9157061316073,
+      "samples_ms": [
+        174.9157061316073,
+        174.6105337496847,
+        174.92169690597802
+      ]
+    },
+    {
+      "prefix_tokens": 16384,
+      "active_tokens": 16,
+      "mode": "graph",
+      "bucket": 16,
+      "cost_ms": 11.819007720798254,
+      "samples_ms": [
+        10.69568046554923,
+        11.819007720798254,
+        14.498816091567278
+      ]
+    },
+    {
+      "prefix_tokens": 16384,
+      "active_tokens": 32,
+      "mode": "graph",
+      "bucket": 32,
+      "cost_ms": 11.714560110121965,
+      "samples_ms": [
+        11.714560110121965,
+        11.61011179164052,
+        11.72787244990468
+      ]
+    },
+    {
+      "prefix_tokens": 16384,
+      "active_tokens": 64,
+      "mode": "graph",
+      "bucket": 64,
+      "cost_ms": 13.574143964797258,
+      "samples_ms": [
+        13.517823527567089,
+        13.574143964797258,
+        17.67321642115712
+      ]
+    },
+    {
+      "prefix_tokens": 16384,
+      "active_tokens": 128,
+      "mode": "graph",
+      "bucket": 128,
+      "cost_ms": 15.627263624221087,
+      "samples_ms": [
+        15.587327804416418,
+        15.627263624221087,
+        15.842303831130266
+      ]
+    },
+    {
+      "prefix_tokens": 16384,
+      "active_tokens": 256,
+      "mode": "graph",
+      "bucket": 256,
+      "cost_ms": 19.70790370926261,
+      "samples_ms": [
+        19.617792684584856,
+        19.876864280551672,
+        19.70790370926261
+      ]
+    },
+    {
+      "prefix_tokens": 16384,
+      "active_tokens": 512,
+      "mode": "graph",
+      "bucket": 512,
+      "cost_ms": 25.085951406508684,
+      "samples_ms": [
+        24.907776433974504,
+        25.085951406508684,
+        28.494848806411028
+      ]
+    },
+    {
+      "prefix_tokens": 16384,
+      "active_tokens": 1024,
+      "mode": "graph",
+      "bucket": 1024,
+      "cost_ms": 35.03103883937001,
+      "samples_ms": [
+        35.368958320468664,
+        35.03103883937001,
+        35.01670320704579
+      ]
+    },
+    {
+      "prefix_tokens": 16384,
+      "active_tokens": 2048,
+      "mode": "graph",
+      "bucket": 2048,
+      "cost_ms": 59.43500765040517,
+      "samples_ms": [
+        59.51897510513663,
+        59.31724628433585,
+        59.43500765040517
+      ]
+    },
+    {
+      "prefix_tokens": 16384,
+      "active_tokens": 4096,
+      "mode": "graph",
+      "bucket": 4096,
+      "cost_ms": 105.99132594279945,
+      "samples_ms": [
+        105.99132594279945,
+        105.82946855481714,
+        107.97958665620536
+      ]
+    },
+    {
+      "prefix_tokens": 16384,
+      "active_tokens": 4097,
+      "mode": "eager",
+      "bucket": 0,
+      "cost_ms": 113.66419367212802,
+      "samples_ms": [
+        113.44144134502858,
+        113.66419367212802,
+        113.8522268217057
+      ]
+    },
+    {
+      "prefix_tokens": 16384,
+      "active_tokens": 6144,
+      "mode": "eager",
+      "bucket": 0,
+      "cost_ms": 143.30215004459023,
+      "samples_ms": [
+        142.92762132920325,
+        143.31325504370034,
+        143.30215004459023
+      ]
+    },
+    {
+      "prefix_tokens": 16384,
+      "active_tokens": 8192,
+      "mode": "eager",
+      "bucket": 0,
+      "cost_ms": 194.59785770904273,
+      "samples_ms": [
+        194.3952332837507,
+        194.59785770904273,
+        194.84310080111027
+      ]
+    }
+  ],
+  "provenance": {
+    "directory": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/chunk_prefill_cost",
+    "measurement": "Longest-forward TP rank CUDA-event span minus its restore span; includes host enqueue gaps and actual per-chunk logits work; not TTFT.",
+    "repetitions": 3,
+    "hashes": {
+      "contract.json": "fbc183506ef4445d497c9642856e740a968337a837cd34dd353cb4da74d85067",
+      "requests.jsonl": "db04c00d58fc1e8e71100153d821141f14059c353ac9505dfbb30789466d30a6",
+      "forward_rank0.jsonl": "8108fb505058e69e5a3616cb6a91c468bb4a940a0388a3459fc7cf71295715b9",
+      "forward_rank1.jsonl": "e64148811848ca8fbae0bced650e25a5b78b74855dfd7ff9ba1514aac82c4b26",
+      "forward_rank2.jsonl": "c394ceb210c678e7f7b339949a9958e854e2299a63ebb5272ed0480d34512773",
+      "forward_rank3.jsonl": "9433c4df5df1d9ff7b236b80352e1839d1a930751c676da04cd8c59cd15af96b"
+    },
+    "scripts": {
+      "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/analyze_chunk_prefill_calibration.py": "771fb8f776913f56aa68fd4a054f37084b7cbb0d7b30b40a9a9a7796cebc0f9f",
+      "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/calibrate_chunk_prefill.py": "8cfef3a11e97532dcd83645787c121c3f7c4c43bb8edda711378041f47793114",
+      "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/launch_chunk_prefill_calibration.py": "3fd3a2c80f1d3f71eda4b82082ceddda5fc478fb04ff739e17df52a5f42e17b1"
+    }
+  },
+  "limitations": [
+    "B1 surrogate, not a general batch or queuing model.",
+    "Prefix16384 calibration requests extend beyond16384 only to bracket prefix interpolation; evaluator supports total<=16384.",
+    "Planner disabled; no Factor capture or restore cost included.",
+    "Graph uses ceiling bucket; eagerT and prefixP use interpolation inside measured grid.",
+    "Held-out checks use same token stream; independent content and B>1 not calibrated.",
+    "Costs exclude restore and queue time; not a direct prediction of client TTFT."
+  ]
+}

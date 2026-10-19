@@ -1,0 +1,2212 @@
+{
+  "codex_coding/results/v0.1.20.60/ab_skeleton_budget_serving/planning_fast.json": {
+    "historical_profile_hash": "addf1fd63a828c9c889ec8a1a5ff1f77f68cdae7c6469557bba469659b2aeac0",
+    "sha256": "addf1fd63a828c9c889ec8a1a5ff1f77f68cdae7c6469557bba469659b2aeac0",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/results/v0.1.20.60/ab_skeleton_budget_serving/planning_fast.json"
+  },
+  "codex_coding/results/v0.1.20.62/chunk_prefill_cost/prefill_cost.json": {
+    "historical_profile_hash": "f990877b274ea3bea22535294a3f521683129f5802233e21123f00c0c8035997",
+    "sha256": "f990877b274ea3bea22535294a3f521683129f5802233e21123f00c0c8035997",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/results/v0.1.20.62/chunk_prefill_cost/prefill_cost.json"
+  },
+  "codex_coding/results/v0.1.20.62/chunk_restore_cost/restore_cost.json": {
+    "historical_profile_hash": "fb116b6e041dd71cdc20ff24b8dd67683ff07d8a731ac33c79bbcd8a22b1ab73",
+    "sha256": "fb116b6e041dd71cdc20ff24b8dd67683ff07d8a731ac33c79bbcd8a22b1ab73",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/results/v0.1.20.62/chunk_restore_cost/restore_cost.json"
+  },
+  "codex_coding/results/v0.1.20.62/factor_aware_planner/recovery_cost.json": {
+    "historical_profile_hash": "e1fcf943b8285cbf248bad0cbee9fbcf52f5fcc075624e7264bd0bd294692ed1",
+    "sha256": "e1fcf943b8285cbf248bad0cbee9fbcf52f5fcc075624e7264bd0bd294692ed1",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/results/v0.1.20.62/factor_aware_planner/recovery_cost.json"
+  },
+  "codex_coding/results/v0.1.20.62/toolmind_four_family/manifest.json": {
+    "historical_profile_hash": "788be02654ad1e3f8ce709db14fa87e470e0564410aed60319758881281a1264",
+    "sha256": "788be02654ad1e3f8ce709db14fa87e470e0564410aed60319758881281a1264",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/results/v0.1.20.62/toolmind_four_family/manifest.json"
+  },
+  "codex_coding/results/v0.1.20.62/toolmind_four_family/workload.json": {
+    "historical_profile_hash": "ddba9836cd4c7f7249dd396746fb6e01528dbc4ae716e8a4732cce1da1bc0016",
+    "sha256": "ddba9836cd4c7f7249dd396746fb6e01528dbc4ae716e8a4732cce1da1bc0016",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/results/v0.1.20.62/toolmind_four_family/workload.json"
+  },
+  "codex_coding/src/v0.1.20.60/audit_e107h16_family_b_observer.py": {
+    "historical_profile_hash": "dca8ae2ebe6c2658772fa556f39ff143e407f252c2e0f911d84cc1b87a520aad",
+    "sha256": "dca8ae2ebe6c2658772fa556f39ff143e407f252c2e0f911d84cc1b87a520aad",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/audit_e107h16_family_b_observer.py"
+  },
+  "codex_coding/src/v0.1.20.60/audit_e107h17_tree_observation.py": {
+    "historical_profile_hash": "7f50c8f80f2cb4a5cac39a8618f4e2be62dcfd168b2cddfa9c102729f00f1a94",
+    "sha256": "7f50c8f80f2cb4a5cac39a8618f4e2be62dcfd168b2cddfa9c102729f00f1a94",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/audit_e107h17_tree_observation.py"
+  },
+  "codex_coding/src/v0.1.20.60/audit_e107h18_plan_value.py": {
+    "historical_profile_hash": "fd4dafd44539e8ee3d0d164cf18ab2142cdb09dfcc2a8096f486f57aeb36df86",
+    "sha256": "fd4dafd44539e8ee3d0d164cf18ab2142cdb09dfcc2a8096f486f57aeb36df86",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/audit_e107h18_plan_value.py"
+  },
+  "codex_coding/src/v0.1.20.60/audit_planner_segments.py": {
+    "historical_profile_hash": "45e82360375ffa77575440801ba73cb4e7248058581ec609cfcae2368e66b3b6",
+    "sha256": "45e82360375ffa77575440801ba73cb4e7248058581ec609cfcae2368e66b3b6",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/audit_planner_segments.py"
+  },
+  "codex_coding/src/v0.1.20.60/audit_quality_comb_planner_cpu.py": {
+    "historical_profile_hash": "52e72c325a47d772779d5c8c44575c1bb424d15e827c1cd08e95387e4567c085",
+    "sha256": "52e72c325a47d772779d5c8c44575c1bb424d15e827c1cd08e95387e4567c085",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/audit_quality_comb_planner_cpu.py"
+  },
+  "codex_coding/src/v0.1.20.60/benchmark_factor_settlement.py": {
+    "historical_profile_hash": "78ab33594c36a12290b159a748345b7ab15f84c0e72763e2f09f5d19125dcdde",
+    "sha256": "78ab33594c36a12290b159a748345b7ab15f84c0e72763e2f09f5d19125dcdde",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/benchmark_factor_settlement.py"
+  },
+  "codex_coding/src/v0.1.20.60/benchmark_paged_convreplay_restore.py": {
+    "historical_profile_hash": "564b7bf526ff678ba9fe0baaeff40f45d796b402f1714a8eda594f0475d2a657",
+    "sha256": "564b7bf526ff678ba9fe0baaeff40f45d796b402f1714a8eda594f0475d2a657",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/benchmark_paged_convreplay_restore.py"
+  },
+  "codex_coding/src/v0.1.20.60/benchmark_planner_cpu.py": {
+    "historical_profile_hash": "31784c728d8861ef99752a06af71d248761fe933b90d0e6d4a03bde05a3b9e1a",
+    "sha256": "31784c728d8861ef99752a06af71d248761fe933b90d0e6d4a03bde05a3b9e1a",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/benchmark_planner_cpu.py"
+  },
+  "codex_coding/src/v0.1.20.60/benchmark_planner_geometry.py": {
+    "historical_profile_hash": "871d872959178d558dc30bbaf16eb2fd3026ace012f449caa2e0d9d71e4a0747",
+    "sha256": "871d872959178d558dc30bbaf16eb2fd3026ace012f449caa2e0d9d71e4a0747",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/benchmark_planner_geometry.py"
+  },
+  "codex_coding/src/v0.1.20.60/build_quality_comb.py": {
+    "historical_profile_hash": "23129e4eb1eb09a226112373863a32d0294d08ed0f9d57be0063c4a150ff218f",
+    "sha256": "23129e4eb1eb09a226112373863a32d0294d08ed0f9d57be0063c4a150ff218f",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/build_quality_comb.py"
+  },
+  "codex_coding/src/v0.1.20.60/build_quality_comb_suffix64.py": {
+    "historical_profile_hash": "e7c890f9985505124b3554da4445c5f44db5aa5fd6c159a7ad80ef606cfe40fd",
+    "sha256": "e7c890f9985505124b3554da4445c5f44db5aa5fd6c159a7ad80ef606cfe40fd",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/build_quality_comb_suffix64.py"
+  },
+  "codex_coding/src/v0.1.20.60/build_toolbench_native_1024.py": {
+    "historical_profile_hash": "27deb520ec35c39b788c5e47b6b256c616148810565e2546aa5b174447765f37",
+    "sha256": "27deb520ec35c39b788c5e47b6b256c616148810565e2546aa5b174447765f37",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/build_toolbench_native_1024.py"
+  },
+  "codex_coding/src/v0.1.20.60/debug_paged_restore_inputs.py": {
+    "historical_profile_hash": "dae9efd2ba4f92c9684d85d3da08ea1befed5fc53a3f26ca426ab100b00fdee1",
+    "sha256": "dae9efd2ba4f92c9684d85d3da08ea1befed5fc53a3f26ca426ab100b00fdee1",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/debug_paged_restore_inputs.py"
+  },
+  "codex_coding/src/v0.1.20.60/diagnose_factor_selection.py": {
+    "historical_profile_hash": "60c70a7c1b76b7a05e6633c492dd88927a09d026c8c6c6f4adab40fbd5ccf815",
+    "sha256": "60c70a7c1b76b7a05e6633c492dd88927a09d026c8c6c6f4adab40fbd5ccf815",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/diagnose_factor_selection.py"
+  },
+  "codex_coding/src/v0.1.20.60/export_quality_comb_figures.py": {
+    "historical_profile_hash": "232f93825877791c6253a0ead395eb732cac8a1a1f4c8884d533b17d68bb5efc",
+    "sha256": "232f93825877791c6253a0ead395eb732cac8a1a1f4c8884d533b17d68bb5efc",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/export_quality_comb_figures.py"
+  },
+  "codex_coding/src/v0.1.20.60/export_serving_excel.py": {
+    "historical_profile_hash": "581d6817bfcc97010c88e6a9302f429cf75d4da53318b3f31eed532f71d25e53",
+    "sha256": "581d6817bfcc97010c88e6a9302f429cf75d4da53318b3f31eed532f71d25e53",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/export_serving_excel.py"
+  },
+  "codex_coding/src/v0.1.20.60/fill_fig09_complete_demo.py": {
+    "historical_profile_hash": "32603b6d50a9e5228b8da3f98410a1f3cc4675215ad6258bd1d548f7bf0b6a87",
+    "sha256": "32603b6d50a9e5228b8da3f98410a1f3cc4675215ad6258bd1d548f7bf0b6a87",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/fill_fig09_complete_demo.py"
+  },
+  "codex_coding/src/v0.1.20.60/fill_fig09_measured_preview.py": {
+    "historical_profile_hash": "93c8a9a6f938f6c63ed0b161ed32fdac43997e38b740eb7b66269751d04ee034",
+    "sha256": "93c8a9a6f938f6c63ed0b161ed32fdac43997e38b740eb7b66269751d04ee034",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/fill_fig09_measured_preview.py"
+  },
+  "codex_coding/src/v0.1.20.60/fused_factor_suffix_kernel.py": {
+    "historical_profile_hash": "e3ae872d0c03296bdf5758a1eb64a8ae893e16ea9602e8995df80dc34605b48b",
+    "sha256": "e3ae872d0c03296bdf5758a1eb64a8ae893e16ea9602e8995df80dc34605b48b",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/fused_factor_suffix_kernel.py"
+  },
+  "codex_coding/src/v0.1.20.60/global_budget_dp.py": {
+    "historical_profile_hash": "c60db7036e2fa1904ca6b0ff1d34c626f17018dfee60634682ba6dae2ea6acdf",
+    "sha256": "c60db7036e2fa1904ca6b0ff1d34c626f17018dfee60634682ba6dae2ea6acdf",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/global_budget_dp.py"
+  },
+  "codex_coding/src/v0.1.20.60/inspect_0925_paper_figures.py": {
+    "historical_profile_hash": "7f9ae269eb9523263cc430f230996b0c8552fdea75b6d03aba4c69125e483ab6",
+    "sha256": "7f9ae269eb9523263cc430f230996b0c8552fdea75b6d03aba4c69125e483ab6",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/inspect_0925_paper_figures.py"
+  },
+  "codex_coding/src/v0.1.20.60/inspect_common_prefix_factor_suffix.py": {
+    "historical_profile_hash": "88acc04fee51c3a36889aa4165c6465b426e0a38f77500cd0683f395ab386a27",
+    "sha256": "88acc04fee51c3a36889aa4165c6465b426e0a38f77500cd0683f395ab386a27",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/inspect_common_prefix_factor_suffix.py"
+  },
+  "codex_coding/src/v0.1.20.60/joint_interval_dp_prototype.py": {
+    "historical_profile_hash": "9e30a8ae3e276be782581916295218ef2ef23ab4da22ec66373cb6797a163bec",
+    "sha256": "9e30a8ae3e276be782581916295218ef2ef23ab4da22ec66373cb6797a163bec",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/joint_interval_dp_prototype.py"
+  },
+  "codex_coding/src/v0.1.20.60/launch_ab_breakdown_server.py": {
+    "historical_profile_hash": "b10ea387e80c03a5ad39d116db88aa096019e25b82724d5151f8ceb95623552c",
+    "sha256": "b10ea387e80c03a5ad39d116db88aa096019e25b82724d5151f8ceb95623552c",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/launch_ab_breakdown_server.py"
+  },
+  "codex_coding/src/v0.1.20.60/launch_ab_budget_server.py": {
+    "historical_profile_hash": "7e4cf06a7c31c68322825a470268d0014ff5549e7305d729e2b492d6491be4a7",
+    "sha256": "7e4cf06a7c31c68322825a470268d0014ff5549e7305d729e2b492d6491be4a7",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/launch_ab_budget_server.py"
+  },
+  "codex_coding/src/v0.1.20.60/launch_dense_cost_server.py": {
+    "historical_profile_hash": "8c19f4bc8c9860d6615a2fc55c267dc29240903be852a108748a9588f70b14f4",
+    "sha256": "8c19f4bc8c9860d6615a2fc55c267dc29240903be852a108748a9588f70b14f4",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/launch_dense_cost_server.py"
+  },
+  "codex_coding/src/v0.1.20.60/launch_factor_effect_server.py": {
+    "historical_profile_hash": "6c1e7be097e77fbef8d8b55cde0a6dca5235267975d4b6f2214d2bccb68994b3",
+    "sha256": "6c1e7be097e77fbef8d8b55cde0a6dca5235267975d4b6f2214d2bccb68994b3",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/launch_factor_effect_server.py"
+  },
+  "codex_coding/src/v0.1.20.60/launch_factor_selection_diagnosis.py": {
+    "historical_profile_hash": "86343dbebe180ad83e3876b8da07c5002e547ada6abf673f067606bc89c96156",
+    "sha256": "86343dbebe180ad83e3876b8da07c5002e547ada6abf673f067606bc89c96156",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/launch_factor_selection_diagnosis.py"
+  },
+  "codex_coding/src/v0.1.20.60/launch_kimi_tp8.py": {
+    "historical_profile_hash": "8c350e8897b5f745497786c79cef2d1821b9c68c52997833bd83b0355e562c49",
+    "sha256": "8c350e8897b5f745497786c79cef2d1821b9c68c52997833bd83b0355e562c49",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/launch_kimi_tp8.py"
+  },
+  "codex_coding/src/v0.1.20.60/launch_quality_comb_observed.py": {
+    "historical_profile_hash": "309685757aed49bbca087dedb917c24f19e101c65b0f8312409f9bbe3a58009d",
+    "sha256": "309685757aed49bbca087dedb917c24f19e101c65b0f8312409f9bbe3a58009d",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/launch_quality_comb_observed.py"
+  },
+  "codex_coding/src/v0.1.20.60/launch_quality_comb_priority.py": {
+    "historical_profile_hash": "812a2c7685c6276f63aaff111870cdcb2468fb1e57234f6f1d137d832c360334",
+    "sha256": "812a2c7685c6276f63aaff111870cdcb2468fb1e57234f6f1d137d832c360334",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/launch_quality_comb_priority.py"
+  },
+  "codex_coding/src/v0.1.20.60/launch_toolbench_122b_tp8.py": {
+    "historical_profile_hash": "9994c2e3722042e3e462348314acacabc3e7c4b7198f69780e2d6608a3b4d33c",
+    "sha256": "9994c2e3722042e3e462348314acacabc3e7c4b7198f69780e2d6608a3b4d33c",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/launch_toolbench_122b_tp8.py"
+  },
+  "codex_coding/src/v0.1.20.60/launch_toolbench_9b_tp4.py": {
+    "historical_profile_hash": "bcee0f00c9c64d35d251cd8f7577ee3e419545cc842be22b4548b9a471104d3d",
+    "sha256": "bcee0f00c9c64d35d251cd8f7577ee3e419545cc842be22b4548b9a471104d3d",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/launch_toolbench_9b_tp4.py"
+  },
+  "codex_coding/src/v0.1.20.60/launch_toolbench_9b_tp8.py": {
+    "historical_profile_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/launch_toolbench_9b_tp8.py"
+  },
+  "codex_coding/src/v0.1.20.60/launch_toolbench_priority.py": {
+    "historical_profile_hash": "1ba8a9fd9a20fe0eab478e4c1d6f5261cea325e216967377fe94cc40e58c8ccc",
+    "sha256": "1ba8a9fd9a20fe0eab478e4c1d6f5261cea325e216967377fe94cc40e58c8ccc",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/launch_toolbench_priority.py"
+  },
+  "codex_coding/src/v0.1.20.60/measure_ab_budget_serving.py": {
+    "historical_profile_hash": "2c9150d4838af426ff7de9fcf4d3769cd1f9c724fde6aeb4391a578842f45853",
+    "sha256": "2c9150d4838af426ff7de9fcf4d3769cd1f9c724fde6aeb4391a578842f45853",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/measure_ab_budget_serving.py"
+  },
+  "codex_coding/src/v0.1.20.60/measure_dense_fork_cost.py": {
+    "historical_profile_hash": "804b775ec48dc15fd3e282acd92a52212b5b2a3480745febbb05963e3a22428c",
+    "sha256": "804b775ec48dc15fd3e282acd92a52212b5b2a3480745febbb05963e3a22428c",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/measure_dense_fork_cost.py"
+  },
+  "codex_coding/src/v0.1.20.60/measure_factor_effect.py": {
+    "historical_profile_hash": "bd132463364357c6efaa263af74dad171c68ef0a141803377fea50f8e7e001a5",
+    "sha256": "bd132463364357c6efaa263af74dad171c68ef0a141803377fea50f8e7e001a5",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/measure_factor_effect.py"
+  },
+  "codex_coding/src/v0.1.20.60/measure_prefill_bucket_cost.py": {
+    "historical_profile_hash": "ebb2b49afa0d3435e2d92c9d46587a3c089740ffb704235b582d9849cf3dd26b",
+    "sha256": "ebb2b49afa0d3435e2d92c9d46587a3c089740ffb704235b582d9849cf3dd26b",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/measure_prefill_bucket_cost.py"
+  },
+  "codex_coding/src/v0.1.20.60/model_factor_bucket_breakeven.py": {
+    "historical_profile_hash": "3edc60876a263e11f3bfd3677caeed47e4efb2e9d37d48362ba316a777c0a3a1",
+    "sha256": "3edc60876a263e11f3bfd3677caeed47e4efb2e9d37d48362ba316a777c0a3a1",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/model_factor_bucket_breakeven.py"
+  },
+  "codex_coding/src/v0.1.20.60/plan_ab_dense_budget.py": {
+    "historical_profile_hash": "fdcc0ee721d4e20db69daedae379de1d64561617aaec126a5fd2d24450946b0b",
+    "sha256": "fdcc0ee721d4e20db69daedae379de1d64561617aaec126a5fd2d24450946b0b",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/plan_ab_dense_budget.py"
+  },
+  "codex_coding/src/v0.1.20.60/prefetch_122b_weights.py": {
+    "historical_profile_hash": "148069cef8a5e4772361a8145cb74045428dc2f2e49f0d08b4134a7242d26514",
+    "sha256": "148069cef8a5e4772361a8145cb74045428dc2f2e49f0d08b4134a7242d26514",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/prefetch_122b_weights.py"
+  },
+  "codex_coding/src/v0.1.20.60/prefetch_kimi_weights.py": {
+    "historical_profile_hash": "8dad5a3cf0b8918033a482b36fa84b67600475eea3d1c7ab4dc5d1b85c438dd2",
+    "sha256": "8dad5a3cf0b8918033a482b36fa84b67600475eea3d1c7ab4dc5d1b85c438dd2",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/prefetch_kimi_weights.py"
+  },
+  "codex_coding/src/v0.1.20.60/prefill_token_metrics.py": {
+    "historical_profile_hash": "36bf68d918c7f866dc0403b94d22e942a56955dc88c0c958185980b309cf344e",
+    "sha256": "36bf68d918c7f866dc0403b94d22e942a56955dc88c0c958185980b309cf344e",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/prefill_token_metrics.py"
+  },
+  "codex_coding/src/v0.1.20.60/probe_common_prefix_factor_suffix.py": {
+    "historical_profile_hash": "c1bc07b7bcb2ed718293c3d2fb4bd5668e07380c2ed1d4d745f96258bc3aaa71",
+    "sha256": "c1bc07b7bcb2ed718293c3d2fb4bd5668e07380c2ed1d4d745f96258bc3aaa71",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/probe_common_prefix_factor_suffix.py"
+  },
+  "codex_coding/src/v0.1.20.60/probe_dense_fork_budget2.py": {
+    "historical_profile_hash": "c338f857d3b3d7775aef4476c8d75cc744963026461bb2b8e4e90cb4aee98271",
+    "sha256": "c338f857d3b3d7775aef4476c8d75cc744963026461bb2b8e4e90cb4aee98271",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/probe_dense_fork_budget2.py"
+  },
+  "codex_coding/src/v0.1.20.60/probe_dense_fork_global16.py": {
+    "historical_profile_hash": "f7e11594784e92ac719a642e29315d4872303ea4fe6f8e0902c5e0edac55d854",
+    "sha256": "f7e11594784e92ac719a642e29315d4872303ea4fe6f8e0902c5e0edac55d854",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/probe_dense_fork_global16.py"
+  },
+  "codex_coding/src/v0.1.20.60/probe_fused_factor_suffix.py": {
+    "historical_profile_hash": "def837f90b1d88e1a53b6fb60186f7c1484c2f532733de982dae5b73690c758b",
+    "sha256": "def837f90b1d88e1a53b6fb60186f7c1484c2f532733de982dae5b73690c758b",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/probe_fused_factor_suffix.py"
+  },
+  "codex_coding/src/v0.1.20.60/probe_multilayer_factor_suffix.py": {
+    "historical_profile_hash": "3deae1c1194aba577816929d56cd275e6b8dd12d68f316664049fc32962a2d83",
+    "sha256": "3deae1c1194aba577816929d56cd275e6b8dd12d68f316664049fc32962a2d83",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/probe_multilayer_factor_suffix.py"
+  },
+  "codex_coding/src/v0.1.20.60/probe_planner_gpu_scores.py": {
+    "historical_profile_hash": "4b79cbab1e4eadfcd47335cde718542ae6179c12200860661e31e08bacd5bd0e",
+    "sha256": "4b79cbab1e4eadfcd47335cde718542ae6179c12200860661e31e08bacd5bd0e",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/probe_planner_gpu_scores.py"
+  },
+  "codex_coding/src/v0.1.20.60/probe_quality_comb_cpu_gc.py": {
+    "historical_profile_hash": "4661f76d0f57688a0462fa4370faac4f79a8f302ea1d4c0fa251ed0b86db7730",
+    "sha256": "4661f76d0f57688a0462fa4370faac4f79a8f302ea1d4c0fa251ed0b86db7730",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/probe_quality_comb_cpu_gc.py"
+  },
+  "codex_coding/src/v0.1.20.60/profile_ab_budget_serving.py": {
+    "historical_profile_hash": "7eb11ba25adbd10fb19d4e2ccd7b48223791aa33c18f0dc19b1bfd7edcab75a5",
+    "sha256": "7eb11ba25adbd10fb19d4e2ccd7b48223791aa33c18f0dc19b1bfd7edcab75a5",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/profile_ab_budget_serving.py"
+  },
+  "codex_coding/src/v0.1.20.60/profile_family_8b_planner_cpu.py": {
+    "historical_profile_hash": "4297ea7cd3cefcc473f092b1388b23cb7ddbb33153baeca3d07a6a889d0617bf",
+    "sha256": "4297ea7cd3cefcc473f092b1388b23cb7ddbb33153baeca3d07a6a889d0617bf",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/profile_family_8b_planner_cpu.py"
+  },
+  "codex_coding/src/v0.1.20.60/profile_multilayer_factor_suffix.py": {
+    "historical_profile_hash": "87c95f5c1484d3eb13febc362e1a939781cad4e072b05f7ee358eef68c0c0a29",
+    "sha256": "87c95f5c1484d3eb13febc362e1a939781cad4e072b05f7ee358eef68c0c0a29",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/profile_multilayer_factor_suffix.py"
+  },
+  "codex_coding/src/v0.1.20.60/read_spc_histogram_sources.py": {
+    "historical_profile_hash": "0de57d1b45c28869509fe171e2783080fd7c8dde9dcb7894ca181b4330b34038",
+    "sha256": "0de57d1b45c28869509fe171e2783080fd7c8dde9dcb7894ca181b4330b34038",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/read_spc_histogram_sources.py"
+  },
+  "codex_coding/src/v0.1.20.60/refresh_0925_data_index.py": {
+    "historical_profile_hash": "ff37faa1abd10d7b78146147aef0741d0454dba965c2257c1ed1d8c759860793",
+    "sha256": "ff37faa1abd10d7b78146147aef0741d0454dba965c2257c1ed1d8c759860793",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/refresh_0925_data_index.py"
+  },
+  "codex_coding/src/v0.1.20.60/replay_planner_refresh.py": {
+    "historical_profile_hash": "ac123854be838498eb53c88c2111c19bfff7cf35c6bfa79c4e9c15b1cff6dc83",
+    "sha256": "ac123854be838498eb53c88c2111c19bfff7cf35c6bfa79c4e9c15b1cff6dc83",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/replay_planner_refresh.py"
+  },
+  "codex_coding/src/v0.1.20.60/run_e107h10_contemporaneous_baselines.py": {
+    "historical_profile_hash": "8047570369ba081d87d810c7dbdb544189b79ecf057d76d8712d5834fa9c0155",
+    "sha256": "8047570369ba081d87d810c7dbdb544189b79ecf057d76d8712d5834fa9c0155",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/run_e107h10_contemporaneous_baselines.py"
+  },
+  "codex_coding/src/v0.1.20.60/run_e107h11_tree_routes.py": {
+    "historical_profile_hash": "53e788b3f1d8875f07a44518793a14e3230c5d70f3e2cffd2a3f8fe51acf5da6",
+    "sha256": "53e788b3f1d8875f07a44518793a14e3230c5d70f3e2cffd2a3f8fe51acf5da6",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/run_e107h11_tree_routes.py"
+  },
+  "codex_coding/src/v0.1.20.60/run_e107h13_baselines.py": {
+    "historical_profile_hash": "f1e69a3c5639f58ab5cf4b7cf88e62f1890e109909c4cb15de3e737fcf23b720",
+    "sha256": "f1e69a3c5639f58ab5cf4b7cf88e62f1890e109909c4cb15de3e737fcf23b720",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/run_e107h13_baselines.py"
+  },
+  "codex_coding/src/v0.1.20.60/run_e107h15_family_b_cold.py": {
+    "historical_profile_hash": "f75c59b87cc8db832fcc8db36d429e45a55b7f64f39da4d13bf6fa7edfece80d",
+    "sha256": "f75c59b87cc8db832fcc8db36d429e45a55b7f64f39da4d13bf6fa7edfece80d",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/run_e107h15_family_b_cold.py"
+  },
+  "codex_coding/src/v0.1.20.60/run_e107h17_tree_observation.py": {
+    "historical_profile_hash": "12df1f182dd27c03ae495988b76a186fabb85311e92cecf892e0510163764027",
+    "sha256": "12df1f182dd27c03ae495988b76a186fabb85311e92cecf892e0510163764027",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/run_e107h17_tree_observation.py"
+  },
+  "codex_coding/src/v0.1.20.60/run_e107h18_family_b_rate32.py": {
+    "historical_profile_hash": "8c812f0b3b4293299ebef6f3035bde5c0dcfb0df9cf959348331d0a4e7ec6b7c",
+    "sha256": "8c812f0b3b4293299ebef6f3035bde5c0dcfb0df9cf959348331d0a4e7ec6b7c",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/run_e107h18_family_b_rate32.py"
+  },
+  "codex_coding/src/v0.1.20.60/run_family_8b_budget18.py": {
+    "historical_profile_hash": "8c66229d665c417fa1f88cb13ca433e230fd711fa6242b408ec026efe4a153ca",
+    "sha256": "8c66229d665c417fa1f88cb13ca433e230fd711fa6242b408ec026efe4a153ca",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/run_family_8b_budget18.py"
+  },
+  "codex_coding/src/v0.1.20.60/run_global_dp_serving.py": {
+    "historical_profile_hash": "c227b1451cf2f417494a6ec55883a981e33967351547b7e56fa958ef4a990c13",
+    "sha256": "c227b1451cf2f417494a6ec55883a981e33967351547b7e56fa958ef4a990c13",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/run_global_dp_serving.py"
+  },
+  "codex_coding/src/v0.1.20.60/run_quality_comb_rates.py": {
+    "historical_profile_hash": "8f08bd482585cb3524a25ef5ad2fa7ab3f0cb01dcbe3e71b4a96dc5137229cb3",
+    "sha256": "8f08bd482585cb3524a25ef5ad2fa7ab3f0cb01dcbe3e71b4a96dc5137229cb3",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/run_quality_comb_rates.py"
+  },
+  "codex_coding/src/v0.1.20.60/run_refresh_serving.py": {
+    "historical_profile_hash": "2e89784ced22181a43ac03c13b25640b3284bb9da8369d876a72a2f3e4ca815d",
+    "sha256": "2e89784ced22181a43ac03c13b25640b3284bb9da8369d876a72a2f3e4ca815d",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/run_refresh_serving.py"
+  },
+  "codex_coding/src/v0.1.20.60/skeleton_compression_prototype.py": {
+    "historical_profile_hash": "291876ce2ac73bc9fb37c4582a1777d63f54c0ef310f61baac3891c5705b5d6a",
+    "sha256": "291876ce2ac73bc9fb37c4582a1777d63f54c0ef310f61baac3891c5705b5d6a",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/skeleton_compression_prototype.py"
+  },
+  "codex_coding/src/v0.1.20.60/start_factor_effect_probe.py": {
+    "historical_profile_hash": "19e5c0923630a816112084c92eb20d2b6b8f4b0f6cb176c071896f59fa60b43b",
+    "sha256": "19e5c0923630a816112084c92eb20d2b6b8f4b0f6cb176c071896f59fa60b43b",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/start_factor_effect_probe.py"
+  },
+  "codex_coding/src/v0.1.20.60/validate_ab_dense_budget.py": {
+    "historical_profile_hash": "8103e4abb1e762d2ce7fbb3bbf4d16b0d4e5b7f48d79b5eed68af6d118945803",
+    "sha256": "8103e4abb1e762d2ce7fbb3bbf4d16b0d4e5b7f48d79b5eed68af6d118945803",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/validate_ab_dense_budget.py"
+  },
+  "codex_coding/src/v0.1.20.60/validate_archive_20260927.py": {
+    "historical_profile_hash": "0c1cee4a5cc84b0e60b7012097bf9c6d62b04c2b2e9e63f7a4f9fd61ed0140c4",
+    "sha256": "0c1cee4a5cc84b0e60b7012097bf9c6d62b04c2b2e9e63f7a4f9fd61ed0140c4",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/validate_archive_20260927.py"
+  },
+  "codex_coding/src/v0.1.20.60/validate_factor_bucket_model.py": {
+    "historical_profile_hash": "55a890e751f64ba34d78c06ea216d6ccd8973b21759f72986f275b9008a10aea",
+    "sha256": "55a890e751f64ba34d78c06ea216d6ccd8973b21759f72986f275b9008a10aea",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/validate_factor_bucket_model.py"
+  },
+  "codex_coding/src/v0.1.20.60/validate_fused_factor_suffix_metadata.py": {
+    "historical_profile_hash": "ba71ea2f4a78b184d921980cde8265801d3e7886efece259570594c22b3fbed5",
+    "sha256": "ba71ea2f4a78b184d921980cde8265801d3e7886efece259570594c22b3fbed5",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/validate_fused_factor_suffix_metadata.py"
+  },
+  "codex_coding/src/v0.1.20.60/validate_global_budget_dp.py": {
+    "historical_profile_hash": "de393dcddb2f8067c28692f7f0be6085e210943da54b16dec3c12ddab92d24e3",
+    "sha256": "de393dcddb2f8067c28692f7f0be6085e210943da54b16dec3c12ddab92d24e3",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/validate_global_budget_dp.py"
+  },
+  "codex_coding/src/v0.1.20.60/validate_joint_interval_dp.py": {
+    "historical_profile_hash": "c6683056841143229d9eac45cb722a3c4bf45a9c8d0b4fb8c11a19ccbe0adcb5",
+    "sha256": "c6683056841143229d9eac45cb722a3c4bf45a9c8d0b4fb8c11a19ccbe0adcb5",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/validate_joint_interval_dp.py"
+  },
+  "codex_coding/src/v0.1.20.60/validate_p0_step2_demand_profile.py": {
+    "historical_profile_hash": "c9224018f1fbe1adff2bb75e2df2ad136376c5f21cbfb684ef2fa8613f1333df",
+    "sha256": "c9224018f1fbe1adff2bb75e2df2ad136376c5f21cbfb684ef2fa8613f1333df",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/validate_p0_step2_demand_profile.py"
+  },
+  "codex_coding/src/v0.1.20.60/validate_p1_step3_inventory_value.py": {
+    "historical_profile_hash": "4e0c3c8518b239cd9196bdfb89948aa6ba137e5509fff5cf9b9f6ddd1115f21f",
+    "sha256": "4e0c3c8518b239cd9196bdfb89948aa6ba137e5509fff5cf9b9f6ddd1115f21f",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/validate_p1_step3_inventory_value.py"
+  },
+  "codex_coding/src/v0.1.20.60/validate_p1_step4_state_skeleton.py": {
+    "historical_profile_hash": "272c06c94808cd8ac84b74943a65365b964740e7ca4a8ac29a107cd3f3dfe515",
+    "sha256": "272c06c94808cd8ac84b74943a65365b964740e7ca4a8ac29a107cd3f3dfe515",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/validate_p1_step4_state_skeleton.py"
+  },
+  "codex_coding/src/v0.1.20.60/validate_p2_step5_state_transition.py": {
+    "historical_profile_hash": "fe55414f7b76714eb89d41d0d991cf7b3881cf2793c02bed133af62106e0986c",
+    "sha256": "fe55414f7b76714eb89d41d0d991cf7b3881cf2793c02bed133af62106e0986c",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/validate_p2_step5_state_transition.py"
+  },
+  "codex_coding/src/v0.1.20.60/validate_p3_step6_factor_transition.py": {
+    "historical_profile_hash": "e575b404f0f254a3826421243501b48c8546ca9283fbe9f1f4bccc1866c68eb2",
+    "sha256": "e575b404f0f254a3826421243501b48c8546ca9283fbe9f1f4bccc1866c68eb2",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/validate_p3_step6_factor_transition.py"
+  },
+  "codex_coding/src/v0.1.20.60/validate_p3_step6_gpu_lifecycle.py": {
+    "historical_profile_hash": "a2cd84ed4db0c8d8f9abd9ab6b0f965893833087b513da87b505c0d9995d3219",
+    "sha256": "a2cd84ed4db0c8d8f9abd9ab6b0f965893833087b513da87b505c0d9995d3219",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/validate_p3_step6_gpu_lifecycle.py"
+  },
+  "codex_coding/src/v0.1.20.60/validate_refresh_default.py": {
+    "historical_profile_hash": "c694c95a6e2a69b516b2817c1c94535ebb191bc4b2b7b16d132ad4965295c558",
+    "sha256": "c694c95a6e2a69b516b2817c1c94535ebb191bc4b2b7b16d132ad4965295c558",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/validate_refresh_default.py"
+  },
+  "codex_coding/src/v0.1.20.60/validate_skeleton_compression.py": {
+    "historical_profile_hash": "3e084688d6af4c0956080479ed86c40097a3c5fb3d8c9d46cce98335e154bbfe",
+    "sha256": "3e084688d6af4c0956080479ed86c40097a3c5fb3d8c9d46cce98335e154bbfe",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/validate_skeleton_compression.py"
+  },
+  "codex_coding/src/v0.1.20.60/verify_kimi_ready.py": {
+    "historical_profile_hash": "cfbf8a237888f63dabe3c723cc852d84fd94096a81a9eb6634178dbabe53b9e3",
+    "sha256": "cfbf8a237888f63dabe3c723cc852d84fd94096a81a9eb6634178dbabe53b9e3",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/verify_kimi_ready.py"
+  },
+  "codex_coding/src/v0.1.20.60/watch_kimi_startup.py": {
+    "historical_profile_hash": "26bcdaff4344f9994b64a0e5a156792b5d4bd2e9840bc90befbe57e05e17bb2c",
+    "sha256": "26bcdaff4344f9994b64a0e5a156792b5d4bd2e9840bc90befbe57e05e17bb2c",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.60/watch_kimi_startup.py"
+  },
+  "codex_coding/src/v0.1.20.61/cold_factor_trace.py": {
+    "historical_profile_hash": "13b41abeb595af5ab51c06f6960c037b7d5470b8e39d2dcadb1a2eed1baebc2d",
+    "sha256": "13b41abeb595af5ab51c06f6960c037b7d5470b8e39d2dcadb1a2eed1baebc2d",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.61/cold_factor_trace.py"
+  },
+  "codex_coding/src/v0.1.20.61/compare_ab_async.py": {
+    "historical_profile_hash": "d98d0bc9890b2137363e10436dfd026155435532522a1116a700b0102fffa2ef",
+    "sha256": "d98d0bc9890b2137363e10436dfd026155435532522a1116a700b0102fffa2ef",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.61/compare_ab_async.py"
+  },
+  "codex_coding/src/v0.1.20.61/compare_factor_state_valuation.py": {
+    "historical_profile_hash": "a5bbc6c047d8d5d2664315f808a96078c214861ba0b4e889222749a127d9bad4",
+    "sha256": "a5bbc6c047d8d5d2664315f808a96078c214861ba0b4e889222749a127d9bad4",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.61/compare_factor_state_valuation.py"
+  },
+  "codex_coding/src/v0.1.20.61/compare_full_factor.py": {
+    "historical_profile_hash": "3ae20efc043f6ba4f5b48a5db6ccb3829fdb598bac7e54d47fa4d7d14b5b5fbd",
+    "sha256": "3ae20efc043f6ba4f5b48a5db6ccb3829fdb598bac7e54d47fa4d7d14b5b5fbd",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.61/compare_full_factor.py"
+  },
+  "codex_coding/src/v0.1.20.61/compare_full_factor_direct.py": {
+    "historical_profile_hash": "670ede7c9d305d01c5b845363c43b438b076b07e1b4e18dda5471c81cf97f557",
+    "sha256": "670ede7c9d305d01c5b845363c43b438b076b07e1b4e18dda5471c81cf97f557",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.61/compare_full_factor_direct.py"
+  },
+  "codex_coding/src/v0.1.20.61/compare_full_factor_gpu_options.py": {
+    "historical_profile_hash": "8dcc7914fd725e807e8b83042156543a26a953532210da8b5d41f4b1cfc7272a",
+    "sha256": "8dcc7914fd725e807e8b83042156543a26a953532210da8b5d41f4b1cfc7272a",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.61/compare_full_factor_gpu_options.py"
+  },
+  "codex_coding/src/v0.1.20.61/factor_capture_capacity.py": {
+    "historical_profile_hash": "2269736ecbb8d464b24f05d4cbab43b23921ad67417fdc6fec7e1aa02507c12d",
+    "sha256": "2269736ecbb8d464b24f05d4cbab43b23921ad67417fdc6fec7e1aa02507c12d",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.61/factor_capture_capacity.py"
+  },
+  "codex_coding/src/v0.1.20.61/factor_reclaim_policy.py": {
+    "historical_profile_hash": "baaad7100e08374ad0028b8077bb8cc40d91cf33572c9ad73d29a71fc905332d",
+    "sha256": "baaad7100e08374ad0028b8077bb8cc40d91cf33572c9ad73d29a71fc905332d",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.61/factor_reclaim_policy.py"
+  },
+  "codex_coding/src/v0.1.20.61/full_factor_cache.py": {
+    "historical_profile_hash": "d1fff3cb25b64d27c189fdf9ec1133988ca2e737ea157c7c308b1413115be928",
+    "sha256": "d1fff3cb25b64d27c189fdf9ec1133988ca2e737ea157c7c308b1413115be928",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.61/full_factor_cache.py"
+  },
+  "codex_coding/src/v0.1.20.61/launch_full_factor.py": {
+    "historical_profile_hash": "23d600942cf9e86247c2720ec220a63f4a47c3b85d359ceded5690edfeae150e",
+    "sha256": "23d600942cf9e86247c2720ec220a63f4a47c3b85d359ceded5690edfeae150e",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.61/launch_full_factor.py"
+  },
+  "codex_coding/src/v0.1.20.61/launch_gdn_graph_probe.py": {
+    "historical_profile_hash": "7cb2c50bb5fd231fe872b477d704177622cc8dfb862da70eb3596b7d16bf8408",
+    "sha256": "7cb2c50bb5fd231fe872b477d704177622cc8dfb862da70eb3596b7d16bf8408",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.61/launch_gdn_graph_probe.py"
+  },
+  "codex_coding/src/v0.1.20.61/launch_online_lifecycle.py": {
+    "historical_profile_hash": "9f4e7a87b870058c1bb22d499a8f1e0d6e39685b056bb9be4f873f2506e75695",
+    "sha256": "9f4e7a87b870058c1bb22d499a8f1e0d6e39685b056bb9be4f873f2506e75695",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.61/launch_online_lifecycle.py"
+  },
+  "codex_coding/src/v0.1.20.61/launch_p0_p3_profile.py": {
+    "historical_profile_hash": "d9011f15307a1e41c34d72c42d44c9147280bc69dc5809655ae403870b290bc7",
+    "sha256": "d9011f15307a1e41c34d72c42d44c9147280bc69dc5809655ae403870b290bc7",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.61/launch_p0_p3_profile.py"
+  },
+  "codex_coding/src/v0.1.20.61/launch_state_breakdown.py": {
+    "historical_profile_hash": "a5a8b223fb08adad5c3557b03073b81fbed0e79cf60980198b7f0cf1d46b4b25",
+    "sha256": "a5a8b223fb08adad5c3557b03073b81fbed0e79cf60980198b7f0cf1d46b4b25",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.61/launch_state_breakdown.py"
+  },
+  "codex_coding/src/v0.1.20.61/measure_full_factor_restore.py": {
+    "historical_profile_hash": "7a51a8d1410279e3e09770cf97ee1bda50f4b1182edd8ca308aafdb9ad1edd65",
+    "sha256": "7a51a8d1410279e3e09770cf97ee1bda50f4b1182edd8ca308aafdb9ad1edd65",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.61/measure_full_factor_restore.py"
+  },
+  "codex_coding/src/v0.1.20.61/profile_p0_p3.py": {
+    "historical_profile_hash": "43e3f1fcfea79fd289fd0250de6d6d5586f9694716777d896bbaa2084f4b7cd7",
+    "sha256": "43e3f1fcfea79fd289fd0250de6d6d5586f9694716777d896bbaa2084f4b7cd7",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.61/profile_p0_p3.py"
+  },
+  "codex_coding/src/v0.1.20.61/repeat_full_factor.py": {
+    "historical_profile_hash": "0379142c6f0d0ca353cccc640a7eb759b2297d9a5235858d39666794ae008d96",
+    "sha256": "0379142c6f0d0ca353cccc640a7eb759b2297d9a5235858d39666794ae008d96",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.61/repeat_full_factor.py"
+  },
+  "codex_coding/src/v0.1.20.61/run_cold_factor_diagnosis.py": {
+    "historical_profile_hash": "30639342336cc106eafbb77f88481b98d88c0f7f1c875068546854144ceac634",
+    "sha256": "30639342336cc106eafbb77f88481b98d88c0f7f1c875068546854144ceac634",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.61/run_cold_factor_diagnosis.py"
+  },
+  "codex_coding/src/v0.1.20.61/run_current_best_rates.py": {
+    "historical_profile_hash": "64a6dfa58a00df308d6138b705eb91060d44888195eaaf53c608089701523b79",
+    "sha256": "64a6dfa58a00df308d6138b705eb91060d44888195eaaf53c608089701523b79",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.61/run_current_best_rates.py"
+  },
+  "codex_coding/src/v0.1.20.61/run_factor_batch_reuse.py": {
+    "historical_profile_hash": "bbee62d97038dde3c76d1929dc594aef09ed58e389704ade695f5274a82dae3d",
+    "sha256": "bbee62d97038dde3c76d1929dc594aef09ed58e389704ade695f5274a82dae3d",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.61/run_factor_batch_reuse.py"
+  },
+  "codex_coding/src/v0.1.20.61/run_full_factor_direct.py": {
+    "historical_profile_hash": "c97b143d4368fd785489ecdb43f3d774348d4aaab8d24917cbb8004871aeacca",
+    "sha256": "c97b143d4368fd785489ecdb43f3d774348d4aaab8d24917cbb8004871aeacca",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.61/run_full_factor_direct.py"
+  },
+  "codex_coding/src/v0.1.20.61/run_full_factor_gpu_options.py": {
+    "historical_profile_hash": "f334aaca5e5993880c7a19d327bfcd1282da7d8e662daaf827d6c8503eecc389",
+    "sha256": "f334aaca5e5993880c7a19d327bfcd1282da7d8e662daaf827d6c8503eecc389",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.61/run_full_factor_gpu_options.py"
+  },
+  "codex_coding/src/v0.1.20.61/run_gdn_cold_online.py": {
+    "historical_profile_hash": "1f538380f0ac3e90fd7d3fa621616f6c6d15515c4edcd9f212d1f656bd80f6ed",
+    "sha256": "1f538380f0ac3e90fd7d3fa621616f6c6d15515c4edcd9f212d1f656bd80f6ed",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.61/run_gdn_cold_online.py"
+  },
+  "codex_coding/src/v0.1.20.61/run_gdn_graph_serving.py": {
+    "historical_profile_hash": "d92fb58ff870c2cb680f2cb97a83d5475d95b2f2909cedc61e5cb45e6be39424",
+    "sha256": "d92fb58ff870c2cb680f2cb97a83d5475d95b2f2909cedc61e5cb45e6be39424",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.61/run_gdn_graph_serving.py"
+  },
+  "codex_coding/src/v0.1.20.61/run_online_lifecycle.py": {
+    "historical_profile_hash": "7bfc9b508af9acc9107321191e04e6831519466ffa0e32a5b14f9fcab65cfb6d",
+    "sha256": "7bfc9b508af9acc9107321191e04e6831519466ffa0e32a5b14f9fcab65cfb6d",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.61/run_online_lifecycle.py"
+  },
+  "codex_coding/src/v0.1.20.61/run_p1_batched_graph.py": {
+    "historical_profile_hash": "19ba9cdcc10196996d058d4b68318ec7860186e416ddfb48e97ebcb4678bfa1c",
+    "sha256": "19ba9cdcc10196996d058d4b68318ec7860186e416ddfb48e97ebcb4678bfa1c",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.61/run_p1_batched_graph.py"
+  },
+  "codex_coding/src/v0.1.20.61/run_p1_exact_batches.py": {
+    "historical_profile_hash": "7828cfa9bcada1329a1fa1604f087296b0ced8f3c3680c687888fc088607910b",
+    "sha256": "7828cfa9bcada1329a1fa1604f087296b0ced8f3c3680c687888fc088607910b",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.61/run_p1_exact_batches.py"
+  },
+  "codex_coding/src/v0.1.20.61/run_state_method_breakdown.py": {
+    "historical_profile_hash": "faf299c0d8614b4b682878e66b1cac45d524a1412731ebd654c2ac15b6086ec2",
+    "sha256": "faf299c0d8614b4b682878e66b1cac45d524a1412731ebd654c2ac15b6086ec2",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.61/run_state_method_breakdown.py"
+  },
+  "codex_coding/src/v0.1.20.61/token_restore_probe.py": {
+    "historical_profile_hash": "1e618516fe7ab4e0a2356d8199dcf70c929b908d71fb26b41dc689c3b3b0fcf9",
+    "sha256": "1e618516fe7ab4e0a2356d8199dcf70c929b908d71fb26b41dc689c3b3b0fcf9",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.61/token_restore_probe.py"
+  },
+  "codex_coding/src/v0.1.20.61/validate_archive_20260929.py": {
+    "historical_profile_hash": "9dd859968586fa0633151e186933231b4f6d82ee866bd0d4aa7e2cc2de6bf6eb",
+    "sha256": "9dd859968586fa0633151e186933231b4f6d82ee866bd0d4aa7e2cc2de6bf6eb",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.61/validate_archive_20260929.py"
+  },
+  "codex_coding/src/v0.1.20.62/audit_checkpoint_dependency_closure.py": {
+    "historical_profile_hash": "c278463ffcde75ae3bcd996b1b520fe08c6d900aee4d021632dc5c0708fef97e",
+    "sha256": "c278463ffcde75ae3bcd996b1b520fe08c6d900aee4d021632dc5c0708fef97e",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/audit_checkpoint_dependency_closure.py"
+  },
+  "codex_coding/src/v0.1.20.62/audit_management_counts.py": {
+    "historical_profile_hash": "f7538b765fd2e55aa75a8ea730734a2f54ae44d4d9670292f6c4f9e716255403",
+    "sha256": "f7538b765fd2e55aa75a8ea730734a2f54ae44d4d9670292f6c4f9e716255403",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/audit_management_counts.py"
+  },
+  "codex_coding/src/v0.1.20.62/audit_management_timeline.py": {
+    "historical_profile_hash": "ac5c468d5cd3d42c2eacb504e080996a53821589658b4cffdb9ad9a52c9ac531",
+    "sha256": "ac5c468d5cd3d42c2eacb504e080996a53821589658b4cffdb9ad9a52c9ac531",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/audit_management_timeline.py"
+  },
+  "codex_coding/src/v0.1.20.62/audit_old_toolbench_branches.py": {
+    "historical_profile_hash": "5180ccb44f01e7cb3669134fd207d493376764551732334d211dc1177334b8da",
+    "sha256": "5180ccb44f01e7cb3669134fd207d493376764551732334d211dc1177334b8da",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/audit_old_toolbench_branches.py"
+  },
+  "codex_coding/src/v0.1.20.62/audit_quality_full_matrix.py": {
+    "historical_profile_hash": "39681fb08b0cd16d74988740f6b37ef53d871283dc4a0032e8d3e3ff805c5ab0",
+    "sha256": "39681fb08b0cd16d74988740f6b37ef53d871283dc4a0032e8d3e3ff805c5ab0",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/audit_quality_full_matrix.py"
+  },
+  "codex_coding/src/v0.1.20.62/audit_reclaim_group_reuse.py": {
+    "historical_profile_hash": "ab1fe08e007ad8dd0adc816f41129ec9f62542df5c1c475ad0b3b987cd0ca997",
+    "sha256": "ab1fe08e007ad8dd0adc816f41129ec9f62542df5c1c475ad0b3b987cd0ca997",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/audit_reclaim_group_reuse.py"
+  },
+  "codex_coding/src/v0.1.20.62/audit_reclaim_public_path.py": {
+    "historical_profile_hash": "5ece4cd241ee201a0580bf3d306ab1bd92571924632d99b43982ee6732b0a287",
+    "sha256": "5ece4cd241ee201a0580bf3d306ab1bd92571924632d99b43982ee6732b0a287",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/audit_reclaim_public_path.py"
+  },
+  "codex_coding/src/v0.1.20.62/audit_record_cache_controls.py": {
+    "historical_profile_hash": "9179c8b9bff6698db553cdcbcc83474f4c37362bf63318d0f587cda947f37d58",
+    "sha256": "9179c8b9bff6698db553cdcbcc83474f4c37362bf63318d0f587cda947f37d58",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/audit_record_cache_controls.py"
+  },
+  "codex_coding/src/v0.1.20.62/audit_record_cache_provenance.py": {
+    "historical_profile_hash": "87c90a4388d9c3cc4abef76853fa245ade3fc82f5925d55391a4ffdf657db170",
+    "sha256": "87c90a4388d9c3cc4abef76853fa245ade3fc82f5925d55391a4ffdf657db170",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/audit_record_cache_provenance.py"
+  },
+  "codex_coding/src/v0.1.20.62/audit_snapshot_cpu_inputs.py": {
+    "historical_profile_hash": "0af29fe0b90826ba829857cb92f8c774d6f7b1927f79c1999be8bcdd1525f285",
+    "sha256": "0af29fe0b90826ba829857cb92f8c774d6f7b1927f79c1999be8bcdd1525f285",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/audit_snapshot_cpu_inputs.py"
+  },
+  "codex_coding/src/v0.1.20.62/audit_suffixreplay_paper.py": {
+    "historical_profile_hash": "92cf2fe5913945f4475411c9eadb455c36ece316b3a41311eb42c8f8eeff9bb4",
+    "sha256": "92cf2fe5913945f4475411c9eadb455c36ece316b3a41311eb42c8f8eeff9bb4",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/audit_suffixreplay_paper.py"
+  },
+  "codex_coding/src/v0.1.20.62/audit_toolmind_structure.py": {
+    "historical_profile_hash": "453b9654d5db98bbf76b9ac9aad974af8e5cccba3a647df21a5cc641319ceb98",
+    "sha256": "453b9654d5db98bbf76b9ac9aad974af8e5cccba3a647df21a5cc641319ceb98",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/audit_toolmind_structure.py"
+  },
+  "codex_coding/src/v0.1.20.62/batch_bucket_contract.py": {
+    "historical_profile_hash": "1004dbb7bbfab1014c0aaf424d935ec433e8892e09f2ffdab993c75f28074f14",
+    "sha256": "1004dbb7bbfab1014c0aaf424d935ec433e8892e09f2ffdab993c75f28074f14",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/batch_bucket_contract.py"
+  },
+  "codex_coding/src/v0.1.20.62/batch_bucket_probe.py": {
+    "historical_profile_hash": "8be664d400644d7d62ec0e4aadccdb3c7184515851998e4249b1327269a8da73",
+    "sha256": "8be664d400644d7d62ec0e4aadccdb3c7184515851998e4249b1327269a8da73",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/batch_bucket_probe.py"
+  },
+  "codex_coding/src/v0.1.20.62/benchmark_custom_ar32.py": {
+    "historical_profile_hash": "738ea2bb4bc562e5938a8d1c82861a39366d95f7f7db681dd6a8f0fe753d0272",
+    "sha256": "738ea2bb4bc562e5938a8d1c82861a39366d95f7f7db681dd6a8f0fe753d0272",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/benchmark_custom_ar32.py"
+  },
+  "codex_coding/src/v0.1.20.62/benchmark_dynamic_stage4b.py": {
+    "historical_profile_hash": "1af24efdd62804ac57a16e3b38345c456d5c47b4dbd3ca14682c9c207d2c49e2",
+    "sha256": "1af24efdd62804ac57a16e3b38345c456d5c47b4dbd3ca14682c9c207d2c49e2",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/benchmark_dynamic_stage4b.py"
+  },
+  "codex_coding/src/v0.1.20.62/benchmark_factor_aware_coverage.py": {
+    "historical_profile_hash": "a68c64f6e49a267daa0920cbb223021b0c65861a3e8ec5a2cecedb8b789b7fcb",
+    "sha256": "a68c64f6e49a267daa0920cbb223021b0c65861a3e8ec5a2cecedb8b789b7fcb",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/benchmark_factor_aware_coverage.py"
+  },
+  "codex_coding/src/v0.1.20.62/benchmark_factor_coverage_view.py": {
+    "historical_profile_hash": "2184e9b8013ca4a9c34f042ed862f992bb62f11f6da52190e478a3c78ab273fb",
+    "sha256": "2184e9b8013ca4a9c34f042ed862f992bb62f11f6da52190e478a3c78ab273fb",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/benchmark_factor_coverage_view.py"
+  },
+  "codex_coding/src/v0.1.20.62/benchmark_frequency_sidecar.py": {
+    "historical_profile_hash": "57d16fc0214281cd3faa8e2b7ea90469a35ac2dc89ad894bed238bafe17a1fc2",
+    "sha256": "57d16fc0214281cd3faa8e2b7ea90469a35ac2dc89ad894bed238bafe17a1fc2",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/benchmark_frequency_sidecar.py"
+  },
+  "codex_coding/src/v0.1.20.62/benchmark_frontier_stage2.py": {
+    "historical_profile_hash": "9a57b1d9db17d5236cf1ccbb70466063c944db2e22c5e16846b91f10f38edd25",
+    "sha256": "9a57b1d9db17d5236cf1ccbb70466063c944db2e22c5e16846b91f10f38edd25",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/benchmark_frontier_stage2.py"
+  },
+  "codex_coding/src/v0.1.20.62/benchmark_full_factor_bucket.py": {
+    "historical_profile_hash": "b599e39f69759fab49ce985943c07d9f6b3bd68ca47eb9d2d16fef060fde5c62",
+    "sha256": "b599e39f69759fab49ce985943c07d9f6b3bd68ca47eb9d2d16fef060fde5c62",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/benchmark_full_factor_bucket.py"
+  },
+  "codex_coding/src/v0.1.20.62/benchmark_full_factor_grid.py": {
+    "historical_profile_hash": "468221a4df52ed4a819821cbbe4dcef615ec9d5f7dfcb65eaa59b756befe684c",
+    "sha256": "468221a4df52ed4a819821cbbe4dcef615ec9d5f7dfcb65eaa59b756befe684c",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/benchmark_full_factor_grid.py"
+  },
+  "codex_coding/src/v0.1.20.62/benchmark_full_factor_linear.py": {
+    "historical_profile_hash": "545c525de5963c0dfe254bb5049da0d2d25fe0fc3d03ec5e5ff2d3bd26452eae",
+    "sha256": "545c525de5963c0dfe254bb5049da0d2d25fe0fc3d03ec5e5ff2d3bd26452eae",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/benchmark_full_factor_linear.py"
+  },
+  "codex_coding/src/v0.1.20.62/benchmark_full_factor_partial.py": {
+    "historical_profile_hash": "c396ddfec06b8ec852eb0230197646c5900132d88cc6fd40109a01b8a5f22871",
+    "sha256": "c396ddfec06b8ec852eb0230197646c5900132d88cc6fd40109a01b8a5f22871",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/benchmark_full_factor_partial.py"
+  },
+  "codex_coding/src/v0.1.20.62/benchmark_full_factor_state_dp.py": {
+    "historical_profile_hash": "6c9e4c45a90cb7a7ec2f2a50301e9c0aafcee24729610b6a3c13bb538834e624",
+    "sha256": "6c9e4c45a90cb7a7ec2f2a50301e9c0aafcee24729610b6a3c13bb538834e624",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/benchmark_full_factor_state_dp.py"
+  },
+  "codex_coding/src/v0.1.20.62/benchmark_group_rows_replay.py": {
+    "historical_profile_hash": "86b63342739d0018388afbc773fc7ac7e0d9845ffe832515f9951364bc4d4171",
+    "sha256": "86b63342739d0018388afbc773fc7ac7e0d9845ffe832515f9951364bc4d4171",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/benchmark_group_rows_replay.py"
+  },
+  "codex_coding/src/v0.1.20.62/benchmark_leaf_first_stage1.py": {
+    "historical_profile_hash": "0342adbf5839e58552cd1bf62bad34db40a03e40904d6e70c725ad37bc0e5a25",
+    "sha256": "0342adbf5839e58552cd1bf62bad34db40a03e40904d6e70c725ad37bc0e5a25",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/benchmark_leaf_first_stage1.py"
+  },
+  "codex_coding/src/v0.1.20.62/benchmark_long_token_restore.py": {
+    "historical_profile_hash": "1aee88b9df2eb4611f1adf62a90b14cc667799d02bc8d43bbe206af8941812a5",
+    "sha256": "1aee88b9df2eb4611f1adf62a90b14cc667799d02bc8d43bbe206af8941812a5",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/benchmark_long_token_restore.py"
+  },
+  "codex_coding/src/v0.1.20.62/benchmark_physical_stage3.py": {
+    "historical_profile_hash": "a2caa776e3e80540cc4eef8a8d3af5c7e023ed6c90a533745b5b6a024f94def6",
+    "sha256": "a2caa776e3e80540cc4eef8a8d3af5c7e023ed6c90a533745b5b6a024f94def6",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/benchmark_physical_stage3.py"
+  },
+  "codex_coding/src/v0.1.20.62/benchmark_proof_stage4c.py": {
+    "historical_profile_hash": "083d3bcd020654920d709808ff64409b832bdad7b24b6f6e96ce3ea53229b159",
+    "sha256": "083d3bcd020654920d709808ff64409b832bdad7b24b6f6e96ce3ea53229b159",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/benchmark_proof_stage4c.py"
+  },
+  "codex_coding/src/v0.1.20.62/benchmark_reclaim_transaction.py": {
+    "historical_profile_hash": "decd018cfc2d8bcf46b2a10707e29d70d558c0644a5ef325e1097ab8080e6a5c",
+    "sha256": "decd018cfc2d8bcf46b2a10707e29d70d558c0644a5ef325e1097ab8080e6a5c",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/benchmark_reclaim_transaction.py"
+  },
+  "codex_coding/src/v0.1.20.62/benchmark_reclaim_tree_facts.py": {
+    "historical_profile_hash": "7a62d6f51059d1fa8fc2f4c2b8f6c8d84a8bd44a7603d939ab6e5ec25f98b8b3",
+    "sha256": "7a62d6f51059d1fa8fc2f4c2b8f6c8d84a8bd44a7603d939ab6e5ec25f98b8b3",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/benchmark_reclaim_tree_facts.py"
+  },
+  "codex_coding/src/v0.1.20.62/benchmark_runtime_plan_reuse.py": {
+    "historical_profile_hash": "421195120a3fda4e5ea3478f65ce9b7f991cb1c6004ef01eb945212513efff4f",
+    "sha256": "421195120a3fda4e5ea3478f65ce9b7f991cb1c6004ef01eb945212513efff4f",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/benchmark_runtime_plan_reuse.py"
+  },
+  "codex_coding/src/v0.1.20.62/benchmark_snapshot_cpu.py": {
+    "historical_profile_hash": "1b172e0ef1ba97ae6c17f109344653672bd20c3d91d123e6703d3f43097461b8",
+    "sha256": "1b172e0ef1ba97ae6c17f109344653672bd20c3d91d123e6703d3f43097461b8",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/benchmark_snapshot_cpu.py"
+  },
+  "codex_coding/src/v0.1.20.62/benchmark_snapshot_cpu_cross.py": {
+    "historical_profile_hash": "febc26d050539f5ecd00437b5e53c611ea9bf944e4b62f6f75c639950bb62509",
+    "sha256": "febc26d050539f5ecd00437b5e53c611ea9bf944e4b62f6f75c639950bb62509",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/benchmark_snapshot_cpu_cross.py"
+  },
+  "codex_coding/src/v0.1.20.62/benchmark_static_stage4.py": {
+    "historical_profile_hash": "bc1dcd8652118c09163b7d0c35c1c10ff237fe6887f73da573663df86ebbfc74",
+    "sha256": "bc1dcd8652118c09163b7d0c35c1c10ff237fe6887f73da573663df86ebbfc74",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/benchmark_static_stage4.py"
+  },
+  "codex_coding/src/v0.1.20.62/build_toolmind_branch_v2.py": {
+    "historical_profile_hash": "b079bc073bd083364f40c9c917ce7367ded99b8c10b3c8860d57b898c475ffd7",
+    "sha256": "b079bc073bd083364f40c9c917ce7367ded99b8c10b3c8860d57b898c475ffd7",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/build_toolmind_branch_v2.py"
+  },
+  "codex_coding/src/v0.1.20.62/build_toolmind_branch_workload.py": {
+    "historical_profile_hash": "124dcb8e52dae08e10caf7602bbdc1f907e2d5bb2881d374462a8300234ba1a1",
+    "sha256": "124dcb8e52dae08e10caf7602bbdc1f907e2d5bb2881d374462a8300234ba1a1",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/build_toolmind_branch_workload.py"
+  },
+  "codex_coding/src/v0.1.20.62/build_toolmind_four_family.py": {
+    "historical_profile_hash": "34bf333973d02c99c9d5785e0375b85964599d653c5e503c9716a9b4dcafaaa5",
+    "sha256": "34bf333973d02c99c9d5785e0375b85964599d653c5e503c9716a9b4dcafaaa5",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/build_toolmind_four_family.py"
+  },
+  "codex_coding/src/v0.1.20.62/calibrate_chunk_prefill.py": {
+    "historical_profile_hash": "8cfef3a11e97532dcd83645787c121c3f7c4c43bb8edda711378041f47793114",
+    "sha256": "8cfef3a11e97532dcd83645787c121c3f7c4c43bb8edda711378041f47793114",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/calibrate_chunk_prefill.py"
+  },
+  "codex_coding/src/v0.1.20.62/calibrate_chunk_restore.py": {
+    "historical_profile_hash": "a874617d9a69a8aad2b3fd888eedebd9a717f54bd9dbf7d0fa3f0864cd564363",
+    "sha256": "a874617d9a69a8aad2b3fd888eedebd9a717f54bd9dbf7d0fa3f0864cd564363",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/calibrate_chunk_restore.py"
+  },
+  "codex_coding/src/v0.1.20.62/calibrate_factor_aware_restore.py": {
+    "historical_profile_hash": "4dc8d06ee879a8f5c1c777a00fd5a932272d3c8fdddbdc9cd34e9cbd3927bf39",
+    "sha256": "4dc8d06ee879a8f5c1c777a00fd5a932272d3c8fdddbdc9cd34e9cbd3927bf39",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/calibrate_factor_aware_restore.py"
+  },
+  "codex_coding/src/v0.1.20.62/check_cpu_frequency_access.py": {
+    "historical_profile_hash": "96dc22e22a8c3454a5b26592cbb39a43bf3e954236ba45261f12e4d07ca107aa",
+    "sha256": "96dc22e22a8c3454a5b26592cbb39a43bf3e954236ba45261f12e4d07ca107aa",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/check_cpu_frequency_access.py"
+  },
+  "codex_coding/src/v0.1.20.62/check_quality_full_environment.py": {
+    "historical_profile_hash": "9705ddb5c038e1175eb1ac06584d388526b22c31eb42ff262ca08cf519c9d3e6",
+    "sha256": "9705ddb5c038e1175eb1ac06584d388526b22c31eb42ff262ca08cf519c9d3e6",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/check_quality_full_environment.py"
+  },
+  "codex_coding/src/v0.1.20.62/check_whole_common_bootstrap.py": {
+    "historical_profile_hash": "0d4a9fb85b6f49245478d89de2947bcbec25ccbdaff10ddc80648f5421a06703",
+    "sha256": "0d4a9fb85b6f49245478d89de2947bcbec25ccbdaff10ddc80648f5421a06703",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/check_whole_common_bootstrap.py"
+  },
+  "codex_coding/src/v0.1.20.62/checkpoint_ar32_version.py": {
+    "historical_profile_hash": "ca11dfa59476cde3a76b0296588728df73f222744d95c89e1cdb5da8bf342c15",
+    "sha256": "ca11dfa59476cde3a76b0296588728df73f222744d95c89e1cdb5da8bf342c15",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/checkpoint_ar32_version.py"
+  },
+  "codex_coding/src/v0.1.20.62/chunk_prefill_cost.py": {
+    "historical_profile_hash": "f94a7d83287cd454911a1baa27877f7037bda4e6f2bd2cc3dd17a0a1d82adfdc",
+    "sha256": "f94a7d83287cd454911a1baa27877f7037bda4e6f2bd2cc3dd17a0a1d82adfdc",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/chunk_prefill_cost.py"
+  },
+  "codex_coding/src/v0.1.20.62/chunk_prefill_planner.py": {
+    "historical_profile_hash": "02ae9204f8c084d75813e19f89a225ee1095e91a34f87d1eea5f01ac1116816d",
+    "sha256": "02ae9204f8c084d75813e19f89a225ee1095e91a34f87d1eea5f01ac1116816d",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/chunk_prefill_planner.py"
+  },
+  "codex_coding/src/v0.1.20.62/chunk_restore_cost.py": {
+    "historical_profile_hash": "cb2c59090b8bab83936cf3e85cbf422824e95ece5d98b4dad2b1238e3f9e110b",
+    "sha256": "cb2c59090b8bab83936cf3e85cbf422824e95ece5d98b4dad2b1238e3f9e110b",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/chunk_restore_cost.py"
+  },
+  "codex_coding/src/v0.1.20.62/cold_tail_value.py": {
+    "historical_profile_hash": "7938c85d623b1d0d256b32f971569bfdf86ff5cd2c4fd2b545b4d1183b47ac7c",
+    "sha256": "7938c85d623b1d0d256b32f971569bfdf86ff5cd2c4fd2b545b4d1183b47ac7c",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/cold_tail_value.py"
+  },
+  "codex_coding/src/v0.1.20.62/collective_padding_benchmark.py": {
+    "historical_profile_hash": "aee52ec8fef3bc99ac859e53b15e44492838e7b3698ec8f08ad73bf27747983c",
+    "sha256": "aee52ec8fef3bc99ac859e53b15e44492838e7b3698ec8f08ad73bf27747983c",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/collective_padding_benchmark.py"
+  },
+  "codex_coding/src/v0.1.20.62/compare_coverage_reuse_baselines.py": {
+    "historical_profile_hash": "b35735198dda451b9358ca7300a762726d87e4755fa0b64e1369b95e09eb3908",
+    "sha256": "b35735198dda451b9358ca7300a762726d87e4755fa0b64e1369b95e09eb3908",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/compare_coverage_reuse_baselines.py"
+  },
+  "codex_coding/src/v0.1.20.62/compare_record_cache_diagnostics.py": {
+    "historical_profile_hash": "8b89a7ab0b99ed3024b88902769c025ec038d985ce5dd305a301eff4ab8130f5",
+    "sha256": "8b89a7ab0b99ed3024b88902769c025ec038d985ce5dd305a301eff4ab8130f5",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/compare_record_cache_diagnostics.py"
+  },
+  "codex_coding/src/v0.1.20.62/compare_spc_backpointer.py": {
+    "historical_profile_hash": "656c3485e07f53c9b803ba7bdfea273b79a5525b888415649473e9bc8f3db215",
+    "sha256": "656c3485e07f53c9b803ba7bdfea273b79a5525b888415649473e9bc8f3db215",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/compare_spc_backpointer.py"
+  },
+  "codex_coding/src/v0.1.20.62/compare_spc_deferix_state_timing.py": {
+    "historical_profile_hash": "bb8d6dbcdc265e153a591281e62791e06399a4e6cdc752321902e414cdd3ebf5",
+    "sha256": "bb8d6dbcdc265e153a591281e62791e06399a4e6cdc752321902e414cdd3ebf5",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/compare_spc_deferix_state_timing.py"
+  },
+  "codex_coding/src/v0.1.20.62/compare_spc_dynamic_cap.py": {
+    "historical_profile_hash": "b3abb5a8628acc21bd29a951be97e3d414b2ff93b619801430f560686ec002b2",
+    "sha256": "b3abb5a8628acc21bd29a951be97e3d414b2ff93b619801430f560686ec002b2",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/compare_spc_dynamic_cap.py"
+  },
+  "codex_coding/src/v0.1.20.62/compare_spc_linear_fast.py": {
+    "historical_profile_hash": "3135e15476a4d73457d5547e84c8eeda396aacb714079ee911ff215334c0dc2f",
+    "sha256": "3135e15476a4d73457d5547e84c8eeda396aacb714079ee911ff215334c0dc2f",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/compare_spc_linear_fast.py"
+  },
+  "codex_coding/src/v0.1.20.62/cpu_frequency_sidecar.py": {
+    "historical_profile_hash": "7298fc7e844e7ccae6507ebca9eac47b856940b9860ea943e18e9acf8962cf6a",
+    "sha256": "7298fc7e844e7ccae6507ebca9eac47b856940b9860ea943e18e9acf8962cf6a",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/cpu_frequency_sidecar.py"
+  },
+  "codex_coding/src/v0.1.20.62/custom_ar32_config.py": {
+    "historical_profile_hash": "c974af7410e236d6b818f261739a12f49a08b783f9f40f795d40680e00386541",
+    "sha256": "c974af7410e236d6b818f261739a12f49a08b783f9f40f795d40680e00386541",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/custom_ar32_config.py"
+  },
+  "codex_coding/src/v0.1.20.62/custom_ar32_model_benchmark.py": {
+    "historical_profile_hash": "f8d431175cb7394b462435d09318419c7ed53d2578ab61e3cc128c441fe4094c",
+    "sha256": "f8d431175cb7394b462435d09318419c7ed53d2578ab61e3cc128c441fe4094c",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/custom_ar32_model_benchmark.py"
+  },
+  "codex_coding/src/v0.1.20.62/custom_ar32_numeric.py": {
+    "historical_profile_hash": "c4954fc1b569ae9696431c1d62b5b688d279895b3fc5e2cb6e7e1b38f9208840",
+    "sha256": "c4954fc1b569ae9696431c1d62b5b688d279895b3fc5e2cb6e7e1b38f9208840",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/custom_ar32_numeric.py"
+  },
+  "codex_coding/src/v0.1.20.62/dynamic_stage4b_support.py": {
+    "historical_profile_hash": "6c7c7df63499696db70672d11233ca237f775fc81fa64cf1890192a4b085877c",
+    "sha256": "6c7c7df63499696db70672d11233ca237f775fc81fa64cf1890192a4b085877c",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/dynamic_stage4b_support.py"
+  },
+  "codex_coding/src/v0.1.20.62/export_factor_zero_candidates.py": {
+    "historical_profile_hash": "07a3f1cbbffa228ce4c9cf46276c3c17a5ce5f2a2538546165e405b7ea7deeb4",
+    "sha256": "07a3f1cbbffa228ce4c9cf46276c3c17a5ce5f2a2538546165e405b7ea7deeb4",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/export_factor_zero_candidates.py"
+  },
+  "codex_coding/src/v0.1.20.62/factor_aware_async.py": {
+    "historical_profile_hash": "b45d3992c5670a5fe5479ef010bdfc3476317c405e207dfa54f450b47a393dda",
+    "sha256": "b45d3992c5670a5fe5479ef010bdfc3476317c405e207dfa54f450b47a393dda",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/factor_aware_async.py"
+  },
+  "codex_coding/src/v0.1.20.62/factor_aware_coverage.py": {
+    "historical_profile_hash": "6102a59b803a9eef80092ad5e1c588d3e172825884c4aa3766ddd36e7716d81e",
+    "sha256": "6102a59b803a9eef80092ad5e1c588d3e172825884c4aa3766ddd36e7716d81e",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/factor_aware_coverage.py"
+  },
+  "codex_coding/src/v0.1.20.62/factor_aware_value.py": {
+    "historical_profile_hash": "ae1ce35be2757625063cdc3a33f50cefcdbba3bf09f7657c8a5cf5558cee7019",
+    "sha256": "ae1ce35be2757625063cdc3a33f50cefcdbba3bf09f7657c8a5cf5558cee7019",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/factor_aware_value.py"
+  },
+  "codex_coding/src/v0.1.20.62/factor_coverage_view.py": {
+    "historical_profile_hash": "0b24d60fc83f25d980bacf3fc03faacbcb7ea97213929d22ce111364fd166349",
+    "sha256": "0b24d60fc83f25d980bacf3fc03faacbcb7ea97213929d22ce111364fd166349",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/factor_coverage_view.py"
+  },
+  "codex_coding/src/v0.1.20.62/factor_leaf_frontier.py": {
+    "historical_profile_hash": "30f546b1081b1c67fdb841319c699057152cbdbf2bf1b44d89c09fccd905400a",
+    "sha256": "30f546b1081b1c67fdb841319c699057152cbdbf2bf1b44d89c09fccd905400a",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/factor_leaf_frontier.py"
+  },
+  "codex_coding/src/v0.1.20.62/factor_management_candidate.py": {
+    "historical_profile_hash": "42305513ff9da9793c52785068803bc9419ac33079ad0bd835a1b0233fc26dfb",
+    "sha256": "42305513ff9da9793c52785068803bc9419ac33079ad0bd835a1b0233fc26dfb",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/factor_management_candidate.py"
+  },
+  "codex_coding/src/v0.1.20.62/factor_management_counts.py": {
+    "historical_profile_hash": "e79502552bd3c2c6b4865af0c2fa3eda13780dde08f414f03daf4c8e5f735eb5",
+    "sha256": "e79502552bd3c2c6b4865af0c2fa3eda13780dde08f414f03daf4c8e5f735eb5",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/factor_management_counts.py"
+  },
+  "codex_coding/src/v0.1.20.62/factor_management_observer.py": {
+    "historical_profile_hash": "eb42b54294509b375590bfa0527d737643c4b10dac13ecf01b9fd7ca42ac3da6",
+    "sha256": "eb42b54294509b375590bfa0527d737643c4b10dac13ecf01b9fd7ca42ac3da6",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/factor_management_observer.py"
+  },
+  "codex_coding/src/v0.1.20.62/factor_physical_eligibility.py": {
+    "historical_profile_hash": "dcafecc5c59b11f564faf4213fbcf13880f29c6e93303fb9a5e5a670d7cac403",
+    "sha256": "dcafecc5c59b11f564faf4213fbcf13880f29c6e93303fb9a5e5a670d7cac403",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/factor_physical_eligibility.py"
+  },
+  "codex_coding/src/v0.1.20.62/factor_reclaim_candidates.py": {
+    "historical_profile_hash": "e2312f668b206e2f9834555d3262292e19793d45773b7a039a3de640cf48df44",
+    "sha256": "e2312f668b206e2f9834555d3262292e19793d45773b7a039a3de640cf48df44",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/factor_reclaim_candidates.py"
+  },
+  "codex_coding/src/v0.1.20.62/factor_reclaim_value.py": {
+    "historical_profile_hash": "430bb3635bc8cd6d8cd4bb7dbf7634e74eea7e65daf2b8ae5856ea274638dae4",
+    "sha256": "430bb3635bc8cd6d8cd4bb7dbf7634e74eea7e65daf2b8ae5856ea274638dae4",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/factor_reclaim_value.py"
+  },
+  "codex_coding/src/v0.1.20.62/factor_restore_segments.py": {
+    "historical_profile_hash": "c398f4012688a2867a69363bffdd1533287017b47c1d4b7dc0572bab967b8bf4",
+    "sha256": "c398f4012688a2867a69363bffdd1533287017b47c1d4b7dc0572bab967b8bf4",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/factor_restore_segments.py"
+  },
+  "codex_coding/src/v0.1.20.62/factor_timeline_events.py": {
+    "historical_profile_hash": "f90d79ce4c50715a7e51a0680a917a233832355fde9e45a49df7b682846ba75d",
+    "sha256": "f90d79ce4c50715a7e51a0680a917a233832355fde9e45a49df7b682846ba75d",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/factor_timeline_events.py"
+  },
+  "codex_coding/src/v0.1.20.62/factor_timeline_ingress.py": {
+    "historical_profile_hash": "ea55346911e6131ec137e5e7f84725bb2ad175191de53a07cc38b747bb50150a",
+    "sha256": "ea55346911e6131ec137e5e7f84725bb2ad175191de53a07cc38b747bb50150a",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/factor_timeline_ingress.py"
+  },
+  "codex_coding/src/v0.1.20.62/factor_timeline_planner.py": {
+    "historical_profile_hash": "a75bbc3a4113858be1a67a214940d282f7e3c418cdf2fee08119700b70749d17",
+    "sha256": "a75bbc3a4113858be1a67a214940d282f7e3c418cdf2fee08119700b70749d17",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/factor_timeline_planner.py"
+  },
+  "codex_coding/src/v0.1.20.62/factor_zero_capture.py": {
+    "historical_profile_hash": "ab1f51c65ee6e0dde046639198eee37717772944da9dcb818496ec26799a8ee1",
+    "sha256": "ab1f51c65ee6e0dde046639198eee37717772944da9dcb818496ec26799a8ee1",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/factor_zero_capture.py"
+  },
+  "codex_coding/src/v0.1.20.62/factor_zero_classifier.py": {
+    "historical_profile_hash": "24f8a840f52e284efd71dba388fac3d8667e4d34fdb92a74954aa8d5e9ba5119",
+    "sha256": "24f8a840f52e284efd71dba388fac3d8667e4d34fdb92a74954aa8d5e9ba5119",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/factor_zero_classifier.py"
+  },
+  "codex_coding/src/v0.1.20.62/factor_zero_route_audit.py": {
+    "historical_profile_hash": "57abe7c510a40b074df5ba378fb6f87d4f6042baf52f8520a80c169dafafcfaa",
+    "sha256": "57abe7c510a40b074df5ba378fb6f87d4f6042baf52f8520a80c169dafafcfaa",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/factor_zero_route_audit.py"
+  },
+  "codex_coding/src/v0.1.20.62/finalize_pressure_spc_receipt.py": {
+    "historical_profile_hash": "9b690cc4d56f9b7a0b3498c98bd5ed713eae49dfc4ad7e40b2c5a6b81b035832",
+    "sha256": "9b690cc4d56f9b7a0b3498c98bd5ed713eae49dfc4ad7e40b2c5a6b81b035832",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/finalize_pressure_spc_receipt.py"
+  },
+  "codex_coding/src/v0.1.20.62/focused_tail_observer.py": {
+    "historical_profile_hash": "80ffe35f8862d6574e6fac3a2a3db77fd7a66e93ab05fdc861e23b2bb0813409",
+    "sha256": "80ffe35f8862d6574e6fac3a2a3db77fd7a66e93ab05fdc861e23b2bb0813409",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/focused_tail_observer.py"
+  },
+  "codex_coding/src/v0.1.20.62/freeze_factor_management_parent.py": {
+    "historical_profile_hash": "16de9fa4cbecabf852aa0572cf9b01874be72a94f71834591fa2e830de8b954f",
+    "sha256": "16de9fa4cbecabf852aa0572cf9b01874be72a94f71834591fa2e830de8b954f",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/freeze_factor_management_parent.py"
+  },
+  "codex_coding/src/v0.1.20.62/freeze_tail8_default.py": {
+    "historical_profile_hash": "cc8309c4d2af5168afb648e1bf1e176c69c9ae4996549efff54a13683c0dab46",
+    "sha256": "cc8309c4d2af5168afb648e1bf1e176c69c9ae4996549efff54a13683c0dab46",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/freeze_tail8_default.py"
+  },
+  "codex_coding/src/v0.1.20.62/frontier_stage2_support.py": {
+    "historical_profile_hash": "cc8b11b1df7b4024cb9034d00a43fc17e22954ae830f8c233d87887bd3640a19",
+    "sha256": "cc8b11b1df7b4024cb9034d00a43fc17e22954ae830f8c233d87887bd3640a19",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/frontier_stage2_support.py"
+  },
+  "codex_coding/src/v0.1.20.62/full_factor_bucket_planner.py": {
+    "historical_profile_hash": "7a6358620454731c88ebf1f97db52929f39fe44e3f203c268c1cfc9682470943",
+    "sha256": "7a6358620454731c88ebf1f97db52929f39fe44e3f203c268c1cfc9682470943",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/full_factor_bucket_planner.py"
+  },
+  "codex_coding/src/v0.1.20.62/full_factor_cost_reclaim.py": {
+    "historical_profile_hash": "5446c1c771cd2101a02b9d9458a54b56c5964de07a0ebed3d069160d4d12b7e6",
+    "sha256": "5446c1c771cd2101a02b9d9458a54b56c5964de07a0ebed3d069160d4d12b7e6",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/full_factor_cost_reclaim.py"
+  },
+  "codex_coding/src/v0.1.20.62/full_factor_grid_guard.py": {
+    "historical_profile_hash": "096b60e9c5a83defee19ecf6711fbeb9f80bd8e851ed928b039fdd22fc35c2af",
+    "sha256": "096b60e9c5a83defee19ecf6711fbeb9f80bd8e851ed928b039fdd22fc35c2af",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/full_factor_grid_guard.py"
+  },
+  "codex_coding/src/v0.1.20.62/full_factor_grid_planner.py": {
+    "historical_profile_hash": "49166b42565dd38fe02e2fb91d13e104a74b3b4c93e9bb1aeb58cb360283ba3c",
+    "sha256": "49166b42565dd38fe02e2fb91d13e104a74b3b4c93e9bb1aeb58cb360283ba3c",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/full_factor_grid_planner.py"
+  },
+  "codex_coding/src/v0.1.20.62/full_factor_linear_planner.py": {
+    "historical_profile_hash": "a81a45bd5f8d77f0bddc152ea3cd2e99cf4b1f21f40e2fdf7df068b9ae752aa9",
+    "sha256": "a81a45bd5f8d77f0bddc152ea3cd2e99cf4b1f21f40e2fdf7df068b9ae752aa9",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/full_factor_linear_planner.py"
+  },
+  "codex_coding/src/v0.1.20.62/full_factor_paged_cache.py": {
+    "historical_profile_hash": "b6d503c9b04a13ef8aee0320009906cb3225c73d109a43d247df5f94c70f344b",
+    "sha256": "b6d503c9b04a13ef8aee0320009906cb3225c73d109a43d247df5f94c70f344b",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/full_factor_paged_cache.py"
+  },
+  "codex_coding/src/v0.1.20.62/full_factor_partial_planner.py": {
+    "historical_profile_hash": "716c2a5a8665907c2c1de95adbddcc181e5fb2652a2e104091304e3b5fbde3e4",
+    "sha256": "716c2a5a8665907c2c1de95adbddcc181e5fb2652a2e104091304e3b5fbde3e4",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/full_factor_partial_planner.py"
+  },
+  "codex_coding/src/v0.1.20.62/full_factor_prefix_reclaim.py": {
+    "historical_profile_hash": "c8f926eece7034e53daade70dd8268e9ee2fc1a2b9b004de33273962d33f1bdb",
+    "sha256": "c8f926eece7034e53daade70dd8268e9ee2fc1a2b9b004de33273962d33f1bdb",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/full_factor_prefix_reclaim.py"
+  },
+  "codex_coding/src/v0.1.20.62/full_factor_shadow.py": {
+    "historical_profile_hash": "aaa85847f67c78ac0ae148cacfcaf3d7a4b3d18373e1bcdbc4123c700d6e06c8",
+    "sha256": "aaa85847f67c78ac0ae148cacfcaf3d7a4b3d18373e1bcdbc4123c700d6e06c8",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/full_factor_shadow.py"
+  },
+  "codex_coding/src/v0.1.20.62/full_factor_state_dp.py": {
+    "historical_profile_hash": "6dc1a5131b1b6653e80fe047713c72c05267a06345e72ba9a0b35026b3c802e3",
+    "sha256": "6dc1a5131b1b6653e80fe047713c72c05267a06345e72ba9a0b35026b3c802e3",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/full_factor_state_dp.py"
+  },
+  "codex_coding/src/v0.1.20.62/full_factor_state_planner.py": {
+    "historical_profile_hash": "a7cfa806375e1c3ae89f6a38b9fb476e24477b052eff254e04d187d45db04179",
+    "sha256": "a7cfa806375e1c3ae89f6a38b9fb476e24477b052eff254e04d187d45db04179",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/full_factor_state_planner.py"
+  },
+  "codex_coding/src/v0.1.20.62/install_full_factor_shadow.py": {
+    "historical_profile_hash": "602c1ad5f6ffcc9c37941cba291e1aad1db366835291523c7c857496c96207f4",
+    "sha256": "602c1ad5f6ffcc9c37941cba291e1aad1db366835291523c7c857496c96207f4",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/install_full_factor_shadow.py"
+  },
+  "codex_coding/src/v0.1.20.62/launch_anchor_cost_probe.py": {
+    "historical_profile_hash": "9c54519c8124f719afcc0c697383dca7d6171a06679e9856174d04f48f8e37ec",
+    "sha256": "9c54519c8124f719afcc0c697383dca7d6171a06679e9856174d04f48f8e37ec",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/launch_anchor_cost_probe.py"
+  },
+  "codex_coding/src/v0.1.20.62/launch_anchor_handoff.py": {
+    "historical_profile_hash": "c3d699f92f6a8b93b37c6710ac56cb80321d86a962836481f6bdd8763ff2262e",
+    "sha256": "c3d699f92f6a8b93b37c6710ac56cb80321d86a962836481f6bdd8763ff2262e",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/launch_anchor_handoff.py"
+  },
+  "codex_coding/src/v0.1.20.62/launch_batch_bucket_probe.py": {
+    "historical_profile_hash": "872942f0509ae5f6c651e4bd540e096916813cf610c7640bac31249e724e973a",
+    "sha256": "872942f0509ae5f6c651e4bd540e096916813cf610c7640bac31249e724e973a",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/launch_batch_bucket_probe.py"
+  },
+  "codex_coding/src/v0.1.20.62/launch_capacity65536_8k_replay.py": {
+    "historical_profile_hash": "26ba63099849af1691d78aa728bc7858606e2a5fae6a2c969ba2a3378aba8304",
+    "sha256": "26ba63099849af1691d78aa728bc7858606e2a5fae6a2c969ba2a3378aba8304",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/launch_capacity65536_8k_replay.py"
+  },
+  "codex_coding/src/v0.1.20.62/launch_capacity65536_replay.py": {
+    "historical_profile_hash": "960c0c4b6cdb95930f1cf51ac7bbaf5146df4381af2faafa9537d31f44bb4458",
+    "sha256": "960c0c4b6cdb95930f1cf51ac7bbaf5146df4381af2faafa9537d31f44bb4458",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/launch_capacity65536_replay.py"
+  },
+  "codex_coding/src/v0.1.20.62/launch_chunk_capture_probe.py": {
+    "historical_profile_hash": "7f86d2eb216152a79286c94a9440504022a19bb17f4496eb6bda4cff15f0d335",
+    "sha256": "7f86d2eb216152a79286c94a9440504022a19bb17f4496eb6bda4cff15f0d335",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/launch_chunk_capture_probe.py"
+  },
+  "codex_coding/src/v0.1.20.62/launch_chunk_kv_probe.py": {
+    "historical_profile_hash": "ce8e2cb3597fec59c3a8557d228df620e7f12da5b954534b0992e36bb51acaa6",
+    "sha256": "ce8e2cb3597fec59c3a8557d228df620e7f12da5b954534b0992e36bb51acaa6",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/launch_chunk_kv_probe.py"
+  },
+  "codex_coding/src/v0.1.20.62/launch_chunk_prefill_calibration.py": {
+    "historical_profile_hash": "3fd3a2c80f1d3f71eda4b82082ceddda5fc478fb04ff739e17df52a5f42e17b1",
+    "sha256": "3fd3a2c80f1d3f71eda4b82082ceddda5fc478fb04ff739e17df52a5f42e17b1",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/launch_chunk_prefill_calibration.py"
+  },
+  "codex_coding/src/v0.1.20.62/launch_chunk_prefill_planner.py": {
+    "historical_profile_hash": "0fac71c74148bf39a5cacfdfca68485338374e1743fde29eda67145dce82530f",
+    "sha256": "0fac71c74148bf39a5cacfdfca68485338374e1743fde29eda67145dce82530f",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/launch_chunk_prefill_planner.py"
+  },
+  "codex_coding/src/v0.1.20.62/launch_cold_tail_factor.py": {
+    "historical_profile_hash": "0f6863324d4fcfea60d6c37eff6fde03c52fc95b641c2eaf2dda406f452ee16a",
+    "sha256": "0f6863324d4fcfea60d6c37eff6fde03c52fc95b641c2eaf2dda406f452ee16a",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/launch_cold_tail_factor.py"
+  },
+  "codex_coding/src/v0.1.20.62/launch_collective_padding_benchmark.py": {
+    "historical_profile_hash": "579c88cfdbbd5e9166b9cf0e2f6c4db32e56397314eada5ed2d32e94548e0c22",
+    "sha256": "579c88cfdbbd5e9166b9cf0e2f6c4db32e56397314eada5ed2d32e94548e0c22",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/launch_collective_padding_benchmark.py"
+  },
+  "codex_coding/src/v0.1.20.62/launch_cost_input_diagnosis.py": {
+    "historical_profile_hash": "a62805480581ca34baf10d36b7b719dcd2c73430e1af87a7695375bd11aaffc4",
+    "sha256": "a62805480581ca34baf10d36b7b719dcd2c73430e1af87a7695375bd11aaffc4",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/launch_cost_input_diagnosis.py"
+  },
+  "codex_coding/src/v0.1.20.62/launch_custom_ar32_model_benchmark.py": {
+    "historical_profile_hash": "8e8a889304396b323e422287db5983007728c7079b266f609d216ad63a3200d9",
+    "sha256": "8e8a889304396b323e422287db5983007728c7079b266f609d216ad63a3200d9",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/launch_custom_ar32_model_benchmark.py"
+  },
+  "codex_coding/src/v0.1.20.62/launch_deferix_timing_probe.py": {
+    "historical_profile_hash": "b4285f0e8db10a92ec9cfa569fa31d3e7cb5d4d27b9695905410c12e10847172",
+    "sha256": "b4285f0e8db10a92ec9cfa569fa31d3e7cb5d4d27b9695905410c12e10847172",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/launch_deferix_timing_probe.py"
+  },
+  "codex_coding/src/v0.1.20.62/launch_early_anchor_valuation.py": {
+    "historical_profile_hash": "70d292c77c3e255c7ba4f94151724f25a1f829fbcd117d36c413d8efa0ce867e",
+    "sha256": "70d292c77c3e255c7ba4f94151724f25a1f829fbcd117d36c413d8efa0ce867e",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/launch_early_anchor_valuation.py"
+  },
+  "codex_coding/src/v0.1.20.62/launch_factor_aware_planner.py": {
+    "historical_profile_hash": "8e1211530f52e54711c20c2957e56ab9097f0043b4e30063d187a39c22fa7b56",
+    "sha256": "8e1211530f52e54711c20c2957e56ab9097f0043b4e30063d187a39c22fa7b56",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/launch_factor_aware_planner.py"
+  },
+  "codex_coding/src/v0.1.20.62/launch_factor_coverage_reuse.py": {
+    "historical_profile_hash": "84cd0c5d61f95a6cc9a32ceb3a3a8a2d758ae7aab7971450a77060cd803b57d4",
+    "sha256": "84cd0c5d61f95a6cc9a32ceb3a3a8a2d758ae7aab7971450a77060cd803b57d4",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/launch_factor_coverage_reuse.py"
+  },
+  "codex_coding/src/v0.1.20.62/launch_factor_management.py": {
+    "historical_profile_hash": "e8b72b2ee2086cb514b066f7b7b8ce970d1c6e093a781c64a88e0600d4e69eee",
+    "sha256": "e8b72b2ee2086cb514b066f7b7b8ce970d1c6e093a781c64a88e0600d4e69eee",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/launch_factor_management.py"
+  },
+  "codex_coding/src/v0.1.20.62/launch_factor_timeline.py": {
+    "historical_profile_hash": "9c46a769f35b827cc84af5e7475fbf11b0e02b7e655af43ebb25f33b12bca5de",
+    "sha256": "9c46a769f35b827cc84af5e7475fbf11b0e02b7e655af43ebb25f33b12bca5de",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/launch_factor_timeline.py"
+  },
+  "codex_coding/src/v0.1.20.62/launch_factor_zero_diagnostic.py": {
+    "historical_profile_hash": "07f0e7bed1bf03a469ae79cd64994891e753295a41bc3ef2c83a4080a0903338",
+    "sha256": "07f0e7bed1bf03a469ae79cd64994891e753295a41bc3ef2c83a4080a0903338",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/launch_factor_zero_diagnostic.py"
+  },
+  "codex_coding/src/v0.1.20.62/launch_focused_tail.py": {
+    "historical_profile_hash": "027d1c2ee6c4ebe089180d9b06e05edb425008ea4398d72712c760b2024e572f",
+    "sha256": "027d1c2ee6c4ebe089180d9b06e05edb425008ea4398d72712c760b2024e572f",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/launch_focused_tail.py"
+  },
+  "codex_coding/src/v0.1.20.62/launch_full_factor_shadow.py": {
+    "historical_profile_hash": "613d92cb78ee38819741de0e97b8cd335d04b09c92017d80db6830eee2c475ba",
+    "sha256": "613d92cb78ee38819741de0e97b8cd335d04b09c92017d80db6830eee2c475ba",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/launch_full_factor_shadow.py"
+  },
+  "codex_coding/src/v0.1.20.62/launch_ingress_probe.py": {
+    "historical_profile_hash": "a55e73ad04ab6fc66020a4e77f47ab2a4bcbb07ec757b8b96ef8de797bafcb0f",
+    "sha256": "a55e73ad04ab6fc66020a4e77f47ab2a4bcbb07ec757b8b96ef8de797bafcb0f",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/launch_ingress_probe.py"
+  },
+  "codex_coding/src/v0.1.20.62/launch_lazy_candidate_nsys.py": {
+    "historical_profile_hash": "047a491cb41029fdc2c101b03f3e10567c4fd6d6f73e26934843e3b9db37c71a",
+    "sha256": "047a491cb41029fdc2c101b03f3e10567c4fd6d6f73e26934843e3b9db37c71a",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/launch_lazy_candidate_nsys.py"
+  },
+  "codex_coding/src/v0.1.20.62/launch_lazy_candidate_pressure.py": {
+    "historical_profile_hash": "fe88551b26e63483fc5baf30b408890c31295f4f4cd38a23f6cc5ac51b339dea",
+    "sha256": "fe88551b26e63483fc5baf30b408890c31295f4f4cd38a23f6cc5ac51b339dea",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/launch_lazy_candidate_pressure.py"
+  },
+  "codex_coding/src/v0.1.20.62/launch_long_restore_serving.py": {
+    "historical_profile_hash": "6b2523eabddbe7039401075431e8ff061529dc89a8e13a2919fb6acbde600c7c",
+    "sha256": "6b2523eabddbe7039401075431e8ff061529dc89a8e13a2919fb6acbde600c7c",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/launch_long_restore_serving.py"
+  },
+  "codex_coding/src/v0.1.20.62/launch_memory_comparison.py": {
+    "historical_profile_hash": "1d8172c1e364c5232518e313265a27b74d1963a8ebba6c6f8140d56871211e84",
+    "sha256": "1d8172c1e364c5232518e313265a27b74d1963a8ebba6c6f8140d56871211e84",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/launch_memory_comparison.py"
+  },
+  "codex_coding/src/v0.1.20.62/launch_overlap_probe.py": {
+    "historical_profile_hash": "3515e7d09733e7783e5348a94a2385db2e0cca4471da0495777331f2b782120c",
+    "sha256": "3515e7d09733e7783e5348a94a2385db2e0cca4471da0495777331f2b782120c",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/launch_overlap_probe.py"
+  },
+  "codex_coding/src/v0.1.20.62/launch_posterior_factor.py": {
+    "historical_profile_hash": "bcfbab8f5b132f39b8f02d8b62892017f7a980133f5aecfea085d01f1a4b53e7",
+    "sha256": "bcfbab8f5b132f39b8f02d8b62892017f7a980133f5aecfea085d01f1a4b53e7",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/launch_posterior_factor.py"
+  },
+  "codex_coding/src/v0.1.20.62/launch_prefill_precision_probe.py": {
+    "historical_profile_hash": "de10a44ca23b956f02046744f5894684a95ad667f55fdb4dd167b91c72b1d205",
+    "sha256": "de10a44ca23b956f02046744f5894684a95ad667f55fdb4dd167b91c72b1d205",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/launch_prefill_precision_probe.py"
+  },
+  "codex_coding/src/v0.1.20.62/launch_quality_full_baseline.py": {
+    "historical_profile_hash": "4f601129a44db8788e82131ecfdbdc9f072af793c977b6a59bad9abdd10308cf",
+    "sha256": "4f601129a44db8788e82131ecfdbdc9f072af793c977b6a59bad9abdd10308cf",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/launch_quality_full_baseline.py"
+  },
+  "codex_coding/src/v0.1.20.62/launch_quality_profile.py": {
+    "historical_profile_hash": "0bf846fb2ea81719edc90b50d203be94974cc12baee9306b6d8aefae72adef4e",
+    "sha256": "0bf846fb2ea81719edc90b50d203be94974cc12baee9306b6d8aefae72adef4e",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/launch_quality_profile.py"
+  },
+  "codex_coding/src/v0.1.20.62/launch_reclaim_strategy_confirmation.py": {
+    "historical_profile_hash": "9718a8d50396b0f8c7e76ed14fa9db9625f683d4e7bb679cc8e5fd052b16eadc",
+    "sha256": "9718a8d50396b0f8c7e76ed14fa9db9625f683d4e7bb679cc8e5fd052b16eadc",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/launch_reclaim_strategy_confirmation.py"
+  },
+  "codex_coding/src/v0.1.20.62/launch_restore_once_probe.py": {
+    "historical_profile_hash": "c2a66833f85bfdb278d00d679240f97da4a5ca196946599ded3b5601a82c99af",
+    "sha256": "c2a66833f85bfdb278d00d679240f97da4a5ca196946599ded3b5601a82c99af",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/launch_restore_once_probe.py"
+  },
+  "codex_coding/src/v0.1.20.62/launch_runtime_plan_reuse.py": {
+    "historical_profile_hash": "350489233f25364025e0f6d5a05a86f5fde4bc816cd1fce1d0e207f5fe32fecc",
+    "sha256": "350489233f25364025e0f6d5a05a86f5fde4bc816cd1fce1d0e207f5fe32fecc",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/launch_runtime_plan_reuse.py"
+  },
+  "codex_coding/src/v0.1.20.62/launch_runtime_plan_timeline.py": {
+    "historical_profile_hash": "23bf2cbd96f536d3f7de0765f57df81c5f2da8140848a296fe4f46f9fbdf7efd",
+    "sha256": "23bf2cbd96f536d3f7de0765f57df81c5f2da8140848a296fe4f46f9fbdf7efd",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/launch_runtime_plan_timeline.py"
+  },
+  "codex_coding/src/v0.1.20.62/launch_shared_diagnostic.py": {
+    "historical_profile_hash": "f217d609436ab55ab39adee2773b841a7a9985a97d69451bea00d6239e93c9ea",
+    "sha256": "f217d609436ab55ab39adee2773b841a7a9985a97d69451bea00d6239e93c9ea",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/launch_shared_diagnostic.py"
+  },
+  "codex_coding/src/v0.1.20.62/launch_snapshot_phase_probe.py": {
+    "historical_profile_hash": "43facd8c6c62af0dd0310657738b6f0761b4e410eaf312b997a7d81562c9c2a7",
+    "sha256": "43facd8c6c62af0dd0310657738b6f0761b4e410eaf312b997a7d81562c9c2a7",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/launch_snapshot_phase_probe.py"
+  },
+  "codex_coding/src/v0.1.20.62/launch_spc_backpointer.py": {
+    "historical_profile_hash": "55dfd059de1320f765ea90ee7e0e4d8f03ac53a84e017104c893782e3562f204",
+    "sha256": "55dfd059de1320f765ea90ee7e0e4d8f03ac53a84e017104c893782e3562f204",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/launch_spc_backpointer.py"
+  },
+  "codex_coding/src/v0.1.20.62/launch_spc_dynamic_cap.py": {
+    "historical_profile_hash": "d9159c9f6af80544f9e1b6437bbf963c380217992f7b78b307fa4f41f09bd679",
+    "sha256": "d9159c9f6af80544f9e1b6437bbf963c380217992f7b78b307fa4f41f09bd679",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/launch_spc_dynamic_cap.py"
+  },
+  "codex_coding/src/v0.1.20.62/launch_spc_execution_replay.py": {
+    "historical_profile_hash": "1b3a04b3179d5b2fd1fed27667121e1dede9b7bf3694d58fb0a166d21045ba96",
+    "sha256": "1b3a04b3179d5b2fd1fed27667121e1dede9b7bf3694d58fb0a166d21045ba96",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/launch_spc_execution_replay.py"
+  },
+  "codex_coding/src/v0.1.20.62/launch_spc_linear_capture.py": {
+    "historical_profile_hash": "12693c1e3f1d58e2c7f882669618a936c518522646cc416451095cb3772ec56c",
+    "sha256": "12693c1e3f1d58e2c7f882669618a936c518522646cc416451095cb3772ec56c",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/launch_spc_linear_capture.py"
+  },
+  "codex_coding/src/v0.1.20.62/launch_spc_linear_fast.py": {
+    "historical_profile_hash": "7b476b872788dfe27fe1179850daf62b7d4aa8890e10256f7bfe87f79076c1d4",
+    "sha256": "7b476b872788dfe27fe1179850daf62b7d4aa8890e10256f7bfe87f79076c1d4",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/launch_spc_linear_fast.py"
+  },
+  "codex_coding/src/v0.1.20.62/launch_spc_observability.py": {
+    "historical_profile_hash": "f6488eafc3b021cc7583691e96982e0e75cb2fd0ee707e60094522aee1e87eab",
+    "sha256": "f6488eafc3b021cc7583691e96982e0e75cb2fd0ee707e60094522aee1e87eab",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/launch_spc_observability.py"
+  },
+  "codex_coding/src/v0.1.20.62/launch_spc_relax.py": {
+    "historical_profile_hash": "3e7fb84a637cd8ff167260b7620d684d430c90637559d6b17750ee0c47bf65b7",
+    "sha256": "3e7fb84a637cd8ff167260b7620d684d430c90637559d6b17750ee0c47bf65b7",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/launch_spc_relax.py"
+  },
+  "codex_coding/src/v0.1.20.62/launch_spc_relax_linear.py": {
+    "historical_profile_hash": "2dec99c3da5f2e210785e94b09df321d282878a871dfdce1148b920ea3877f7c",
+    "sha256": "2dec99c3da5f2e210785e94b09df321d282878a871dfdce1148b920ea3877f7c",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/launch_spc_relax_linear.py"
+  },
+  "codex_coding/src/v0.1.20.62/launch_stage1_spc.py": {
+    "historical_profile_hash": "2d76b5968365d390655817c022a33a5e40e9b0a534fe1cf3bf3fd55b5328b441",
+    "sha256": "2d76b5968365d390655817c022a33a5e40e9b0a534fe1cf3bf3fd55b5328b441",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/launch_stage1_spc.py"
+  },
+  "codex_coding/src/v0.1.20.62/launch_state_capture_probe.py": {
+    "historical_profile_hash": "523b69ff93203bc88c9401ed0e716fddab9566de3b389b51aecbee193ede1a57",
+    "sha256": "523b69ff93203bc88c9401ed0e716fddab9566de3b389b51aecbee193ede1a57",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/launch_state_capture_probe.py"
+  },
+  "codex_coding/src/v0.1.20.62/launch_tail_headroom_serving.py": {
+    "historical_profile_hash": "f1f8d3580e34f6fe1a6ac46fcea82dd0bdd4ba8eef598c1c0589e18b28d346c4",
+    "sha256": "f1f8d3580e34f6fe1a6ac46fcea82dd0bdd4ba8eef598c1c0589e18b28d346c4",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/launch_tail_headroom_serving.py"
+  },
+  "codex_coding/src/v0.1.20.62/launch_tail_reclaim_serving.py": {
+    "historical_profile_hash": "0a394d1950d939102c48a8fb671f753f6dc2e07ba2cdf8946e13aa309777faa0",
+    "sha256": "0a394d1950d939102c48a8fb671f753f6dc2e07ba2cdf8946e13aa309777faa0",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/launch_tail_reclaim_serving.py"
+  },
+  "codex_coding/src/v0.1.20.62/launch_toolmind_four_family.py": {
+    "historical_profile_hash": "8d6ad67df61df951ea1953bc8f4612b70d4158644757ea837a05457f48c75dad",
+    "sha256": "8d6ad67df61df951ea1953bc8f4612b70d4158644757ea837a05457f48c75dad",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/launch_toolmind_four_family.py"
+  },
+  "codex_coding/src/v0.1.20.62/launch_toolmind_paged_full.py": {
+    "historical_profile_hash": "c9388527411bb453903d12ed0e125973d354f504db767cbe066c1b6572b1c6fe",
+    "sha256": "c9388527411bb453903d12ed0e125973d354f504db767cbe066c1b6572b1c6fe",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/launch_toolmind_paged_full.py"
+  },
+  "codex_coding/src/v0.1.20.62/launch_tree_factor.py": {
+    "historical_profile_hash": "3e5c4849f28624faa98f4a5fd653e5d0392ed5569669ed46a3c1897b6f89c414",
+    "sha256": "3e5c4849f28624faa98f4a5fd653e5d0392ed5569669ed46a3c1897b6f89c414",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/launch_tree_factor.py"
+  },
+  "codex_coding/src/v0.1.20.62/launch_tree_factor_zero.py": {
+    "historical_profile_hash": "e539795274aaca995f621afd9dd6ca10f102743e7e932152f0ae316c62089154",
+    "sha256": "e539795274aaca995f621afd9dd6ca10f102743e7e932152f0ae316c62089154",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/launch_tree_factor_zero.py"
+  },
+  "codex_coding/src/v0.1.20.62/launch_whole_common_path.py": {
+    "historical_profile_hash": "2cd50a6614ecc8f2a2a85b73a2f14567528f20caf98e987c7d3e53ebdd4f76e6",
+    "sha256": "2cd50a6614ecc8f2a2a85b73a2f14567528f20caf98e987c7d3e53ebdd4f76e6",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/launch_whole_common_path.py"
+  },
+  "codex_coding/src/v0.1.20.62/leaf_first_stage1_support.py": {
+    "historical_profile_hash": "18d66bd6f419de71e7631c60a71b7c3e3087e86a72e45ca02df1cae58280d896",
+    "sha256": "18d66bd6f419de71e7631c60a71b7c3e3087e86a72e45ca02df1cae58280d896",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/leaf_first_stage1_support.py"
+  },
+  "codex_coding/src/v0.1.20.62/linear_planner_execution.py": {
+    "historical_profile_hash": "b4039dab2b2db1da1b4995d4c05c587ff8c1dd2bdb44d7da7d8da494f67bafb8",
+    "sha256": "b4039dab2b2db1da1b4995d4c05c587ff8c1dd2bdb44d7da7d8da494f67bafb8",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/linear_planner_execution.py"
+  },
+  "codex_coding/src/v0.1.20.62/linear_planner_job.py": {
+    "historical_profile_hash": "1a08551f5ef40097cd1bbded9e211428ca3b9974cd7802632cfabdc20ebbc436",
+    "sha256": "1a08551f5ef40097cd1bbded9e211428ca3b9974cd7802632cfabdc20ebbc436",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/linear_planner_job.py"
+  },
+  "codex_coding/src/v0.1.20.62/linear_state_prior.py": {
+    "historical_profile_hash": "3d2c80b94baa0092a992d2871bf218173cd097f058acd87c7c6f011fa188faf5",
+    "sha256": "3d2c80b94baa0092a992d2871bf218173cd097f058acd87c7c6f011fa188faf5",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/linear_state_prior.py"
+  },
+  "codex_coding/src/v0.1.20.62/linear_worker_timing_probe.py": {
+    "historical_profile_hash": "beffa81daf3276d6dbea67accb42be88f421256862faeab30487d7a3f9e6d736",
+    "sha256": "beffa81daf3276d6dbea67accb42be88f421256862faeab30487d7a3f9e6d736",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/linear_worker_timing_probe.py"
+  },
+  "codex_coding/src/v0.1.20.62/long_token_restore.py": {
+    "historical_profile_hash": "6a806de98c9cc4e9963aacded9fe4adbed74899ab78a1bad190781d8a86285e8",
+    "sha256": "6a806de98c9cc4e9963aacded9fe4adbed74899ab78a1bad190781d8a86285e8",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/long_token_restore.py"
+  },
+  "codex_coding/src/v0.1.20.62/physical_stage3_support.py": {
+    "historical_profile_hash": "f781e75f1863b5a03f7cae1aa490e2c419d4675742369d8313070d1b2ff2c5e8",
+    "sha256": "f781e75f1863b5a03f7cae1aa490e2c419d4675742369d8313070d1b2ff2c5e8",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/physical_stage3_support.py"
+  },
+  "codex_coding/src/v0.1.20.62/planner_shadow_transport.py": {
+    "historical_profile_hash": "053fb087f9c2e9169296bd5c27fa978b46cae892111d51244389449e03f49f76",
+    "sha256": "053fb087f9c2e9169296bd5c27fa978b46cae892111d51244389449e03f49f76",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/planner_shadow_transport.py"
+  },
+  "codex_coding/src/v0.1.20.62/prefill_precision_probe.py": {
+    "historical_profile_hash": "bce3e5eb7d6607021510afd63ef0b0755f2e8df9fb05453c526c690b007f6bb9",
+    "sha256": "bce3e5eb7d6607021510afd63ef0b0755f2e8df9fb05453c526c690b007f6bb9",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/prefill_precision_probe.py"
+  },
+  "codex_coding/src/v0.1.20.62/probe_chunk_prefill_planner.py": {
+    "historical_profile_hash": "35c780f5da6369db9f2f5877101c0203ea0179e15ca5f937060b655328646297",
+    "sha256": "35c780f5da6369db9f2f5877101c0203ea0179e15ca5f937060b655328646297",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/probe_chunk_prefill_planner.py"
+  },
+  "codex_coding/src/v0.1.20.62/probe_cold_tail_value.py": {
+    "historical_profile_hash": "9c85db93a61670cbe02a4ff21be8c1dfbeaa3410d5c7b9f84453b6daff6c5e51",
+    "sha256": "9c85db93a61670cbe02a4ff21be8c1dfbeaa3410d5c7b9f84453b6daff6c5e51",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/probe_cold_tail_value.py"
+  },
+  "codex_coding/src/v0.1.20.62/probe_cost_input_diagnosis.py": {
+    "historical_profile_hash": "8b34ed79fecf8b20064ac6a8089a58aa557dbfaec65df740bf484419802787bb",
+    "sha256": "8b34ed79fecf8b20064ac6a8089a58aa557dbfaec65df740bf484419802787bb",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/probe_cost_input_diagnosis.py"
+  },
+  "codex_coding/src/v0.1.20.62/probe_factor_pool_head_regression.py": {
+    "historical_profile_hash": "458f02c297098bc989f7d59cbd6c5e22e381d232a5ac5d65a7152102a4f3f997",
+    "sha256": "458f02c297098bc989f7d59cbd6c5e22e381d232a5ac5d65a7152102a4f3f997",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/probe_factor_pool_head_regression.py"
+  },
+  "codex_coding/src/v0.1.20.62/probe_factor_reclaim_route_zero.py": {
+    "historical_profile_hash": "0730935b3c32895aec0dd75892f5aba4808a77dc90c7691227c37e1bcee5e571",
+    "sha256": "0730935b3c32895aec0dd75892f5aba4808a77dc90c7691227c37e1bcee5e571",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/probe_factor_reclaim_route_zero.py"
+  },
+  "codex_coding/src/v0.1.20.62/probe_factor_reclaim_zero.py": {
+    "historical_profile_hash": "f82b70c8930e1087d723c9c4a4f164753efdcb7d5284a90debd7e77be3047d69",
+    "sha256": "f82b70c8930e1087d723c9c4a4f164753efdcb7d5284a90debd7e77be3047d69",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/probe_factor_reclaim_zero.py"
+  },
+  "codex_coding/src/v0.1.20.62/probe_frequency_read_latency.py": {
+    "historical_profile_hash": "2ff047bd210a91c6073e0bce67ee460c9cb83eb6ebe04d5eed46ec543c9e0097",
+    "sha256": "2ff047bd210a91c6073e0bce67ee460c9cb83eb6ebe04d5eed46ec543c9e0097",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/probe_frequency_read_latency.py"
+  },
+  "codex_coding/src/v0.1.20.62/probe_full_factor_capacity_index.py": {
+    "historical_profile_hash": "4d4628946471ff112325802280dc8271d46f30623649e6e040caf8e9d0bd61d1",
+    "sha256": "4d4628946471ff112325802280dc8271d46f30623649e6e040caf8e9d0bd61d1",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/probe_full_factor_capacity_index.py"
+  },
+  "codex_coding/src/v0.1.20.62/probe_group_service_queries.py": {
+    "historical_profile_hash": "1f5d8714857b144e18ece228e07463d6031d768616a7a76162d8fad1bccb79ce",
+    "sha256": "1f5d8714857b144e18ece228e07463d6031d768616a7a76162d8fad1bccb79ce",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/probe_group_service_queries.py"
+  },
+  "codex_coding/src/v0.1.20.62/probe_overlap_contract.py": {
+    "historical_profile_hash": "9d27d3e47ef6c4093e7c4ee5d1da9167cefcadf683a2f26b3d9c69df4e8c41fe",
+    "sha256": "9d27d3e47ef6c4093e7c4ee5d1da9167cefcadf683a2f26b3d9c69df4e8c41fe",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/probe_overlap_contract.py"
+  },
+  "codex_coding/src/v0.1.20.62/probe_posterior_reclaim.py": {
+    "historical_profile_hash": "8923cad523811ef6685abf2930fbd7b75cc4e6bf29a01d108e8ffd3cfba04073",
+    "sha256": "8923cad523811ef6685abf2930fbd7b75cc4e6bf29a01d108e8ffd3cfba04073",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/probe_posterior_reclaim.py"
+  },
+  "codex_coding/src/v0.1.20.62/probe_restore_once.py": {
+    "historical_profile_hash": "94103a284c4861c5e8fc98a723448095beb30210565bafe5a2e476cbb7ff0982",
+    "sha256": "94103a284c4861c5e8fc98a723448095beb30210565bafe5a2e476cbb7ff0982",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/probe_restore_once.py"
+  },
+  "codex_coding/src/v0.1.20.62/probe_shared_pool_cuda.py": {
+    "historical_profile_hash": "0b0eed9d73b3ba7c1658d07489a1946749c4fef11b2009470ec6b61a4f7fe69e",
+    "sha256": "0b0eed9d73b3ba7c1658d07489a1946749c4fef11b2009470ec6b61a4f7fe69e",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/probe_shared_pool_cuda.py"
+  },
+  "codex_coding/src/v0.1.20.62/probe_state_identity_transition.py": {
+    "historical_profile_hash": "26f0a3a9b185ce908de621420e409b26914e9697b131b0ffcf48954cf145a23f",
+    "sha256": "26f0a3a9b185ce908de621420e409b26914e9697b131b0ffcf48954cf145a23f",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/probe_state_identity_transition.py"
+  },
+  "codex_coding/src/v0.1.20.62/probe_toolmind_chunk_capture.py": {
+    "historical_profile_hash": "811b267f3bff73dad58637d13779f8b12ce2e22fbb325401df35996a3daebd06",
+    "sha256": "811b267f3bff73dad58637d13779f8b12ce2e22fbb325401df35996a3daebd06",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/probe_toolmind_chunk_capture.py"
+  },
+  "codex_coding/src/v0.1.20.62/profile_factor_dynamic.py": {
+    "historical_profile_hash": "49045dcb1e914942e6630417eb36a3cb2630bdd60c6f1cd9d83baf0ee531c8fc",
+    "sha256": "49045dcb1e914942e6630417eb36a3cb2630bdd60c6f1cd9d83baf0ee531c8fc",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/profile_factor_dynamic.py"
+  },
+  "codex_coding/src/v0.1.20.62/profile_reclaim_management.py": {
+    "historical_profile_hash": "4e1183f65123140bb89229f348337d0c2562d19e7ba29949d6ee3c7ddc0af73f",
+    "sha256": "4e1183f65123140bb89229f348337d0c2562d19e7ba29949d6ee3c7ddc0af73f",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/profile_reclaim_management.py"
+  },
+  "codex_coding/src/v0.1.20.62/profile_spc_dynamic_menu.py": {
+    "historical_profile_hash": "c39c7cf6c7f2f7900fac1e53bd29eeddc685c0842172f405a83a095c451823c3",
+    "sha256": "c39c7cf6c7f2f7900fac1e53bd29eeddc685c0842172f405a83a095c451823c3",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/profile_spc_dynamic_menu.py"
+  },
+  "codex_coding/src/v0.1.20.62/profile_spc_linear.py": {
+    "historical_profile_hash": "6cebb8647dcc9203a3bbab1cec2fbd456990de4aeeff5e217b91b383824e86d4",
+    "sha256": "6cebb8647dcc9203a3bbab1cec2fbd456990de4aeeff5e217b91b383824e86d4",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/profile_spc_linear.py"
+  },
+  "codex_coding/src/v0.1.20.62/profile_spc_menu_boundaries.py": {
+    "historical_profile_hash": "70abc772c778fe5b83d3d76de64e2720a638bc0caf0f40e11a19e145c6f9f72e",
+    "sha256": "70abc772c778fe5b83d3d76de64e2720a638bc0caf0f40e11a19e145c6f9f72e",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/profile_spc_menu_boundaries.py"
+  },
+  "codex_coding/src/v0.1.20.62/proof_stage4c_support.py": {
+    "historical_profile_hash": "8c2f114f99ed221780a07a3310bfe02febf9b47a8e20022fd190f10cc80e47ea",
+    "sha256": "8c2f114f99ed221780a07a3310bfe02febf9b47a8e20022fd190f10cc80e47ea",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/proof_stage4c_support.py"
+  },
+  "codex_coding/src/v0.1.20.62/read_factor_expert_conversation.py": {
+    "historical_profile_hash": "1669708d14e59a494ffe0d39942a231d063ef714cbf9549f2e21c60959e83433",
+    "sha256": "1669708d14e59a494ffe0d39942a231d063ef714cbf9549f2e21c60959e83433",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/read_factor_expert_conversation.py"
+  },
+  "codex_coding/src/v0.1.20.62/read_spc_paper.py": {
+    "historical_profile_hash": "e55d90692729d552c2914c4abd6649ecaaccbc9c83ee3487d08f95b460737d6f",
+    "sha256": "e55d90692729d552c2914c4abd6649ecaaccbc9c83ee3487d08f95b460737d6f",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/read_spc_paper.py"
+  },
+  "codex_coding/src/v0.1.20.62/reclaim_candidate_reuse.py": {
+    "historical_profile_hash": "c5a7bbf377264d89482d085a0e2982982f09169a498b6599d5159ea26ab72e31",
+    "sha256": "c5a7bbf377264d89482d085a0e2982982f09169a498b6599d5159ea26ab72e31",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/reclaim_candidate_reuse.py"
+  },
+  "codex_coding/src/v0.1.20.62/reclaim_cold_inputs.py": {
+    "historical_profile_hash": "08d8efcf73a1d979590e1ef2fc40cf9bef2a7570c7b953b484259bd2855e1b09",
+    "sha256": "08d8efcf73a1d979590e1ef2fc40cf9bef2a7570c7b953b484259bd2855e1b09",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/reclaim_cold_inputs.py"
+  },
+  "codex_coding/src/v0.1.20.62/reclaim_group_reuse.py": {
+    "historical_profile_hash": "07463d037b810cfba8c5902f55fffb064de3b5e851912497a44979d5482b69e3",
+    "sha256": "07463d037b810cfba8c5902f55fffb064de3b5e851912497a44979d5482b69e3",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/reclaim_group_reuse.py"
+  },
+  "codex_coding/src/v0.1.20.62/reclaim_group_reuse_install.py": {
+    "historical_profile_hash": "2caf2e55b9c4e3caa994bb5c8d73709e2184a0f53153a7dcd5bd18ff9f6620f0",
+    "sha256": "2caf2e55b9c4e3caa994bb5c8d73709e2184a0f53153a7dcd5bd18ff9f6620f0",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/reclaim_group_reuse_install.py"
+  },
+  "codex_coding/src/v0.1.20.62/reclaim_local_coverage.py": {
+    "historical_profile_hash": "08f4c0463467ddc558d140675817288a197a1410b1ac24134a62463307a3608b",
+    "sha256": "08f4c0463467ddc558d140675817288a197a1410b1ac24134a62463307a3608b",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/reclaim_local_coverage.py"
+  },
+  "codex_coding/src/v0.1.20.62/reclaim_static_facts.py": {
+    "historical_profile_hash": "e78493c230c422892ccc242a0900b3af962c321f893906b9dcb30d18149ba5b3",
+    "sha256": "e78493c230c422892ccc242a0900b3af962c321f893906b9dcb30d18149ba5b3",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/reclaim_static_facts.py"
+  },
+  "codex_coding/src/v0.1.20.62/reclaim_tree_facts.py": {
+    "historical_profile_hash": "c8dd8cbebcaaca4c6b74ef03060d97c45cc1f0209ef4e1f91be154bc843e4986",
+    "sha256": "c8dd8cbebcaaca4c6b74ef03060d97c45cc1f0209ef4e1f91be154bc843e4986",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/reclaim_tree_facts.py"
+  },
+  "codex_coding/src/v0.1.20.62/reclaim_validation.py": {
+    "historical_profile_hash": "f996354e743884cbe7de5f0c5c2be34f2d8eb3a62be4348638a781c018e4f309",
+    "sha256": "f996354e743884cbe7de5f0c5c2be34f2d8eb3a62be4348638a781c018e4f309",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/reclaim_validation.py"
+  },
+  "codex_coding/src/v0.1.20.62/repair_shared_diagnostic_contract.py": {
+    "historical_profile_hash": "ec9fec4220f10e9382d0cd18baa2414048b0848503ebee8184ede1e9ebb07260",
+    "sha256": "ec9fec4220f10e9382d0cd18baa2414048b0848503ebee8184ede1e9ebb07260",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/repair_shared_diagnostic_contract.py"
+  },
+  "codex_coding/src/v0.1.20.62/replay_full_factor_shadow.py": {
+    "historical_profile_hash": "7ed76a4c4749aa18a44fa66424c90b92183b5a189d1c3ec7792fa139e50fc854",
+    "sha256": "7ed76a4c4749aa18a44fa66424c90b92183b5a189d1c3ec7792fa139e50fc854",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/replay_full_factor_shadow.py"
+  },
+  "codex_coding/src/v0.1.20.62/reproduce_accepted_coverage.py": {
+    "historical_profile_hash": "9b29bf27e0f9b101bb8db48aba03a9582bb6bdb0134a7a13cdaaf93ea9d9665e",
+    "sha256": "9b29bf27e0f9b101bb8db48aba03a9582bb6bdb0134a7a13cdaaf93ea9d9665e",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/reproduce_accepted_coverage.py"
+  },
+  "codex_coding/src/v0.1.20.62/restore_deferix_checkpoint.py": {
+    "historical_profile_hash": "173bbd5ebd7f0f951e701a4cfaed70dd2bdbcaca6907ebdbb0df3cc421d5e091",
+    "sha256": "173bbd5ebd7f0f951e701a4cfaed70dd2bdbcaca6907ebdbb0df3cc421d5e091",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/restore_deferix_checkpoint.py"
+  },
+  "codex_coding/src/v0.1.20.62/resume_capacity65536_8k_replay.py": {
+    "historical_profile_hash": "c825bd53128ee27e94bec7c1289562b587ed75f99a04705f8b5e2a7de6930ff8",
+    "sha256": "c825bd53128ee27e94bec7c1289562b587ed75f99a04705f8b5e2a7de6930ff8",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/resume_capacity65536_8k_replay.py"
+  },
+  "codex_coding/src/v0.1.20.62/review_pinned_cpu.py": {
+    "historical_profile_hash": "28c96edc8c4a9c4c9ff9893b0d7438eadda95d1f739c5f11b976aa7433d4441e",
+    "sha256": "28c96edc8c4a9c4c9ff9893b0d7438eadda95d1f739c5f11b976aa7433d4441e",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/review_pinned_cpu.py"
+  },
+  "codex_coding/src/v0.1.20.62/run_anchor_cost_probe.py": {
+    "historical_profile_hash": "bd99e8f438225b67f49e3ca4f746705827f013c9d79aeb3461dfc05ddd853da4",
+    "sha256": "bd99e8f438225b67f49e3ca4f746705827f013c9d79aeb3461dfc05ddd853da4",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/run_anchor_cost_probe.py"
+  },
+  "codex_coding/src/v0.1.20.62/run_anchor_handoff.py": {
+    "historical_profile_hash": "254d3bc9e630f6fcc58298d4a7fca351ba159302253776a472d1ad9ab69e085c",
+    "sha256": "254d3bc9e630f6fcc58298d4a7fca351ba159302253776a472d1ad9ab69e085c",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/run_anchor_handoff.py"
+  },
+  "codex_coding/src/v0.1.20.62/run_batch_bucket_probe.py": {
+    "historical_profile_hash": "77817933f7c95925cb6f978d8bc68fdb13648d97aea93c2b90df9575177f349f",
+    "sha256": "77817933f7c95925cb6f978d8bc68fdb13648d97aea93c2b90df9575177f349f",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/run_batch_bucket_probe.py"
+  },
+  "codex_coding/src/v0.1.20.62/run_capacity65536_8k_replay.py": {
+    "historical_profile_hash": "67897845260d033a2c5e5569fc4bfaf2c5a55217ba61eb6d86a9fa09bd13e922",
+    "sha256": "67897845260d033a2c5e5569fc4bfaf2c5a55217ba61eb6d86a9fa09bd13e922",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/run_capacity65536_8k_replay.py"
+  },
+  "codex_coding/src/v0.1.20.62/run_capacity65536_replay.py": {
+    "historical_profile_hash": "82aa70a4e060fc78b3e9667e21820f3ab8bbf96a4ddc5638fe52fe607e11a038",
+    "sha256": "82aa70a4e060fc78b3e9667e21820f3ab8bbf96a4ddc5638fe52fe607e11a038",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/run_capacity65536_replay.py"
+  },
+  "codex_coding/src/v0.1.20.62/run_cold_tail_serving.py": {
+    "historical_profile_hash": "81f77021e954eb8f79a2605c5261d85f5dfed1a29ac79375b3a38f5286c6bf9e",
+    "sha256": "81f77021e954eb8f79a2605c5261d85f5dfed1a29ac79375b3a38f5286c6bf9e",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/run_cold_tail_serving.py"
+  },
+  "codex_coding/src/v0.1.20.62/run_collective_padding_benchmark.py": {
+    "historical_profile_hash": "15844eb7d593ec78ac566f57a09372f8b089ea6c3cbfb5d74142c8de8a3c2238",
+    "sha256": "15844eb7d593ec78ac566f57a09372f8b089ea6c3cbfb5d74142c8de8a3c2238",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/run_collective_padding_benchmark.py"
+  },
+  "codex_coding/src/v0.1.20.62/run_custom_ar32_model_benchmark.py": {
+    "historical_profile_hash": "58602ca588ea39adca4f94b3ea2545b78c566250ee2b59dfa38ac3553db19f04",
+    "sha256": "58602ca588ea39adca4f94b3ea2545b78c566250ee2b59dfa38ac3553db19f04",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/run_custom_ar32_model_benchmark.py"
+  },
+  "codex_coding/src/v0.1.20.62/run_custom_ar32_serving_acceptance.py": {
+    "historical_profile_hash": "65a9c23803bab3e6c8201c310ad82ecc65f511621b983ad7108f9231be3cbe52",
+    "sha256": "65a9c23803bab3e6c8201c310ad82ecc65f511621b983ad7108f9231be3cbe52",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/run_custom_ar32_serving_acceptance.py"
+  },
+  "codex_coding/src/v0.1.20.62/run_custom_ar32_ttft.py": {
+    "historical_profile_hash": "4bec96d73eefc203e790815eb147a1cf080d64d15f229c98b34a78b5626aabe6",
+    "sha256": "4bec96d73eefc203e790815eb147a1cf080d64d15f229c98b34a78b5626aabe6",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/run_custom_ar32_ttft.py"
+  },
+  "codex_coding/src/v0.1.20.62/run_deferix_timing_measurement.py": {
+    "historical_profile_hash": "d4a368e35e85a4b554afe698b2c368a26437c92bbac9d8fdf53d1091d91175c0",
+    "sha256": "d4a368e35e85a4b554afe698b2c368a26437c92bbac9d8fdf53d1091d91175c0",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/run_deferix_timing_measurement.py"
+  },
+  "codex_coding/src/v0.1.20.62/run_demand_posterior_serving.py": {
+    "historical_profile_hash": "72dc1f78abd18411ae408982bf096cc772d2fd4de445cb66361f72e1ca52bf2e",
+    "sha256": "72dc1f78abd18411ae408982bf096cc772d2fd4de445cb66361f72e1ca52bf2e",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/run_demand_posterior_serving.py"
+  },
+  "codex_coding/src/v0.1.20.62/run_early_anchor_valuation.py": {
+    "historical_profile_hash": "64f60e6ba5c6216937f7c349810d8132c4c6d7f5b028f5450137418204723f24",
+    "sha256": "64f60e6ba5c6216937f7c349810d8132c4c6d7f5b028f5450137418204723f24",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/run_early_anchor_valuation.py"
+  },
+  "codex_coding/src/v0.1.20.62/run_execution_warmup.py": {
+    "historical_profile_hash": "9aa339432290ebf08079f087ddddbd0e9eeb488123fced2bc4503d6bb20c30f6",
+    "sha256": "9aa339432290ebf08079f087ddddbd0e9eeb488123fced2bc4503d6bb20c30f6",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/run_execution_warmup.py"
+  },
+  "codex_coding/src/v0.1.20.62/run_factor_aware_planner.py": {
+    "historical_profile_hash": "7f74092b763168cb8384ccde8776a777b45af979f943b323fa36156ef6b839c8",
+    "sha256": "7f74092b763168cb8384ccde8776a777b45af979f943b323fa36156ef6b839c8",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/run_factor_aware_planner.py"
+  },
+  "codex_coding/src/v0.1.20.62/run_factor_cost_reclaim.py": {
+    "historical_profile_hash": "77b8cfc1b2c1ad51c89f936f55e728338de824cc52d02a7c8709466d6e98eff0",
+    "sha256": "77b8cfc1b2c1ad51c89f936f55e728338de824cc52d02a7c8709466d6e98eff0",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/run_factor_cost_reclaim.py"
+  },
+  "codex_coding/src/v0.1.20.62/run_factor_coverage_reuse.py": {
+    "historical_profile_hash": "27a2b6a0e7c576557849f008861b6a9677eba93532616f5844c0473fc40318cd",
+    "sha256": "27a2b6a0e7c576557849f008861b6a9677eba93532616f5844c0473fc40318cd",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/run_factor_coverage_reuse.py"
+  },
+  "codex_coding/src/v0.1.20.62/run_factor_reclaim.py": {
+    "historical_profile_hash": "eaf2ca85a09bb318174ef59481c621ab557a388629af7f9433a55723bdda99ee",
+    "sha256": "eaf2ca85a09bb318174ef59481c621ab557a388629af7f9433a55723bdda99ee",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/run_factor_reclaim.py"
+  },
+  "codex_coding/src/v0.1.20.62/run_factor_reclaim_minimal.py": {
+    "historical_profile_hash": "f39634d69388b7985d60af0b5ae66d0d424f21aa9e7909a0da072f615d82dba5",
+    "sha256": "f39634d69388b7985d60af0b5ae66d0d424f21aa9e7909a0da072f615d82dba5",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/run_factor_reclaim_minimal.py"
+  },
+  "codex_coding/src/v0.1.20.62/run_factor_timeline.py": {
+    "historical_profile_hash": "6f2647383b38233cfef2754d34d8683e7a44d24f04f42af403b37e582e2cc1ca",
+    "sha256": "6f2647383b38233cfef2754d34d8683e7a44d24f04f42af403b37e582e2cc1ca",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/run_factor_timeline.py"
+  },
+  "codex_coding/src/v0.1.20.62/run_factor_zero_diagnostic.py": {
+    "historical_profile_hash": "40048ae896ce6e3c6a99a2a6e4775da77ebc4f339d566c2fbad5ea513daedb86",
+    "sha256": "40048ae896ce6e3c6a99a2a6e4775da77ebc4f339d566c2fbad5ea513daedb86",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/run_factor_zero_diagnostic.py"
+  },
+  "codex_coding/src/v0.1.20.62/run_focused_tail.py": {
+    "historical_profile_hash": "9c16d8e237885323af0bbba4a66edf8fde5fd837367d62ebfae7eefe4c6c8e25",
+    "sha256": "9c16d8e237885323af0bbba4a66edf8fde5fd837367d62ebfae7eefe4c6c8e25",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/run_focused_tail.py"
+  },
+  "codex_coding/src/v0.1.20.62/run_full_factor_shadow.py": {
+    "historical_profile_hash": "52347b8d207af06e470b743997d339fbb8b0c0490c07e29589378f296e6db06f",
+    "sha256": "52347b8d207af06e470b743997d339fbb8b0c0490c07e29589378f296e6db06f",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/run_full_factor_shadow.py"
+  },
+  "codex_coding/src/v0.1.20.62/run_ingress_overlap.py": {
+    "historical_profile_hash": "4937a658c4ca62ce3a0c5a0ce62c3c7cdeff102feac92d81a28193873275fb2f",
+    "sha256": "4937a658c4ca62ce3a0c5a0ce62c3c7cdeff102feac92d81a28193873275fb2f",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/run_ingress_overlap.py"
+  },
+  "codex_coding/src/v0.1.20.62/run_lazy_candidate_nsys.py": {
+    "historical_profile_hash": "69242ac7a72141a03488a5b0129a56f3af82b8fc0ef802aa718f4173ae6d4ffc",
+    "sha256": "69242ac7a72141a03488a5b0129a56f3af82b8fc0ef802aa718f4173ae6d4ffc",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/run_lazy_candidate_nsys.py"
+  },
+  "codex_coding/src/v0.1.20.62/run_lazy_candidate_pressure.py": {
+    "historical_profile_hash": "d1c970ad788b7d2b3d362de68079b91310d837bfbd508d356dd4c24516bbac93",
+    "sha256": "d1c970ad788b7d2b3d362de68079b91310d837bfbd508d356dd4c24516bbac93",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/run_lazy_candidate_pressure.py"
+  },
+  "codex_coding/src/v0.1.20.62/run_lazy_pressure_followups.py": {
+    "historical_profile_hash": "9d3184d07e8433d98c8686b1fbb310b07bb633a35bc4882c81b30f47df0a9177",
+    "sha256": "9d3184d07e8433d98c8686b1fbb310b07bb633a35bc4882c81b30f47df0a9177",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/run_lazy_pressure_followups.py"
+  },
+  "codex_coding/src/v0.1.20.62/run_linear_execution_online.py": {
+    "historical_profile_hash": "569fb9419f56b3cc1f6419903d526f63ad2d783de5f484387ab1c7e31f4023ad",
+    "sha256": "569fb9419f56b3cc1f6419903d526f63ad2d783de5f484387ab1c7e31f4023ad",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/run_linear_execution_online.py"
+  },
+  "codex_coding/src/v0.1.20.62/run_linear_prior_online.py": {
+    "historical_profile_hash": "5c8cce62eef0bb9e1a5ce8ccb7b654e2772c931cf656ebb569d5d665910f0b41",
+    "sha256": "5c8cce62eef0bb9e1a5ce8ccb7b654e2772c931cf656ebb569d5d665910f0b41",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/run_linear_prior_online.py"
+  },
+  "codex_coding/src/v0.1.20.62/run_linear_reclaim_followup.py": {
+    "historical_profile_hash": "37fda284b291fb2d870fa7c9be61eebe5e01ccff3fbe1b30e84320d8433457bc",
+    "sha256": "37fda284b291fb2d870fa7c9be61eebe5e01ccff3fbe1b30e84320d8433457bc",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/run_linear_reclaim_followup.py"
+  },
+  "codex_coding/src/v0.1.20.62/run_long_restore_serving.py": {
+    "historical_profile_hash": "36f7dcbca418315298a191f631497cb94fc7a669c1ceebc5e6c57755c90e92ec",
+    "sha256": "36f7dcbca418315298a191f631497cb94fc7a669c1ceebc5e6c57755c90e92ec",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/run_long_restore_serving.py"
+  },
+  "codex_coding/src/v0.1.20.62/run_management_baseline_breakdown.py": {
+    "historical_profile_hash": "52dda1627b60fc2668ed349b684be5665d2f96cce21502caa290a83808c6b31f",
+    "sha256": "52dda1627b60fc2668ed349b684be5665d2f96cce21502caa290a83808c6b31f",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/run_management_baseline_breakdown.py"
+  },
+  "codex_coding/src/v0.1.20.62/run_management_comparison.py": {
+    "historical_profile_hash": "50cd115b14529b7a04f3031f934cc795e95cb903cd12df486db3751e4dd18406",
+    "sha256": "50cd115b14529b7a04f3031f934cc795e95cb903cd12df486db3751e4dd18406",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/run_management_comparison.py"
+  },
+  "codex_coding/src/v0.1.20.62/run_memory_comparison.py": {
+    "historical_profile_hash": "fbffe8108b69364ce4e7c40c3710e9c00a3e015b0ab85aeb6986197ca3919ba6",
+    "sha256": "fbffe8108b69364ce4e7c40c3710e9c00a3e015b0ab85aeb6986197ca3919ba6",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/run_memory_comparison.py"
+  },
+  "codex_coding/src/v0.1.20.62/run_online_cpu_frequency.py": {
+    "historical_profile_hash": "c707cb4845853e380c67fd2701ff8746387d4e4504ef4900c0cf1233be87828b",
+    "sha256": "c707cb4845853e380c67fd2701ff8746387d4e4504ef4900c0cf1233be87828b",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/run_online_cpu_frequency.py"
+  },
+  "codex_coding/src/v0.1.20.62/run_pinned_external_frequency.py": {
+    "historical_profile_hash": "801d9fad1559a8aa7d8646633f5bc4d5e2b04071184adecebc28388bee1dffce",
+    "sha256": "801d9fad1559a8aa7d8646633f5bc4d5e2b04071184adecebc28388bee1dffce",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/run_pinned_external_frequency.py"
+  },
+  "codex_coding/src/v0.1.20.62/run_prefill8192_serving.py": {
+    "historical_profile_hash": "e66b6cd75e7a5439cff1cad50522bbd25ef9df23f6a0e7752396d10e43ddbeb7",
+    "sha256": "e66b6cd75e7a5439cff1cad50522bbd25ef9df23f6a0e7752396d10e43ddbeb7",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/run_prefill8192_serving.py"
+  },
+  "codex_coding/src/v0.1.20.62/run_prefill_admission.py": {
+    "historical_profile_hash": "1e36e4f5632e609382f756a6234beedb61b4f31f2c2660e5ceddbd58c5eb6ccc",
+    "sha256": "1e36e4f5632e609382f756a6234beedb61b4f31f2c2660e5ceddbd58c5eb6ccc",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/run_prefill_admission.py"
+  },
+  "codex_coding/src/v0.1.20.62/run_prefill_precision_probe.py": {
+    "historical_profile_hash": "1b622e288d504f75b3bec2b6ff0a3d9caab0d8f8fe510b19db56a22eeed61006",
+    "sha256": "1b622e288d504f75b3bec2b6ff0a3d9caab0d8f8fe510b19db56a22eeed61006",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/run_prefill_precision_probe.py"
+  },
+  "codex_coding/src/v0.1.20.62/run_quality_full_baseline.py": {
+    "historical_profile_hash": "e0d777fa53b942b90d92c5fafe130cb088e690c6f795e4dfdd240a15992802f1",
+    "sha256": "e0d777fa53b942b90d92c5fafe130cb088e690c6f795e4dfdd240a15992802f1",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/run_quality_full_baseline.py"
+  },
+  "codex_coding/src/v0.1.20.62/run_quality_profile.py": {
+    "historical_profile_hash": "0f9f27f7b483ec11dd4ef2edf3470cc52e3e7ede7e5e38e942a635080cb98c9c",
+    "sha256": "0f9f27f7b483ec11dd4ef2edf3470cc52e3e7ede7e5e38e942a635080cb98c9c",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/run_quality_profile.py"
+  },
+  "codex_coding/src/v0.1.20.62/run_reclaim_eligibility_online.py": {
+    "historical_profile_hash": "1a0e4f36dad025210634b8165d2989cb21ac238776a8f5f7182847190146ab80",
+    "sha256": "1a0e4f36dad025210634b8165d2989cb21ac238776a8f5f7182847190146ab80",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/run_reclaim_eligibility_online.py"
+  },
+  "codex_coding/src/v0.1.20.62/run_reclaim_group_reuse.py": {
+    "historical_profile_hash": "77d2eca21d9b6e72f52b1a76966496d46b4e1c79f01c57f9a405ebfd10a7be9d",
+    "sha256": "77d2eca21d9b6e72f52b1a76966496d46b4e1c79f01c57f9a405ebfd10a7be9d",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/run_reclaim_group_reuse.py"
+  },
+  "codex_coding/src/v0.1.20.62/run_reclaim_strategy_confirmation.py": {
+    "historical_profile_hash": "65aa5099a14a9f79c07abc355a0e22428ec4412ff356a88dd15535adaab61121",
+    "sha256": "65aa5099a14a9f79c07abc355a0e22428ec4412ff356a88dd15535adaab61121",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/run_reclaim_strategy_confirmation.py"
+  },
+  "codex_coding/src/v0.1.20.62/run_runtime_plan_reuse.py": {
+    "historical_profile_hash": "9bde20737b3336f4dedc6dd99b67b69c5b04eb21a41acf16fef65346b83d0cbc",
+    "sha256": "9bde20737b3336f4dedc6dd99b67b69c5b04eb21a41acf16fef65346b83d0cbc",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/run_runtime_plan_reuse.py"
+  },
+  "codex_coding/src/v0.1.20.62/run_runtime_plan_timeline.py": {
+    "historical_profile_hash": "77027982568cbc623132cf24c91d3119ecf899d3758cee537614ad810c18b551",
+    "sha256": "77027982568cbc623132cf24c91d3119ecf899d3758cee537614ad810c18b551",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/run_runtime_plan_timeline.py"
+  },
+  "codex_coding/src/v0.1.20.62/run_sequential_reclaim_serving.py": {
+    "historical_profile_hash": "698951c60ab676ddff05606a5666d49d898b20e3e47ed18f1c842992acf0e5b1",
+    "sha256": "698951c60ab676ddff05606a5666d49d898b20e3e47ed18f1c842992acf0e5b1",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/run_sequential_reclaim_serving.py"
+  },
+  "codex_coding/src/v0.1.20.62/run_shared_diagnostic.py": {
+    "historical_profile_hash": "45d9df4e2282c817633e7baa5f99ea7e0104baa14919d81fe627d675a9b27c8c",
+    "sha256": "45d9df4e2282c817633e7baa5f99ea7e0104baa14919d81fe627d675a9b27c8c",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/run_shared_diagnostic.py"
+  },
+  "codex_coding/src/v0.1.20.62/run_shared_state_budget.py": {
+    "historical_profile_hash": "ecfc7467a0d78cea0d867ba61d53204994c53247e0d1cc8cb191ca41d5ebe397",
+    "sha256": "ecfc7467a0d78cea0d867ba61d53204994c53247e0d1cc8cb191ca41d5ebe397",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/run_shared_state_budget.py"
+  },
+  "codex_coding/src/v0.1.20.62/run_snapshot_phase_measurement.py": {
+    "historical_profile_hash": "48b5e2e744e8f88aed64c9ea01a91dd06060a23365e1a3433c254ec7e0510f67",
+    "sha256": "48b5e2e744e8f88aed64c9ea01a91dd06060a23365e1a3433c254ec7e0510f67",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/run_snapshot_phase_measurement.py"
+  },
+  "codex_coding/src/v0.1.20.62/run_spc_backpointer.py": {
+    "historical_profile_hash": "0b8685af6ca3356475ff4eb13f4de05ff1161eb0ae9650292a7e47a155782d95",
+    "sha256": "0b8685af6ca3356475ff4eb13f4de05ff1161eb0ae9650292a7e47a155782d95",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/run_spc_backpointer.py"
+  },
+  "codex_coding/src/v0.1.20.62/run_spc_dynamic_cap.py": {
+    "historical_profile_hash": "27d9e46f3db108ad8ed92eca03aa8d69a9d1bf29d7f2785a81e94786b3a8abbf",
+    "sha256": "27d9e46f3db108ad8ed92eca03aa8d69a9d1bf29d7f2785a81e94786b3a8abbf",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/run_spc_dynamic_cap.py"
+  },
+  "codex_coding/src/v0.1.20.62/run_spc_execution_replay.py": {
+    "historical_profile_hash": "aa1bb9af9d5739d2b9a71211b646b2a9954299fb2e3e85e94b72e83a002fc8d2",
+    "sha256": "aa1bb9af9d5739d2b9a71211b646b2a9954299fb2e3e85e94b72e83a002fc8d2",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/run_spc_execution_replay.py"
+  },
+  "codex_coding/src/v0.1.20.62/run_spc_linear_capture.py": {
+    "historical_profile_hash": "8aa2bdffbea1296bb28a5c4d093746e12c931ebf3df8219f1404dab23be3e748",
+    "sha256": "8aa2bdffbea1296bb28a5c4d093746e12c931ebf3df8219f1404dab23be3e748",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/run_spc_linear_capture.py"
+  },
+  "codex_coding/src/v0.1.20.62/run_spc_linear_fast.py": {
+    "historical_profile_hash": "fb87c7fb17800dd63c40e4cad1a7d722aee29cb62f15fd768068b080c09ca858",
+    "sha256": "fb87c7fb17800dd63c40e4cad1a7d722aee29cb62f15fd768068b080c09ca858",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/run_spc_linear_fast.py"
+  },
+  "codex_coding/src/v0.1.20.62/run_spc_periodic_baseline.py": {
+    "historical_profile_hash": "5ce32d4805e89127d830ff0acc47e56cf1498e3fe7886fc871bcdd9285def9bc",
+    "sha256": "5ce32d4805e89127d830ff0acc47e56cf1498e3fe7886fc871bcdd9285def9bc",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/run_spc_periodic_baseline.py"
+  },
+  "codex_coding/src/v0.1.20.62/run_spc_relax.py": {
+    "historical_profile_hash": "9ee68439039b87bb37e4e00d2bb66ac7e3e7d0a0fad857047c25f8d2c5c52a40",
+    "sha256": "9ee68439039b87bb37e4e00d2bb66ac7e3e7d0a0fad857047c25f8d2c5c52a40",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/run_spc_relax.py"
+  },
+  "codex_coding/src/v0.1.20.62/run_spc_relax_linear.py": {
+    "historical_profile_hash": "87e4f4ff5b8d4b54a24f4992c2a2f90d399bd01f4e4b569bb552aef0fd0298e7",
+    "sha256": "87e4f4ff5b8d4b54a24f4992c2a2f90d399bd01f4e4b569bb552aef0fd0298e7",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/run_spc_relax_linear.py"
+  },
+  "codex_coding/src/v0.1.20.62/run_spc_timing_measurement.py": {
+    "historical_profile_hash": "017e07281582ae80dc2fde39bf7045d483cdcbc7c981a4c41a28ae842b6c687b",
+    "sha256": "017e07281582ae80dc2fde39bf7045d483cdcbc7c981a4c41a28ae842b6c687b",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/run_spc_timing_measurement.py"
+  },
+  "codex_coding/src/v0.1.20.62/run_stage1_fair_baseline.py": {
+    "historical_profile_hash": "7b76a22e8de4cf67f295987121df60f7d365679b022bc699439439aa7aca9691",
+    "sha256": "7b76a22e8de4cf67f295987121df60f7d365679b022bc699439439aa7aca9691",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/run_stage1_fair_baseline.py"
+  },
+  "codex_coding/src/v0.1.20.62/run_state_capture_probe.py": {
+    "historical_profile_hash": "ed63b726d18bc22e3d123ce751817fffdf00dbe38451f650ff6fc4cd6d66fc94",
+    "sha256": "ed63b726d18bc22e3d123ce751817fffdf00dbe38451f650ff6fc4cd6d66fc94",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/run_state_capture_probe.py"
+  },
+  "codex_coding/src/v0.1.20.62/run_tail_headroom_serving.py": {
+    "historical_profile_hash": "6a8b05dbabc68cb7605b927177c561a736c83b51c2af0fb77e1df5fda6896960",
+    "sha256": "6a8b05dbabc68cb7605b927177c561a736c83b51c2af0fb77e1df5fda6896960",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/run_tail_headroom_serving.py"
+  },
+  "codex_coding/src/v0.1.20.62/run_tail_reclaim_serving.py": {
+    "historical_profile_hash": "e82d019900a57c94c19728ea8db488fdcdd684c678b7fb054e413147e4f5585d",
+    "sha256": "e82d019900a57c94c19728ea8db488fdcdd684c678b7fb054e413147e4f5585d",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/run_tail_reclaim_serving.py"
+  },
+  "codex_coding/src/v0.1.20.62/run_toolmind_branch_serving.py": {
+    "historical_profile_hash": "c4d8b7b5710e43a003becf8d9c627bebaef7e37e4e6aa2836f081991232a4f31",
+    "sha256": "c4d8b7b5710e43a003becf8d9c627bebaef7e37e4e6aa2836f081991232a4f31",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/run_toolmind_branch_serving.py"
+  },
+  "codex_coding/src/v0.1.20.62/run_toolmind_four_family.py": {
+    "historical_profile_hash": "1b646f9abcefe326674c622e6bd5980705bf43d80086e8eaf303b46d16f13622",
+    "sha256": "1b646f9abcefe326674c622e6bd5980705bf43d80086e8eaf303b46d16f13622",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/run_toolmind_four_family.py"
+  },
+  "codex_coding/src/v0.1.20.62/run_toolmind_paged_full.py": {
+    "historical_profile_hash": "c8aa38538382d8a51817da819825e2e992d90edb749103acea5f1118dfa32771",
+    "sha256": "c8aa38538382d8a51817da819825e2e992d90edb749103acea5f1118dfa32771",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/run_toolmind_paged_full.py"
+  },
+  "codex_coding/src/v0.1.20.62/run_tree_factor_serving.py": {
+    "historical_profile_hash": "e31f1eb0d35aace1299af5711c5a2ac7e84243cd298600a89511e9b2c8f0a430",
+    "sha256": "e31f1eb0d35aace1299af5711c5a2ac7e84243cd298600a89511e9b2c8f0a430",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/run_tree_factor_serving.py"
+  },
+  "codex_coding/src/v0.1.20.62/run_tree_factor_zero.py": {
+    "historical_profile_hash": "8678869c5c5552017b78b36cc569472f378a5727eba2aa4e9d2d3451e3c7c90e",
+    "sha256": "8678869c5c5552017b78b36cc569472f378a5727eba2aa4e9d2d3451e3c7c90e",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/run_tree_factor_zero.py"
+  },
+  "codex_coding/src/v0.1.20.62/run_warmup_dimensions.py": {
+    "historical_profile_hash": "9b73c89f4bea677756bec86a8fa0f2bc60b148a40b09226ba1687b2ffe61f6c9",
+    "sha256": "9b73c89f4bea677756bec86a8fa0f2bc60b148a40b09226ba1687b2ffe61f6c9",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/run_warmup_dimensions.py"
+  },
+  "codex_coding/src/v0.1.20.62/run_whole_common_serving.py": {
+    "historical_profile_hash": "8cd34ac342359c45fed8883070d65e90a5cbdb8dabf39b3b269d428f88471457",
+    "sha256": "8cd34ac342359c45fed8883070d65e90a5cbdb8dabf39b3b269d428f88471457",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/run_whole_common_serving.py"
+  },
+  "codex_coding/src/v0.1.20.62/run_whole_tail_stability.py": {
+    "historical_profile_hash": "4303d679b05b69fc9da6b8a82bee0648124a295481cfebf4a3e275b59a17a050",
+    "sha256": "4303d679b05b69fc9da6b8a82bee0648124a295481cfebf4a3e275b59a17a050",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/run_whole_tail_stability.py"
+  },
+  "codex_coding/src/v0.1.20.62/runtime_plan_reuse.py": {
+    "historical_profile_hash": "aaaf6b8255cb7a7f99fb4fd7e070b58f73f3b0310e84a1be46ac184297a2a522",
+    "sha256": "aaaf6b8255cb7a7f99fb4fd7e070b58f73f3b0310e84a1be46ac184297a2a522",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/runtime_plan_reuse.py"
+  },
+  "codex_coding/src/v0.1.20.62/save_accepted_coverage_checkpoint.py": {
+    "historical_profile_hash": "5b26e7b174d946abdf1810005ab967241da995e0f1c9554c3f8eedcf8a84c750",
+    "sha256": "5b26e7b174d946abdf1810005ab967241da995e0f1c9554c3f8eedcf8a84c750",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/save_accepted_coverage_checkpoint.py"
+  },
+  "codex_coding/src/v0.1.20.62/save_reclaim_checkpoint.py": {
+    "historical_profile_hash": "8b27d373bb7fd7df3bfeb3a30067db009378e33e23320890f5f4e9e50d3bb7ce",
+    "sha256": "8b27d373bb7fd7df3bfeb3a30067db009378e33e23320890f5f4e9e50d3bb7ce",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/save_reclaim_checkpoint.py"
+  },
+  "codex_coding/src/v0.1.20.62/save_spc_exact_checkpoint.py": {
+    "historical_profile_hash": "5193ba86e62e38ac6882ad5a9bd8a7d91b23484142ada59f06b9c33a180af413",
+    "sha256": "5193ba86e62e38ac6882ad5a9bd8a7d91b23484142ada59f06b9c33a180af413",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/save_spc_exact_checkpoint.py"
+  },
+  "codex_coding/src/v0.1.20.62/scrolls_narrative.py": {
+    "historical_profile_hash": "7ec0d7d9ab227615aa53b02665d38717788b8afb87c0c528d4c9a00f65aa281f",
+    "sha256": "7ec0d7d9ab227615aa53b02665d38717788b8afb87c0c528d4c9a00f65aa281f",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/scrolls_narrative.py"
+  },
+  "codex_coding/src/v0.1.20.62/scrolls_qa.py": {
+    "historical_profile_hash": "53807c3bd6659b308fb9f9e9b6a2d2dcef5af041aaa36a70aa722c64ee49ea2a",
+    "sha256": "53807c3bd6659b308fb9f9e9b6a2d2dcef5af041aaa36a70aa722c64ee49ea2a",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/scrolls_qa.py"
+  },
+  "codex_coding/src/v0.1.20.62/scrolls_query_tasks.py": {
+    "historical_profile_hash": "2b8de53672a3ee4f9b94e954e3f2d4457ed08ed8e0e1d005d7777824e74101d7",
+    "sha256": "2b8de53672a3ee4f9b94e954e3f2d4457ed08ed8e0e1d005d7777824e74101d7",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/scrolls_query_tasks.py"
+  },
+  "codex_coding/src/v0.1.20.62/scrolls_summarization.py": {
+    "historical_profile_hash": "795e6e036150e343499d42de611fdcd68111effe4e2d9aec997a62428023b618",
+    "sha256": "795e6e036150e343499d42de611fdcd68111effe4e2d9aec997a62428023b618",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/scrolls_summarization.py"
+  },
+  "codex_coding/src/v0.1.20.62/scrolls_survey_common.py": {
+    "historical_profile_hash": "68807c72d92de9658106d8c3b535900da8514afa1d290544ea943693a9ab4d50",
+    "sha256": "68807c72d92de9658106d8c3b535900da8514afa1d290544ea943693a9ab4d50",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/scrolls_survey_common.py"
+  },
+  "codex_coding/src/v0.1.20.62/shared_diagnostic_observer.py": {
+    "historical_profile_hash": "89fe3ddd551ffe0831226cda4c53ea7daff4e2a0fd080e6746a8eb09906539a6",
+    "sha256": "89fe3ddd551ffe0831226cda4c53ea7daff4e2a0fd080e6746a8eb09906539a6",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/shared_diagnostic_observer.py"
+  },
+  "codex_coding/src/v0.1.20.62/shared_factor_diagnostic.py": {
+    "historical_profile_hash": "0acd44c50c82fb5f1e79e974e4d0e5b87a03b35d909fc62287aaee7b59d04eb9",
+    "sha256": "0acd44c50c82fb5f1e79e974e4d0e5b87a03b35d909fc62287aaee7b59d04eb9",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/shared_factor_diagnostic.py"
+  },
+  "codex_coding/src/v0.1.20.62/snapshot_cpu_capture.py": {
+    "historical_profile_hash": "bd87192daa5f0a8e0e9d7650ecacddd7b19df3e0aaa7c20ece00981bd094f282",
+    "sha256": "bd87192daa5f0a8e0e9d7650ecacddd7b19df3e0aaa7c20ece00981bd094f282",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/snapshot_cpu_capture.py"
+  },
+  "codex_coding/src/v0.1.20.62/snapshot_cpu_replay.py": {
+    "historical_profile_hash": "41bb297df67d8609389ce644b3b9f95a10e62885008a588365fe6304cf309961",
+    "sha256": "41bb297df67d8609389ce644b3b9f95a10e62885008a588365fe6304cf309961",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/snapshot_cpu_replay.py"
+  },
+  "codex_coding/src/v0.1.20.62/snapshot_phase_probe.py": {
+    "historical_profile_hash": "9ddcb52cdc31e0d3cad1117ae40b8e369c0b8ac70992dac69b53fccece025051",
+    "sha256": "9ddcb52cdc31e0d3cad1117ae40b8e369c0b8ac70992dac69b53fccece025051",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/snapshot_phase_probe.py"
+  },
+  "codex_coding/src/v0.1.20.62/spc_dynamic_cap.py": {
+    "historical_profile_hash": "e23545f8d19be82c44397b26b562c9a0b87467c343c42708ca9f449369613c92",
+    "sha256": "e23545f8d19be82c44397b26b562c9a0b87467c343c42708ca9f449369613c92",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/spc_dynamic_cap.py"
+  },
+  "codex_coding/src/v0.1.20.62/spc_dynamic_cap_online.py": {
+    "historical_profile_hash": "92fcd8f4caf49c14251e1ba6384c4eacc094523463eaadee3a67edaeb3ebef08",
+    "sha256": "92fcd8f4caf49c14251e1ba6384c4eacc094523463eaadee3a67edaeb3ebef08",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/spc_dynamic_cap_online.py"
+  },
+  "codex_coding/src/v0.1.20.62/spc_linear_backpointer.py": {
+    "historical_profile_hash": "53a0623664900915cdd8613a0ab180f0e941b1efbc8be8b3178a83deab451e3d",
+    "sha256": "53a0623664900915cdd8613a0ab180f0e941b1efbc8be8b3178a83deab451e3d",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/spc_linear_backpointer.py"
+  },
+  "codex_coding/src/v0.1.20.62/spc_linear_cost.py": {
+    "historical_profile_hash": "daeba707e38f6f444ec0db02878aa865a0532ddcf916e6bdf178524a0b2df1ac",
+    "sha256": "daeba707e38f6f444ec0db02878aa865a0532ddcf916e6bdf178524a0b2df1ac",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/spc_linear_cost.py"
+  },
+  "codex_coding/src/v0.1.20.62/spc_linear_fast.py": {
+    "historical_profile_hash": "e09da368ce7b56ef74db1bf2cc0b293aa371e1c8066eab96e720da58a249c7dc",
+    "sha256": "e09da368ce7b56ef74db1bf2cc0b293aa371e1c8066eab96e720da58a249c7dc",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/spc_linear_fast.py"
+  },
+  "codex_coding/src/v0.1.20.62/spc_linear_snapshot.py": {
+    "historical_profile_hash": "33ccd8a7493b4bfdc9304524a0267a4d89201d1c2001d45bf4d23b08b5eba3c9",
+    "sha256": "33ccd8a7493b4bfdc9304524a0267a4d89201d1c2001d45bf4d23b08b5eba3c9",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/spc_linear_snapshot.py"
+  },
+  "codex_coding/src/v0.1.20.62/state_capture_probe.py": {
+    "historical_profile_hash": "406a37861368a13858a2ca6a2d62cd4caeb1d16cb08261321d8d3100eb0c83fa",
+    "sha256": "406a37861368a13858a2ca6a2d62cd4caeb1d16cb08261321d8d3100eb0c83fa",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/state_capture_probe.py"
+  },
+  "codex_coding/src/v0.1.20.62/static_stage4_support.py": {
+    "historical_profile_hash": "0b020d35b1f5eef8182d4db409715ff2852247b67697d554f67779c18305fb72",
+    "sha256": "0b020d35b1f5eef8182d4db409715ff2852247b67697d554f67779c18305fb72",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/static_stage4_support.py"
+  },
+  "codex_coding/src/v0.1.20.62/survey_natural_local.py": {
+    "historical_profile_hash": "acff37d70749f886477f37b59a98ac1f2f625d4a1838eb19f538b3eb14ea7f14",
+    "sha256": "acff37d70749f886477f37b59a98ac1f2f625d4a1838eb19f538b3eb14ea7f14",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/survey_natural_local.py"
+  },
+  "codex_coding/src/v0.1.20.62/survey_public_prefix_traces.py": {
+    "historical_profile_hash": "f12e398eb409b6945ec2c04131af95be7815f8ea01f4e600e59cc67a7630b709",
+    "sha256": "f12e398eb409b6945ec2c04131af95be7815f8ea01f4e600e59cc67a7630b709",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/survey_public_prefix_traces.py"
+  },
+  "codex_coding/src/v0.1.20.62/survey_workload_prefixes.py": {
+    "historical_profile_hash": "456259d604a6861972dc84bd15e52efcdd12fe4f370b3f142609a65546cf0802",
+    "sha256": "456259d604a6861972dc84bd15e52efcdd12fe4f370b3f142609a65546cf0802",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/survey_workload_prefixes.py"
+  },
+  "codex_coding/src/v0.1.20.62/test_shared_state_budget_contract.py": {
+    "historical_profile_hash": "0ddba4d1a39312a8cbf7510c3bbc44e9fa153710508ea5142f4d6d374acb2591",
+    "sha256": "0ddba4d1a39312a8cbf7510c3bbc44e9fa153710508ea5142f4d6d374acb2591",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/test_shared_state_budget_contract.py"
+  },
+  "codex_coding/src/v0.1.20.62/tp_host_probe.py": {
+    "historical_profile_hash": "67dcd8294ff530240eed34669da3ed0402944e2bef924e9fefd96364dea0a4ee",
+    "sha256": "67dcd8294ff530240eed34669da3ed0402944e2bef924e9fefd96364dea0a4ee",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/tp_host_probe.py"
+  },
+  "codex_coding/src/v0.1.20.62/tp_main_cpu_placement.py": {
+    "historical_profile_hash": "982444d975b521a87185ed8810622ffc034ba6b614105636817d368c121ad8b4",
+    "sha256": "982444d975b521a87185ed8810622ffc034ba6b614105636817d368c121ad8b4",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/tp_main_cpu_placement.py"
+  },
+  "codex_coding/src/v0.1.20.62/tree_factor_cache.py": {
+    "historical_profile_hash": "99e8d2b8d3897aaa5e77447b29db72d2fd982bcede2b4cb4eedc32e09669bd07",
+    "sha256": "99e8d2b8d3897aaa5e77447b29db72d2fd982bcede2b4cb4eedc32e09669bd07",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/tree_factor_cache.py"
+  },
+  "codex_coding/src/v0.1.20.62/tree_factor_facts.py": {
+    "historical_profile_hash": "4466a61548f57468116748c59e39f3528b71ca7e9b66b9e72e759e985fa59fea",
+    "sha256": "4466a61548f57468116748c59e39f3528b71ca7e9b66b9e72e759e985fa59fea",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/tree_factor_facts.py"
+  },
+  "codex_coding/src/v0.1.20.62/tree_factor_zero_capture.py": {
+    "historical_profile_hash": "645335c61b61239814e5fd7d077b44065959e3ab14e886e9ef1d283cf49e37cb",
+    "sha256": "645335c61b61239814e5fd7d077b44065959e3ab14e886e9ef1d283cf49e37cb",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/tree_factor_zero_capture.py"
+  },
+  "codex_coding/src/v0.1.20.62/tree_factor_zero_route_audit.py": {
+    "historical_profile_hash": "af59ddc8d34693239214af0b4c0c47add8d2d5ad1ade5fa62a99861a3e5e22c4",
+    "sha256": "af59ddc8d34693239214af0b4c0c47add8d2d5ad1ade5fa62a99861a3e5e22c4",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/tree_factor_zero_route_audit.py"
+  },
+  "codex_coding/src/v0.1.20.62/validate_chunk_kv_fix.py": {
+    "historical_profile_hash": "58fdb40ee0968d73768b715f2ea1674e68adbc61867d07ccb926a5806f6828b2",
+    "sha256": "58fdb40ee0968d73768b715f2ea1674e68adbc61867d07ccb926a5806f6828b2",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/validate_chunk_kv_fix.py"
+  },
+  "codex_coding/src/v0.1.20.62/validate_coverage_checkpoint.py": {
+    "historical_profile_hash": "269a9ce1aec2eaa21a55e5ac2c9cbb52d5b327ba25a933789f22cfd033028ddd",
+    "sha256": "269a9ce1aec2eaa21a55e5ac2c9cbb52d5b327ba25a933789f22cfd033028ddd",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/validate_coverage_checkpoint.py"
+  },
+  "codex_coding/src/v0.1.20.62/validate_management_candidate.py": {
+    "historical_profile_hash": "0d40b92805eda306ecdd4e829aa08a39eac231b3d40aa324ebfbb9fec7ca01a2",
+    "sha256": "0d40b92805eda306ecdd4e829aa08a39eac231b3d40aa324ebfbb9fec7ca01a2",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/validate_management_candidate.py"
+  },
+  "codex_coding/src/v0.1.20.62/validate_toolmind_branch_v2.py": {
+    "historical_profile_hash": "038afbcd8a24745699bd9e1253342da807a5caff39d9835fd7867ccbaf610ea0",
+    "sha256": "038afbcd8a24745699bd9e1253342da807a5caff39d9835fd7867ccbaf610ea0",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/validate_toolmind_branch_v2.py"
+  },
+  "codex_coding/src/v0.1.20.62/validate_toolmind_branch_workload.py": {
+    "historical_profile_hash": "971ecc89dff805838eb987298a185f3bdd36db7616714d124bf52744fc112a71",
+    "sha256": "971ecc89dff805838eb987298a185f3bdd36db7616714d124bf52744fc112a71",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/validate_toolmind_branch_workload.py"
+  },
+  "codex_coding/src/v0.1.20.62/verify_factor_cost_reclaim.py": {
+    "historical_profile_hash": "2fc6c369448e9930b57349bbef370a89e162dc94a644b7272efe68ff94934193",
+    "sha256": "2fc6c369448e9930b57349bbef370a89e162dc94a644b7272efe68ff94934193",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/verify_factor_cost_reclaim.py"
+  },
+  "codex_coding/src/v0.1.20.62/verify_factor_zero_diagnostic.py": {
+    "historical_profile_hash": "4f4b4d8ab9d3b36017f4e36a9cd9e0558c3866882576842ce6439a6ac47d9929",
+    "sha256": "4f4b4d8ab9d3b36017f4e36a9cd9e0558c3866882576842ce6439a6ac47d9929",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/verify_factor_zero_diagnostic.py"
+  },
+  "codex_coding/src/v0.1.20.62/verify_linear_execution.py": {
+    "historical_profile_hash": "72fa4e531c372f7d89fad13abea1b08fb8ab5d5b775081bbf1a1da709558c5fc",
+    "sha256": "72fa4e531c372f7d89fad13abea1b08fb8ab5d5b775081bbf1a1da709558c5fc",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/verify_linear_execution.py"
+  },
+  "codex_coding/src/v0.1.20.62/verify_linear_state_prior.py": {
+    "historical_profile_hash": "d0f8f11756eac7df6f250a2de14562bf24e12b7e480d03b84d0b1893104b34d3",
+    "sha256": "d0f8f11756eac7df6f250a2de14562bf24e12b7e480d03b84d0b1893104b34d3",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/verify_linear_state_prior.py"
+  },
+  "codex_coding/src/v0.1.20.62/verify_real_reclaim_local.py": {
+    "historical_profile_hash": "4455d8e6e37be4916dd2a939e92e96cbba50752453a9ace1c3a3a064e8a32d10",
+    "sha256": "4455d8e6e37be4916dd2a939e92e96cbba50752453a9ace1c3a3a064e8a32d10",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/verify_real_reclaim_local.py"
+  },
+  "codex_coding/src/v0.1.20.62/verify_reclaim_transaction.py": {
+    "historical_profile_hash": "81b2dc8f640de6d94bb6cd8ff039dc2fb7aa7756888e8b9e84f541e5f0be7134",
+    "sha256": "81b2dc8f640de6d94bb6cd8ff039dc2fb7aa7756888e8b9e84f541e5f0be7134",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/verify_reclaim_transaction.py"
+  },
+  "codex_coding/src/v0.1.20.62/verify_shared_pool.py": {
+    "historical_profile_hash": "1b89e3bfee4cdea5fe0398382c73f6c0ae98bf39216e3733e8f4072975279a69",
+    "sha256": "1b89e3bfee4cdea5fe0398382c73f6c0ae98bf39216e3733e8f4072975279a69",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/verify_shared_pool.py"
+  },
+  "codex_coding/src/v0.1.20.62/verify_shared_pool_gpu.py": {
+    "historical_profile_hash": "e63dfefba069026a6655983d3bce2948eb9b4ebe60eac87d85667391ea3a13b0",
+    "sha256": "e63dfefba069026a6655983d3bce2948eb9b4ebe60eac87d85667391ea3a13b0",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/verify_shared_pool_gpu.py"
+  },
+  "codex_coding/src/v0.1.20.62/verify_spc_backpointer.py": {
+    "historical_profile_hash": "914c291b626cfa2cea2239089e33290c729835701ad2d7ede9e889a743b52206",
+    "sha256": "914c291b626cfa2cea2239089e33290c729835701ad2d7ede9e889a743b52206",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/verify_spc_backpointer.py"
+  },
+  "codex_coding/src/v0.1.20.62/verify_spc_dynamic_cap.py": {
+    "historical_profile_hash": "2d0ab1924d180f5e6c627d102a206e9658b6f637056ef9184b8f54ee4b9cac13",
+    "sha256": "2d0ab1924d180f5e6c627d102a206e9658b6f637056ef9184b8f54ee4b9cac13",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/verify_spc_dynamic_cap.py"
+  },
+  "codex_coding/src/v0.1.20.62/verify_spc_dynamic_cap_online.py": {
+    "historical_profile_hash": "16dc60badd674a664e86cd5a4071bffb534eadcb10463923beeecbfaf044e98b",
+    "sha256": "16dc60badd674a664e86cd5a4071bffb534eadcb10463923beeecbfaf044e98b",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/verify_spc_dynamic_cap_online.py"
+  },
+  "codex_coding/src/v0.1.20.62/verify_spc_relax_linear.py": {
+    "historical_profile_hash": "d1fc524466d4dac559efcdd8ef4c9ab5fc709d4a2eee58f348f0a735c5027027",
+    "sha256": "d1fc524466d4dac559efcdd8ef4c9ab5fc709d4a2eee58f348f0a735c5027027",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/verify_spc_relax_linear.py"
+  },
+  "codex_coding/src/v0.1.20.62/verify_tree_factor_zero.py": {
+    "historical_profile_hash": "db79cef0769b8d09fd2fae2fca6469aed14ae558ec138bfbea9d87a5b48f6605",
+    "sha256": "db79cef0769b8d09fd2fae2fca6469aed14ae558ec138bfbea9d87a5b48f6605",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/verify_tree_factor_zero.py"
+  },
+  "codex_coding/src/v0.1.20.62/whole_common_fastpath.py": {
+    "historical_profile_hash": "c02eea0657a1c26adf720b12dde7239938de194c1299fb5aff2a835850182542",
+    "sha256": "c02eea0657a1c26adf720b12dde7239938de194c1299fb5aff2a835850182542",
+    "source": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/snapshot_phase_measure_20261019/sources/codex_coding/src/v0.1.20.62/whole_common_fastpath.py"
+  }
+}

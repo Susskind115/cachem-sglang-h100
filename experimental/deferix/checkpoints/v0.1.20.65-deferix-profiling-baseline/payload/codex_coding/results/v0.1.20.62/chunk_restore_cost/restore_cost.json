@@ -1,0 +1,58 @@
+{
+  "schema_version": 1,
+  "segment_tokens": 8192,
+  "max_restore_tokens": 16384,
+  "restore_buckets": [
+    16,
+    32,
+    64,
+    128,
+    256,
+    512,
+    1024,
+    2048,
+    4096,
+    8192
+  ],
+  "physical_state_ms": 0.06348799914121628,
+  "chain_ms": {
+    "16": 0.22015999257564545,
+    "32": 0.24883200228214264,
+    "64": 0.3107839971780777,
+    "128": 0.4505600035190582,
+    "256": 0.7096319794654846,
+    "512": 1.2349439859390259,
+    "1024": 2.279423952102661,
+    "2048": 4.3775999546051025,
+    "4096": 8.642560005187988,
+    "8192": 16.68812847137451,
+    "8192,16": 16.82175922393799,
+    "8192,32": 16.854527473449707,
+    "8192,64": 16.910847663879395,
+    "8192,128": 17.061887741088867,
+    "8192,256": 17.302528381347656,
+    "8192,512": 17.8222074508667,
+    "8192,1024": 18.91276741027832,
+    "8192,2048": 20.85683250427246,
+    "8192,4096": 25.00915241241455,
+    "8192,8192": 32.78131294250488
+  },
+  "provenance": {
+    "model_geometry": "Qwen3.5-35B-A3B TP4 single rank surrogate",
+    "gpu": "4",
+    "device": "NVIDIA A100-SXM4-80GB",
+    "layers": 30,
+    "heads_v": 8,
+    "head_dim": 128,
+    "capacity_tokens": 32768,
+    "seed": 62062,
+    "measurement": "Whole chain restore including metadata uploads, alias handling, submission gaps, and ONE final transfer; CUDA-event milliseconds.",
+    "repetitions": 30,
+    "graph_count": 10,
+    "source_hashes": {
+      "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/calibrate_chunk_restore.py": "a874617d9a69a8aad2b3fd888eedebd9a717f54bd9dbf7d0fa3f0864cd564363",
+      "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/long_token_restore.py": "6a806de98c9cc4e9963aacded9fe4adbed74899ab78a1bad190781d8a86285e8",
+      "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/factor_restore_segments.py": "c398f4012688a2867a69363bffdd1533287017b47c1d4b7dc0572bab967b8bf4"
+    }
+  }
+}

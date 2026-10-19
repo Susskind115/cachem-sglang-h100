@@ -1,0 +1,65 @@
+{
+  "status": "complete",
+  "diagnostic": true,
+  "plain_baseline": false,
+  "shared_state_budget_receipts_verified": true,
+  "measured_budget_receipts": [
+    {
+      "rank": 0,
+      "state_planner_budget": 272,
+      "accepted_results": 48
+    },
+    {
+      "rank": 1,
+      "state_planner_budget": 272,
+      "accepted_results": 48
+    },
+    {
+      "rank": 2,
+      "state_planner_budget": 272,
+      "accepted_results": 48
+    },
+    {
+      "rank": 3,
+      "state_planner_budget": 272,
+      "accepted_results": 48
+    }
+  ],
+  "completed": [
+    {
+      "repeat": 1,
+      "metrics": {
+        "requests": 132,
+        "ttft_ms": {
+          "n": 132,
+          "mean": 151.73047047574073,
+          "p50": 120.53752830252051,
+          "p99": 548.0802762322128,
+          "max": 713.9089060947299
+        },
+        "completion_window_s": 17.706075420137495,
+        "completion_rps": 7.455068210647832,
+        "slo_ms": 500,
+        "slo_passed": 129,
+        "slo_goodput_rps": 7.285634842224018,
+        "active_tokens": {
+          "n": 132,
+          "mean": 582.4166666666666,
+          "p50": 64.0,
+          "p99": 8222,
+          "max": 9523
+        },
+        "active_token_total": 76879,
+        "prompt_token_total": 791129,
+        "cached_token_total": 714250,
+        "send_lag_ms": {
+          "n": 132,
+          "mean": 0.967712934199184,
+          "p50": 0.9209664905376336,
+          "p99": 3.620297279940843,
+          "max": 4.995382918276725
+        }
+      }
+    }
+  ]
+}

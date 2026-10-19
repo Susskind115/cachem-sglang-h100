@@ -1,0 +1,268 @@
+"""Scope-local coverage owners, maintained only across proven withdrawals.
+
+Fresh tree facts remain the validity authority. The transaction's topology
+receipt proves structure; native immutable record values prove identity.
+"""
+
+from bisect import bisect_left
+from dataclasses import dataclass, field
+
+
+def materialize_valuation_matches(context):
+    """Return a real tuple, resolving only this capture's proven coverage.
+
+    Summary contexts expire on the next capture or scope boundary. Diagnostics
+    needing full matches must call this while the context is still current.
+    Ordinary contexts keep their existing tuple and need no local proof.
+    """
+    matches = context["matches"]
+    if matches is not None:
+        return matches
+    source = context.get("_matches_source")
+    if source is None:
+        raise RuntimeError("valuation matches source expired")
+    matches = source.materialize()
+    context["matches"] = matches
+    context.pop("_matches_source", None)
+    return matches
+
+
+@dataclass
+class LocalGroupCoverage:
+    prefix: tuple
+    depths: dict
+    owners: dict = field(default_factory=dict)
+    levels: list = field(default_factory=list)
+    matches: tuple | None = None
+
+    def __post_init__(self):
+        for group, depth in self.depths.items():
+            self.owners.setdefault(depth, set()).add(group)
+        self.levels = sorted(self.owners)
+
+    def summary(self, indices):
+        if not self.levels:
+            return 0, 0, 0, None
+        maximum = self.levels[-1]
+        owners = self.owners[maximum]
+        winner = indices[next(iter(owners))] if len(owners) == 1 else None
+        second = self.levels[-2] if len(self.levels) > 1 else 0
+        return maximum, len(owners), second, winner
+
+    def delete(self, deleted):
+        if not deleted:
+            return
+        self.matches = None
+        for group in deleted:
+            depth = self.depths.pop(group)
+            owners = self.owners[depth]
+            owners.remove(group)
+            if not owners:
+                del self.owners[depth]
+                self.levels.pop(bisect_left(self.levels, depth))
+
+
+class ValuationMatchesSource:
+    """One capture's source, sharing invalidation with shallow context copies."""
+
+    def __init__(self, value, order, stats):
+        self.value, self.order, self.stats = value, order, stats
+
+    def release(self):
+        self.value = self.order = self.stats = None
+
+    def __deepcopy__(self, memo):
+        # A copied diagnostic must not clone mutable proof or extend its lease.
+        return self
+
+    def materialize(self):
+        if self.value is None:
+            raise RuntimeError("valuation matches source expired")
+        try:
+            if self.value.matches is None:
+                self.value.matches = tuple(self.value.depths[group] for group in self.order)
+                self.stats["reclaim_local_matches_materializations"] += 1
+                self.stats["reclaim_local_matches_record_scans"] += len(self.order)
+            return self.value.matches
+        finally:
+            self.release()
+
+
+class ReclaimLocalCoverage:
+    def __init__(self):
+        self.records = {}
+        self.groups = {}
+        self.indices = {}
+        self.order = ()
+        self.transaction = None
+        self.topology = None
+        self.retain_geometry = False
+        self.validation_token = None
+
+    def clear(self):
+        # A shared proof can still be owned by the cold consumer.
+        self.records = {}
+        self.groups.clear()
+        self.indices.clear()
+        self.order = ()
+        self.transaction = self.topology = None
+        self.retain_geometry = False
+        self.validation_token = None
+
+    def _fallback(self, stats, reason):
+        stats["reclaim_local_fallbacks"] += 1
+        stats["reclaim_local_fallback_" + reason] += 1
+        self.clear()
+
+    def prepare(self, adapter, records, real_records, facts):
+        """Validate current records, then prove stable survivors across captures.
+
+        Native transaction facts prove current edges even when their containers
+        are reconstructed. Compare topology contents as well as the current
+        reuse receipt, so an intervening full capture cannot conceal a change.
+        Unsupported stores use the unmodified full capture path.
+        """
+        from reclaim_tree_facts import TransactionTreeFacts
+        from tree_factor_facts import TreeFactorFacts
+
+        stats = adapter._stats
+        for name in ("builds", "hits", "deletions", "fallbacks", "record_checks",
+                     "deletion_updates", "geometry_record_scans",
+                     "geometry_record_scans_avoided", "summary_record_scans",
+                     "summary_record_scans_avoided", "matches_materializations",
+                     "matches_record_scans"):
+            stats.setdefault("reclaim_local_" + name, 0)
+        transaction = getattr(adapter.store, "_reclaim_tree_facts", None)
+        reuse = adapter._reclaim_reuse
+        shared = reuse is not None and reuse.active and reuse.shared_validation
+        if (type(facts) is not TreeFactorFacts
+                or type(transaction) is not TransactionTreeFacts
+                or transaction._topology is None):
+            if shared:
+                stats["reclaim_shared_local_fallback_missing_proof"] += 1
+            self._fallback(stats, "missing_proof")
+            return False
+        topology = transaction._topology
+        validation = reuse.validation if shared else None
+        if (validation is not None and validation.transaction is transaction
+                and validation.topology is topology):
+            current = validation.records
+            stats["reclaim_shared_local_reuses"] += 1
+            stats["reclaim_shared_local_record_checks_avoided"] += len(current)
+        else:
+            validation = None
+            if shared:
+                stats["reclaim_shared_local_fallback_missing_proof"] += 1
+            current = {}
+            for frozen, record in zip(records, real_records):
+                stats["reclaim_local_record_checks"] += 1
+                fact = facts._record(record)
+                start = getattr(record, "span_start", None)
+                stop = getattr(record, "span_stop", None)
+                if (fact is None or not fact.valid or type(start) is not int
+                        or type(stop) is not int or type(frozen.tokens) is not tuple):
+                    self._fallback(stats, "record_proof")
+                    return False
+                current[frozen.group] = (record, frozen, start, stop, record.tree,
+                                         record.node, fact.edge)
+
+        reason = None
+        previous_token = self.validation_token
+        if self.topology is not None:
+            previous = self.topology
+            if shared:
+                # The builder preserves both tuples on pure topology reuse.
+                # A full rebuild creates a new partition even if the next
+                # capture reports reuse again. Keep strong refs, never ids.
+                partition_changed = (previous.nodes is not topology.nodes
+                                     or previous.edges is not topology.edges)
+                if not partition_changed:
+                    stats["reclaim_shared_local_partition_reuses"] += 1
+                    stats["reclaim_shared_local_topology_node_visits_avoided"] += len(previous.nodes)
+                    # Structural size only; the old edge equality could already
+                    # use the same tuple's identity without visiting its edges.
+                    stats["reclaim_shared_local_partition_edges_reused"] += len(previous.edges)
+            if (self.transaction is not transaction or not transaction._reused
+                    or previous.store is not topology.store
+                    or previous.tree is not topology.tree or previous.core is not topology.core
+                    or previous.namespace != topology.namespace
+                    or (partition_changed if shared else (
+                        len(previous.nodes) != len(topology.nodes)
+                        or any(a is not b for a, b in zip(previous.nodes, topology.nodes))
+                        or previous.edges != topology.edges))):
+                reason = "structure_changed"
+            else:
+                for group, item in current.items():
+                    if shared:
+                        stats["reclaim_shared_local_stability_record_checks"] += 1
+                    old = self.records.get(group)
+                    if old is None:
+                        reason = "record_added"
+                        break
+                    record, frozen, start, stop, tree, node, edge = item
+                    old_record, old_frozen, old_start, old_stop, old_tree, old_node, old_edge = old
+                    if (old_record is not record or old_frozen.tokens is not frozen.tokens
+                            or old_frozen.generation != frozen.generation
+                            or old_frozen.namespace != frozen.namespace
+                            or old_frozen.binding != frozen.binding
+                            or old_start != start or old_stop != stop
+                            or old_tree is not tree or old_node is not node or old_edge != edge):
+                        reason = "record_changed"
+                        break
+        self.retain_geometry = self.topology is not None and reason is None
+        if validation is not None:
+            validation.previous_token = previous_token
+            validation.local_checked = True
+            validation.stable = self.retain_geometry
+        if reason is not None:
+            self._fallback(stats, reason)
+        deleted = self.records.keys() - current.keys()
+        stats["reclaim_local_deletions"] += len(deleted)
+        live = {group: prefix for group, prefix, _ in adapter._demand}
+        if self.retain_geometry:
+            # Keep the ordinary cache valid after scope exit without copying
+            # all surviving group/record pairs on every deletion capture.
+            for group, value in self.groups.items():
+                removed = deleted if group in live else value.depths.keys()
+                for record_group in removed:
+                    adapter._geometry.pop((group, record_group), None)
+        self.groups = {group: value for group, value in self.groups.items()
+                       if group in live and value.prefix is live[group]}
+        for value in self.groups.values():
+            value.delete(deleted)
+            stats["reclaim_local_deletion_updates"] += len(deleted)
+        self.records = current
+        self.order = tuple(record.group for record in records)
+        self.indices = {group: index for index, group in enumerate(self.order)}
+        self.transaction, self.topology = transaction, topology
+        self.validation_token = validation.token if validation is not None else None
+        return True
+
+    def get(self, adapter, group, prefix):
+        value = self.groups.get(group)
+        if value is None or value.prefix is not prefix:
+            return None
+        stats = adapter._stats
+        stats["reclaim_local_hits"] += 1
+        stats["reclaim_local_geometry_record_scans_avoided"] += len(self.order)
+        stats["reclaim_local_summary_record_scans_avoided"] += len(self.order)
+        return value
+
+    def build(self, adapter, group, prefix, matches):
+        value = LocalGroupCoverage(prefix, dict(zip(self.order, matches)))
+        self.groups[group] = value
+        stats = adapter._stats
+        stats["reclaim_local_builds"] += 1
+        stats["reclaim_local_summary_record_scans"] += len(self.order)
+        if adapter._capture_valuation_context and not adapter._reclaim_reuse.cold_summary:
+            value.matches = tuple(matches)
+            stats["reclaim_local_matches_materializations"] += 1
+            stats["reclaim_local_matches_record_scans"] += len(self.order)
+        return value
+
+    def ordered_matches(self, adapter, value):
+        if value.matches is None:
+            value.matches = tuple(value.depths[group] for group in self.order)
+            adapter._stats["reclaim_local_matches_materializations"] += 1
+            adapter._stats["reclaim_local_matches_record_scans"] += len(self.order)
+        return value.matches

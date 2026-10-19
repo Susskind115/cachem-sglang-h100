@@ -1,0 +1,250 @@
+"""Bounded cold-tail value for reclamation, without adding planner demand rows."""
+
+from bisect import bisect_right
+from collections import Counter
+import math
+import os
+import time
+
+from factor_reclaim_value import FactorReclaimValueAdapter
+
+
+class ColdTailValueAdapter(FactorReclaimValueAdapter):
+    def __init__(self, store, *, cold_enabled=None, cold_strength=None, **kwargs):
+        super().__init__(store, **kwargs)
+        mode = os.environ.get("DEFERIX_COLD_TAIL_MODE", "off")
+        if cold_enabled is None:
+            if mode not in ("off", "on"):
+                raise ValueError("Cold-tail mode must be off or on")
+            cold_enabled = mode == "on"
+        if type(cold_enabled) is not bool:
+            raise ValueError("Cold-tail enabled must be boolean")
+        if cold_strength is None:
+            cold_strength = float(os.environ.get("DEFERIX_COLD_TAIL_STRENGTH", "1"))
+        if (isinstance(cold_strength, bool) or not isinstance(cold_strength, (int, float))
+                or not math.isfinite(cold_strength) or cold_strength < 0):
+            raise ValueError("Cold-tail strength must be finite and nonnegative")
+        if cold_enabled and self.demand_config.mode != "frequency":
+            raise ValueError("Cold-tail experiment requires frequency demand")
+        self.cold_enabled, self.cold_strength = cold_enabled, float(cold_strength)
+        self._capture_valuation_context = self._allow_empty_demand = bool(cold_enabled and cold_strength)
+        self._cold_entries = {}
+        self._cold_results = {}
+        self._cold_stats = Counter()
+        self._reclaim_cold_inputs = None
+
+    def cold_reuse_scope(self):
+        """Reuse cold preparation inputs within one reclaim transaction only."""
+        from reclaim_cold_inputs import ReclaimColdInputs
+
+        if self._reclaim_cold_inputs is None:
+            self._reclaim_cold_inputs = ReclaimColdInputs()
+        return self._reclaim_cold_inputs.scope(self)
+
+    def clear(self):
+        super().clear()
+        self._cold_entries.clear()
+        self._cold_results.clear()
+        self._cold_stats.clear()
+        if self._reclaim_cold_inputs is not None:
+            self._reclaim_cold_inputs.clear()
+
+    def refresh(self):
+        changed = super().refresh()
+        if not changed:
+            return False
+        self._cold_entries.clear()
+        self._cold_results.clear()
+        if not self._capture_valuation_context or self.snapshot.reason:
+            if self._reclaim_cold_inputs is not None:
+                self._reclaim_cold_inputs.clear()
+            return True
+        started = time.perf_counter()
+        reuse = self._reclaim_cold_inputs
+        try:
+            if reuse is not None and reuse.active:
+                reuse.prepare(self)
+            else:
+                for group, context in self._valuation_contexts.items():
+                    self._prepare_cold_group(group, context)
+        except BaseException:
+            # The parent published its snapshot before cold preparation. Block
+            # partial scores and force an unchanged-input retry to recapture.
+            self.coverage_changed()
+            self._cold_entries.clear()
+            self._cold_results.clear()
+            if reuse is not None:
+                reuse.clear()
+            if self._reclaim_reuse is not None:
+                self._reclaim_reuse.clear()
+            self._valuation_contexts.clear()
+            raise
+        self._cold_stats["prepare_ms"] += (time.perf_counter() - started) * 1000
+        self._cold_stats["prepared_snapshots"] += 1
+        self._cold_stats["prepared_entries"] += sum(map(len, self._cold_entries.values()))
+        return True
+
+    @staticmethod
+    def _cold_coverage(matches):
+        best = max(matches)
+        winners = matches.count(best)
+        second = max((depth for depth in matches if depth < best), default=0)
+        return best, winners, second
+
+    def _cold_context_coverage(self, context):
+        """Use only a summary proven by this capture; preserve full fallback."""
+        summary = context.get("coverage_summary")
+        if summary is not None:
+            count = context["record_count"]
+            self._cold_stats["reclaim_cold_summary_hits"] += 1
+            self._cold_stats["reclaim_cold_summary_record_scans_avoided"] += count
+            return summary[:3], count
+        if context.get("_cold_summary_requested"):
+            self._cold_stats["reclaim_cold_summary_fallbacks"] += 1
+            reason = "empty" if not context["prefix"] or not context["matches"] else "missing_proof"
+            self._cold_stats["reclaim_cold_summary_fallback_" + reason] += 1
+        matches = context["matches"]
+        count = len(matches)
+        if not context["prefix"] or not count:
+            return None, count
+        return self._cold_coverage(matches), count
+
+    def _prepare_cold_group(self, group, context, retain=None):
+        # Reuse the existing group/record geometry and READY identities. Top-two
+        # matches give the alternative prefix in O(1) for each potential victim.
+        matches = context["matches"]
+        prefix, demand = context["prefix"], context["demand"]
+        if context.get("_cold_summary_requested"):
+            summary, record_count = self._cold_context_coverage(context)
+            if not prefix or not record_count:
+                return
+            if matches is None:
+                from reclaim_local_coverage import materialize_valuation_matches
+                matches = materialize_valuation_matches(context)
+            best, winners, second = summary
+        else:
+            if not prefix or not matches:
+                return
+            best, winners, second = self._cold_coverage(matches)
+        observed = max((endpoint for (endpoint, _), count in demand.joint_counts
+                        if count > 0 and 0 < endpoint <= len(prefix)), default=0)
+        evidence = max(0.0, demand.observed_mass - getattr(demand, "seed_miss_mass", 0.0))
+        totals = [total for total, count in getattr(demand, "prompt_length_counts", ())
+                  if count > 0 and total > 0]
+        if not totals:
+            totals = [e + s for (e, s), count in demand.joint_counts if count > 0]
+        total = max(totals, default=0)
+        group_mass = self.cold_strength / (1.0 + evidence)
+        for index, matched in enumerate(matches):
+            frozen = self.snapshot.records[index]
+            record = self.store.records[frozen.group]
+            span_start = getattr(record, "span_start", None)
+            span_stop = getattr(record, "span_stop", None)
+            if (type(span_start) is not int or type(span_stop) is not int
+                    or not 0 <= span_start < span_stop <= len(frozen.tokens)):
+                continue
+            start = max(span_start, min(observed, matched))
+            stop = min(span_stop, matched)
+            if start >= stop:
+                continue
+            alternative = second if matched == best and winners == 1 else best
+            entry = dict(group=group, start=start, stop=stop, total=total,
+                         ready=context["ready"], alternative=alternative,
+                         evidence=evidence, group_mass=group_mass, group_length=len(prefix))
+            self._cold_entries.setdefault(index, []).append(entry)
+            if retain is not None:
+                retain(frozen.group, record, matched, entry)
+
+    def loss(self, record, keep_tokens):
+        empirical = super().loss(record, keep_tokens)
+        if type(keep_tokens) is not int:
+            return empirical
+        key = record.group, record.generation, keep_tokens
+        if empirical is None:
+            self._cold_results[key] = dict(empirical_ms=None, cold_ms=None, total_ms=None,
+                                           reason=self.last_reason, witnesses=[])
+            return None
+        cached = self._cold_results.get(key)
+        if cached is not None and (cached["total_ms"] is not None
+                                   or str(cached.get("reason") or "").startswith("cold_")):
+            self._cold_stats["cache_hits"] += 1
+            self.last_reason = cached["reason"]
+            return cached["total_ms"]
+        started = time.perf_counter()
+        witnesses, contributions = [], []
+        if self._capture_valuation_context:
+            for entry in self._cold_entries.get(self._indices[record.group], ()):
+                start, stop = max(entry["start"], keep_tokens), entry["stop"]
+                if start >= stop:
+                    continue
+                point = (start + stop + 1) // 2
+                ready = entry["ready"]
+                source_index = bisect_right(ready, point) - 1
+                source = ready[source_index] if source_index >= 0 else 0
+                alternative = min(point, max(entry["alternative"], keep_tokens))
+                weight = entry["group_mass"] * (stop - start) / entry["group_length"]
+                row = {name: entry[name] for name in ("group", "total", "evidence", "group_mass", "group_length")}
+                row.update(start=start, stop=stop, point=point, source=source,
+                           alternative=alternative, weight=weight, delta_ms=None, contribution_ms=0.0)
+                if source >= point or alternative >= point:
+                    row.update(status="already_covered", delta_ms=0.0)
+                elif entry["total"] < point:
+                    row["status"] = "missing_observed_total"
+                    self._cold_stats["unsupported_length"] += 1
+                else:
+                    before = self._service(self.snapshot.costs, entry["total"], point, source)
+                    after = self._service(self.snapshot.costs, entry["total"], alternative, source)
+                    self._cold_stats["service_queries"] += 2
+                    if before is None or after is None:
+                        row["status"] = "uncalibrated_cost"
+                        self._cold_stats["unsupported_cost"] += 1
+                    else:
+                        delta = max(0.0, after - before)
+                        contribution = weight * delta
+                        row.update(status="evaluated", before_ms=before, after_ms=after,
+                                   delta_ms=delta, contribution_ms=contribution)
+                        contributions.append(contribution)
+                witnesses.append(row)
+        if self.snapshot.demand_rows == 0 and (not witnesses or any(
+                row["status"] not in ("already_covered", "evaluated")
+                or row["total"] < row["point"] for row in witnesses)):
+            reason = "cold_empty_evidence_unavailable"
+            self._cold_results[key] = dict(empirical_ms=None, cold_ms=None, total_ms=None,
+                                           reason=reason, witnesses=witnesses)
+            self._cold_stats["loss_ms"] += (time.perf_counter() - started) * 1000
+            return self._reject(reason)
+        cold = math.fsum(contributions)
+        total = empirical + cold
+        self._cold_results[key] = dict(empirical_ms=empirical, cold_ms=cold,
+                                      total_ms=total, reason=None, witnesses=witnesses)
+        self._cold_stats["evaluations"] += 1
+        self._cold_stats["positive_adjustments"] += int(cold > 0)
+        self._cold_stats["loss_ms"] += (time.perf_counter() - started) * 1000
+        return total
+
+    def cached_loss_details(self, record, keep_tokens):
+        if type(keep_tokens) is not int:
+            return None
+        return self._cold_results.get((record.group, record.generation, keep_tokens))
+
+    def loss_details(self, record, keep_tokens):
+        self.loss(record, keep_tokens)
+        return self.cached_loss_details(record, keep_tokens)
+
+    def cold_report(self):
+        return dict(enabled=self.cold_enabled, strength=self.cold_strength,
+                    stats=dict(self._cold_stats), cached_scores=len(self._cold_results),
+                    interval_groups=sum(map(len, self._cold_entries.values())),
+                    estimator="one midpoint per unobserved owned tail and supporting group",
+                    mass="strength/(1+effective observed mass excluding seed miss) * tail_length/group_length",
+                    total_length="longest actually observed total in the frozen group snapshot",
+                    limitations=["Unobserved tail only, not arbitrary histogram holes",
+                                 "Single-point cost approximation; no exact future demand probability",
+                                 "Unsupported cold probes retain the empirical loss and record their reason"])
+
+    def report(self):
+        result = super().report()
+        result["cold_tail"] = self.cold_report()
+        if self._capture_valuation_context:
+            result["score_units"] = "empirical weighted ms plus bounded cold-tail weighted ms"
+        return result

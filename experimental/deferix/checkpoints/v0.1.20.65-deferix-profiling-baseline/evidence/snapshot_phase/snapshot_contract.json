@@ -1,0 +1,12 @@
+{
+  "configuration_sha256": "74e0e1481b9d4e14c80083ba4f9291eef8aac1e224ce983bedc7b1ca01498a01",
+  "shared_configuration_sha256": "e2f17356ed5a4947eb6c38dcc6ef3f1abfb06e199b3d7562d2dc887012f8840e",
+  "online_contract_sha256": "8d7f3390228765b576d4d4feadb85fe00a86316eaa5ace5cf04362813bfa39c7",
+  "reference_sha256": "c1b508a273acf1e54709d9a740cdf43772ccb47a7b64318f5b86f53343477209",
+  "arrival_sha256": "e614628ef3118aa6bcf56d6a3f5a51f5a0a3e9130e30fc63a93f80468d020a04",
+  "engine_patch_sha256": "b8f99dda98b45478b41b90ca9c4ee793590862e754141ac001c147991d0d821d",
+  "diagnostic": true,
+  "plain_baseline": false,
+  "requests": 132,
+  "rounds": 1
+}
