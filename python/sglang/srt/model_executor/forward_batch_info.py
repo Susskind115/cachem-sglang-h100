@@ -1001,6 +1001,12 @@ class ForwardBatch(ForwardBatchDeepSeekMHAMixin):
         queue_conv_ends: list[int] = []
         queue_checkpoint_sources: list[int] = []
         queue_groups: list[str] = []
+        convreplay_capture_policy = getattr(
+            model_runner.server_args, "convreplay_state_capture", "exact"
+        )
+        convreplay_chunk_size = int(
+            getattr(model_runner.server_args, "mamba_cache_chunk_size", 64)
+        )
         for request_row, req in enumerate(batch.reqs):
             endpoint, group = (getattr(batch, "convreplay_restore_tasks", None) or {}).get(req.rid, (None, None))
             convreplay_restore_endpoints.append(endpoint)
@@ -1040,7 +1046,11 @@ class ForwardBatch(ForwardBatchDeepSeekMHAMixin):
                         prefix_len
                         < boundary
                         < prefix_len + req.extend_range.length
-                        and boundary % 64 == 0
+                        and (
+                            boundary % 64 == 0
+                            if convreplay_capture_policy == "exact"
+                            else (boundary - prefix_len) % convreplay_chunk_size == 0
+                        )
                     )
                     queue_valid.append(valid)
                     queue_rows.append(len(convreplay_online_groups) - 1)

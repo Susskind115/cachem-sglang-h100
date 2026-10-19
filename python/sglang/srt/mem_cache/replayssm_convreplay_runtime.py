@@ -10,7 +10,7 @@ import os
 import contextlib
 from array import array
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import torch
 from sglang.srt.mem_cache.replayssm_convreplay_capture import (
@@ -31,15 +31,12 @@ from sglang.srt.mem_cache.convreplay_factor_transition import (
     FactorPlanTransition,
 )
 from sglang.srt.mem_cache.convreplay_unified_value import FactorRuntime, UnifiedRuntimeFamily
-from sglang.srt.mem_cache.replayssm_convreplay_conv_window import (
-    ReplaySSMConvReplayConvWindowPool,
-)
 from sglang.srt.mem_cache.replayssm_convreplay_hot_arena import (
-    ReplaySSMConvReplayHotArena,
     state_hot_frame_count,
 )
-from sglang.srt.mem_cache.replayssm_convreplay_hot_state_store import (
-    ReplaySSMConvReplayHotStateStore,
+from sglang.srt.mem_cache.replayssm_convreplay_shared_storage import (
+    ConvReplaySharedStorage,
+    SharedStorageConfig,
 )
 from sglang.srt.mem_cache.replayssm_convreplay_factor import (
     ReplaySSMConvReplayFactorDescriptor,
@@ -68,9 +65,6 @@ from sglang.srt.mem_cache.base_prefix_cache import (
 from sglang.srt.mem_cache.replayssm_prefix_runtime import (
     ReplaySSMCompatibilityKey,
     ReplaySSMPrefixStateBinding,
-)
-from sglang.srt.mem_cache.replayssm_prefix_replica import (
-    ReplaySSMStateReplicaPool,
 )
 from sglang.srt.model_executor.gdn_convreplay_restore_graph import (
     ReplaySSMConvReplayRestoreGraphLibrary,
@@ -493,6 +487,9 @@ class ReplaySSMConvReplayRuntimeManager:
         self.restored_requests = 0
         self._staging_warmed = False
         self.shared_factor_pool = None
+        self.shared_storage = None
+        self._full_factor_shared_budget = 0
+        self._full_factor_space_reclaimer = None
         self.hot_arena = None
         self.conv_window_pool = None
         self.install_graph_state = None
@@ -608,16 +605,6 @@ class ReplaySSMConvReplayRuntimeManager:
                 conv_window=int(conv_window),
                 beta_dtype=torch.float32,
             )
-            self.conv_window_pool = ReplaySSMConvReplayConvWindowPool(
-                capacity=int(
-                    server_args.convreplay_materialized_state_capacity
-                ),
-                layers=int(layers),
-                conv_dim=int(conv_dim),
-                conv_window=int(conv_window),
-                dtype=cache.conv[0].dtype,
-                device=cache.temporal.device,
-            )
             hot_frame_capacity = (
                 int(server_args.convreplay_factor_pool_pages)
                 + state_hot_frame_count(spec)
@@ -628,33 +615,33 @@ class ReplaySSMConvReplayRuntimeManager:
                 server_args, "convreplay_full_factor_token_capacity", 0
             ))
             self._full_factor_token_capacity = full_factor_capacity
+            shared_budget = int(getattr(
+                server_args, "convreplay_full_factor_shared_budget", 0
+            ))
+            self._full_factor_shared_budget = shared_budget
             if bounded_budget is not None and not full_factor_capacity:
                 hot_frame_capacity = bounded_budget * state_hot_frame_count(spec)
-            self.hot_arena = ReplaySSMConvReplayHotArena(
-                frame_capacity=hot_frame_capacity,
-                spec=spec,
-                device=cache.temporal.device,
-                protected_state_slots=0 if bounded_budget is not None and not full_factor_capacity else int(
-                    server_args.convreplay_materialized_state_capacity
+            if shared_budget:
+                hot_frame_capacity = shared_budget * state_hot_frame_count(spec)
+            self.shared_storage = ConvReplaySharedStorage(
+                SharedStorageConfig(
+                    frame_capacity=hot_frame_capacity,
+                    state_capacity=int(server_args.convreplay_materialized_state_capacity),
+                    factor_page_capacity=int(server_args.convreplay_factor_pool_pages),
+                    protected_state_slots=0 if shared_budget or (
+                        bounded_budget is not None and not full_factor_capacity
+                    ) else int(server_args.convreplay_materialized_state_capacity),
                 ),
-            )
-            self.shared_factor_pool = ReplaySSMConvReplayPhysicalFactorPool(
-                page_capacity=int(server_args.convreplay_factor_pool_pages),
                 spec=spec,
-                device=cache.temporal.device,
-                conv_window_pool=self.conv_window_pool,
-                hot_arena=self.hot_arena,
-            )
-            self.hot_state_store = ReplaySSMConvReplayHotStateStore(
-                arena=self.hot_arena,
-                windows=self.conv_window_pool,
-            )
-            self.materialized_state_pool = ReplaySSMStateReplicaPool(
-                capacity=self.hot_state_store.state_capacity,
                 active_temporal=cache.temporal,
                 active_conv=cache.conv,
-                shared_store=self.hot_state_store,
             )
+            # Keep the typed interfaces and graph addresses shared by all callers.
+            self.hot_arena = self.shared_storage.arena
+            self.conv_window_pool = self.shared_storage.windows
+            self.shared_factor_pool = self.shared_storage.factors
+            self.hot_state_store = self.shared_storage.state_store
+            self.materialized_state_pool = self.shared_storage.states
             if getattr(server_args, "enable_convreplay_transfer_graph", False):
                 from sglang.srt.model_executor.convreplay_transfer_graph import ConvReplayTransferGraph
 
@@ -1383,6 +1370,23 @@ class ReplaySSMConvReplayRuntimeManager:
         planner.async_stats["main_ms"] += (time.perf_counter()-started)*1000
 
     def _apply_online_envelope(self, envelope, *, evidence=None, planner_cpu_ms=0.0):
+        normalized_plans = []
+        for plan in envelope.plans:
+            bindings = []
+            for binding in plan.state_bindings:
+                if binding.actual is not None and binding.actual % 64:
+                    if (plan.group_id, binding.actual) not in self._state_replica_refs:
+                        # The async result observed b, but b disappeared before
+                        # application. Revert this cell to a capture candidate.
+                        bindings.append(replace(binding, actual=None))
+                        continue
+                bindings.append(binding)
+            normalized_plans.append(
+                plan if tuple(bindings) == plan.state_bindings
+                else replace(plan, state_bindings=tuple(bindings))
+            )
+        if tuple(normalized_plans) != envelope.plans:
+            envelope = replace(envelope, plans=tuple(normalized_plans))
         self._runtime_plan_catalog.apply(envelope)
         transition = self._get_state_transition()
         if transition is not None:
@@ -1395,7 +1399,13 @@ class ReplaySSMConvReplayRuntimeManager:
                 if family is None or family.family_id != plan.group_id:
                     raise ValueError("State plan has no matching content family")
                 tokens = family.planning_prefix or family.common_prefix
-                for boundary in plan.selected_lattice_states:
+                bindings = {
+                    binding.candidate: binding.actual
+                    for binding in plan.state_bindings
+                    if binding.actual is not None
+                }
+                for candidate in plan.selected_lattice_states:
+                    boundary = bindings.get(candidate, candidate)
                     if 0 < boundary <= len(tokens):
                         desired[(plan.group_id, boundary)] = _token_prefix_identity(
                             tokens[:boundary]
@@ -1480,12 +1490,16 @@ class ReplaySSMConvReplayRuntimeManager:
         if self._state_transition is None:
             self._state_transition = StatePlanTransition(
                 self.materialized_state_pool,
-                self._online_planner.budget_state_equivalents,
+                getattr(self, "_full_factor_shared_budget", 0)
+                or self._online_planner.budget_state_equivalents,
                 detach=self._detach_state_install,
                 release=self._release_state_install,
-                # Continuous coverage has its own page quota in the same arena.
-                # Do not subtract that quota from the bounded State-only plan.
-                extra_units=(lambda: 0) if getattr(self, "_full_factor_token_capacity", 0)
+                # Fixed Full quotas exclude Factors from the State-only budget.
+                # Shared mode charges both representations against the total.
+                extra_units=(lambda: 0) if (
+                    getattr(self, "_full_factor_token_capacity", 0)
+                    and not getattr(self, "_full_factor_shared_budget", 0)
+                )
                 else self._factor_resource_units,
                 waiting_groups=lambda: (
                     self._factor_transition.pending_groups()
@@ -1496,11 +1510,7 @@ class ReplaySSMConvReplayRuntimeManager:
                     not self._factor_transition
                     or not self._factor_transition.uses_source(ticket.route)
                 ),
-                reclaim=lambda: (
-                    self._factor_transition.settle(pressure=True)
-                    if self._factor_transition
-                    else None
-                ),
+                reclaim=self._reclaim_state_capacity,
             )
             if self._online_planner.enable_factors:
                 self._factor_transition = FactorPlanTransition(
@@ -1526,9 +1536,22 @@ class ReplaySSMConvReplayRuntimeManager:
             (group, endpoint, ticket.ref.generation)
         )
 
+    def _reclaim_state_capacity(self):
+        if getattr(self, "_full_factor_shared_budget", 0):
+            reclaim = getattr(self, "_full_factor_space_reclaimer", None)
+            if reclaim is not None:
+                reclaim()
+        elif self._factor_transition:
+            self._factor_transition.settle(pressure=True)
+
     def _factor_resource_units(self):
         pool = getattr(self, "shared_factor_pool", None)
-        return 0 if pool is None else (pool.page_capacity - pool.available_pages) / 8
+        if pool is None:
+            return 0
+        frames = self.hot_arena.state_frames if getattr(
+            self, "_full_factor_shared_budget", 0
+        ) else 8
+        return (pool.page_capacity - pool.available_pages) / frames
 
     def _detach_factor_install(self, route, record):
         self._factor_binding_waiters.discard(route)
@@ -1691,14 +1714,24 @@ class ReplaySSMConvReplayRuntimeManager:
             self._state_transition.settle()
 
     def prepare_state_only_batch(self, requests):
+        probe = getattr(self, "_state_capture_probe", None)
+        if probe is not None:
+            probe.begin_batch(requests)
         transition = self._get_state_transition()
+        if probe is not None:
+            probe.set_transition(transition)
         if transition is None:
             return
         args = self.model_runner.server_args
         kmax = int(getattr(args, "convreplay_multi_state_capture_kmax", 0))
         chunk = int(getattr(args, "mamba_cache_chunk_size", 64))
+        capture_policy = getattr(args, "convreplay_state_capture", "exact")
+        if probe is not None:
+            probe.configure(chunk, kmax, capture_policy, transition)
         used = 0
         for request in requests:
+            if probe is not None:
+                probe.enter_request(request)
             custom = request.sampling_params.custom_params
             if not isinstance(custom, dict):
                 custom = {}
@@ -1711,6 +1744,8 @@ class ReplaySSMConvReplayRuntimeManager:
             ):
                 custom.pop(name, None)
             if custom.get("convreplay_disable_online_observation"):
+                if probe is not None:
+                    probe.disabled(request)
                 continue
             prefix = len(request.prefix_indices)
             end = prefix + request.extend_range.length
@@ -1724,21 +1759,79 @@ class ReplaySSMConvReplayRuntimeManager:
                 for g in self._runtime_plan_catalog.plans
                 if g.startswith("online-frontier-")
             )
+            if probe is not None:
+                probe.request(request, prefix, end, len(tokens), groups, custom, event,
+                              self._runtime_plan_catalog.plans, transition)
             legacy_used = False
-            for route, identity in sorted(transition.desired.items()):
+            for route, identity in tuple(sorted(transition.desired.items())):
                 group, boundary = route
-                if group not in groups or not prefix <= boundary <= min(
+                observation = probe.route(route, used, legacy_used) if probe is not None else None
+                if group not in groups:
+                    if observation is not None:
+                        probe.finish(observation, "GROUP")
+                    continue
+                if observation is not None:
+                    probe.stage("interval")
+                if not prefix <= boundary <= min(
                     end, len(tokens)
                 ):
+                    if observation is not None:
+                        probe.finish(observation, "INTERVAL")
                     continue
                 middle = prefix < boundary < end
-                if middle and ((boundary - prefix) % chunk or boundary % 64):
-                    continue
+                capture_boundary = boundary
+                if middle and capture_policy == "exact":
+                    if observation is not None:
+                        probe.stage("align_rel")
+                    if (boundary - prefix) % chunk:
+                        if observation is not None:
+                            probe.finish(observation, "ALIGN_REL")
+                        continue
+                    if observation is not None:
+                        probe.stage("align_64")
+                    if boundary % 64:
+                        if observation is not None:
+                            probe.finish(observation, "ALIGN_64")
+                        continue
+                elif middle and capture_policy == "leftsnap":
+                    capture_boundary = prefix + ((boundary - prefix) // chunk) * chunk
+                    if capture_boundary <= prefix or boundary - capture_boundary > chunk:
+                        continue
+                    if capture_boundary != boundary:
+                        capture_identity = _token_prefix_identity(
+                            tokens[:capture_boundary]
+                        )
+                        capture_route = (group, capture_boundary)
+                        if not transition.retarget_desired(
+                            route, capture_route, capture_identity
+                        ):
+                            continue
+                        route, identity, boundary = (
+                            capture_route,
+                            capture_identity,
+                            capture_boundary,
+                        )
+                if observation is not None:
+                    probe.stage("kmax")
                 if middle and (used >= kmax if kmax else legacy_used):
+                    if observation is not None:
+                        probe.finish(observation, "KMAX", dict(legacy_used=legacy_used))
                     continue
+                if observation is not None:
+                    probe.stage("identity")
                 if _token_prefix_identity(tokens[:boundary]) != identity:
+                    if observation is not None:
+                        probe.finish(observation, "IDENTITY")
                     continue
-                ticket = transition.reserve(route, identity, request.rid)
+                if observation is not None:
+                    diagnostic = {}
+                    probe.stage("reserve", diagnostic)
+                    ticket = transition.reserve(route, identity, request.rid,
+                                                diagnostic=diagnostic)
+                    diagnostic.pop("stage", None)
+                    probe.finish(observation, diagnostic.pop("code"), diagnostic or None)
+                else:
+                    ticket = transition.reserve(route, identity, request.rid)
                 if ticket is None:
                     continue
                 self._state_replica_refs[route] = ticket.ref
@@ -1915,12 +2008,21 @@ class ReplaySSMConvReplayRuntimeManager:
         intents = custom.get("convreplay_multi_state_captures")
         if not intents:
             return
+        capture_policy = getattr(
+            getattr(self.model_runner, "server_args", None),
+            "convreplay_state_capture",
+            "exact",
+        )
         legacy_boundary = custom.get("convreplay_capture_endpoint")
         legacy_group = custom.get("convreplay_capture_group")
         legal = [
             item for item in intents
             if prefix_len < int(item["boundary"]) < request_length
-            and int(item["boundary"]) % 64 == 0
+            and (
+                int(item["boundary"]) % 64 == 0
+                if capture_policy == "exact"
+                else (int(item["boundary"]) - prefix_len) % 64 == 0
+            )
             and self._route_key(item["group"], int(item["boundary"]))
             not in self._states
             and not (

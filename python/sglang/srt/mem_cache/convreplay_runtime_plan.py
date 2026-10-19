@@ -142,6 +142,14 @@ class ConvReplayRollbackLayout:
 
 
 @dataclass(frozen=True)
+class ConvReplayStateBinding:
+    """Transient mapping from a planned lattice candidate to actual State b."""
+
+    candidate: int
+    actual: int | None
+
+
+@dataclass(frozen=True)
 class ConvReplayRuntimePlan:
     schema_version: int
     plan_id: str
@@ -162,6 +170,7 @@ class ConvReplayRuntimePlan:
     rollback: ConvReplayRollbackLayout
     expected_benefit: ConvReplayExpectedBenefit
     cost_table_revision: str
+    state_bindings: tuple[ConvReplayStateBinding, ...] = ()
 
     def validate(self) -> None:
         if self.schema_version != PLAN_SCHEMA_VERSION:
@@ -177,6 +186,19 @@ class ConvReplayRuntimePlan:
         for position in self.selected_lattice_states:
             if position < self.anchor or (position - self.anchor) % STATE_LATTICE_STRIDE:
                 raise ValueError("selected States must lie on the 64-token lattice")
+        candidates = set(self.selected_lattice_states)
+        bindings = {binding.candidate: binding.actual for binding in self.state_bindings}
+        if not set(bindings).issubset(candidates):
+            raise ValueError("State binding references an unselected candidate")
+        actuals = [actual for actual in bindings.values() if actual is not None]
+        if len(actuals) != len(set(actuals)):
+            raise ValueError("actual State bindings must be unique")
+        for candidate, actual in bindings.items():
+            if actual is None:
+                continue
+            if actual <= 0 or (actual + STATE_LATTICE_STRIDE - 1) // STATE_LATTICE_STRIDE \
+                    * STATE_LATTICE_STRIDE != candidate:
+                raise ValueError("actual State does not belong to its candidate cell")
         if self.memory_budget_state_equivalents < self.used_memory_state_equivalents:
             raise ValueError("plan memory exceeds its budget")
 
@@ -275,6 +297,9 @@ def plan_from_dict(data: dict[str, Any]) -> ConvReplayRuntimePlan:
             data["memory_budget_state_equivalents"]
         ),
         selected_lattice_states=tuple(data["selected_lattice_states"]),
+        state_bindings=tuple(
+            ConvReplayStateBinding(**item) for item in data.get("state_bindings", ())
+        ),
         factors=tuple(
             ConvReplayFactorSpan(**item) for item in data["factors"]
         ),

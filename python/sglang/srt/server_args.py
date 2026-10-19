@@ -1920,6 +1920,11 @@ class ServerArgs:
         "Use the online ConvReplay planner for matched-prefix States without Factors.",
         NS("exec.mamba"),
     ] = False
+    convreplay_state_capture: A[
+        Literal["exact", "leftsnap"],
+        "State capture policy: exact planner boundary or nearest legal boundary to its left.",
+        NS("exec.mamba"),
+    ] = "exact"
     convreplay_online_ab_cost_path: A[
         Optional[str],
         "Experimental online A/B interval planner: JSON with explicit B=1 bucket and restore costs.",
@@ -1968,7 +1973,13 @@ class ServerArgs:
     ] = 0
     convreplay_full_factor_token_capacity: A[
         int,
-        "Opt-in continuous Factor coverage in the shared paged arena, with protected State quota.",
+        "Opt-in continuous Factor coverage page capacity; State quota is protected unless shared budget is set.",
+        NS("exec.mamba"),
+    ] = 0
+    convreplay_full_factor_shared_budget: A[
+        int,
+        "Full Factor total dominant-payload budget in State equivalents; zero keeps fixed quotas. "
+        "State planning budget and State/Factor handle capacities remain separate limits.",
         NS("exec.mamba"),
     ] = 0
     convreplay_install_max_tokens: A[
@@ -6791,7 +6802,8 @@ class ServerArgs:
                         "budget and online planner"
                     )
                 if (
-                    self.convreplay_materialized_state_capacity
+                    not self.convreplay_full_factor_shared_budget
+                    and self.convreplay_materialized_state_capacity
                     != self.convreplay_online_cache_budget
                 ):
                     raise ValueError(
@@ -6824,6 +6836,10 @@ class ServerArgs:
                 raise ValueError(
                     "--convreplay-online-state-only requires "
                     "--enable-convreplay-online-planner"
+                )
+            if self.convreplay_state_capture not in ("exact", "leftsnap"):
+                raise ValueError(
+                    "--convreplay-state-capture must be exact or leftsnap"
                 )
             if self.convreplay_mixed_row_capture and not (
                 self.enable_convreplay_online_planner
@@ -6903,13 +6919,27 @@ class ServerArgs:
                     "maximum-length Arm C chain"
                 )
             full_capacity = self.convreplay_full_factor_token_capacity
+            shared_budget = self.convreplay_full_factor_shared_budget
             if full_capacity < 0 or full_capacity % 16:
                 raise ValueError("Full Factor token capacity must be a nonnegative multiple of 16")
+            if shared_budget < 0:
+                raise ValueError("Full Factor shared budget must be nonnegative")
+            if shared_budget and (
+                not full_capacity
+                or self.convreplay_online_cache_budget is None
+                or not 0 < self.convreplay_online_cache_budget
+                <= self.convreplay_materialized_state_capacity <= shared_budget
+            ):
+                raise ValueError(
+                    "Shared Full Factor requires positive State planning budget <= "
+                    "State handle capacity <= shared total budget, and Full Factor storage"
+                )
             if full_capacity and (
                 not self.enable_convreplay_online_planner
                 or not self.convreplay_online_state_only
                 or self.convreplay_online_cache_budget is None
-                or self.convreplay_online_cache_budget != self.convreplay_materialized_state_capacity
+                or (not shared_budget and self.convreplay_online_cache_budget
+                    != self.convreplay_materialized_state_capacity)
                 or self.convreplay_factor_pool_pages != full_capacity // 16
             ):
                 raise ValueError(
@@ -6920,6 +6950,7 @@ class ServerArgs:
             self.convreplay_online_cache_budget is not None
             or self.convreplay_factor_pool_pages != 0
             or self.convreplay_full_factor_token_capacity != 0
+            or self.convreplay_full_factor_shared_budget != 0
             or self.convreplay_install_max_tokens != 128
             or self.convreplay_restore_prewarm_max_tokens != 0
             or self.convreplay_runtime_plan_path is not None

@@ -10,6 +10,22 @@ import torch
 STATE_HOT_FRAMES = 8
 
 
+class ConvReplayCapacityError(RuntimeError):
+    """Insufficient Factor page capacity, with machine-readable admission data.
+
+    required/available count pages or their corresponding individual hot frames.
+    The message remains the legacy RuntimeError text.
+    """
+
+    def __init__(
+        self, message: str, *, reason: str, required: int, available: int
+    ) -> None:
+        super().__init__(message)
+        self.reason = reason
+        self.required = required
+        self.available = available
+
+
 def state_hot_frame_count(spec) -> int:
     """Return the aligned Factor-frame count that can hold one State."""
     frame_bytes = (
@@ -173,7 +189,12 @@ class ReplaySSMConvReplayHotArena:
         # This preserves as many complete State frame groups as possible.
         free_count = sum(len(frames) for frames in free_by_group.values())
         if count > free_count:
-            raise RuntimeError("HotArena has insufficient free Factor frames")
+            raise ConvReplayCapacityError(
+                "HotArena has insufficient free Factor frames",
+                reason="hot_frames",
+                required=count,
+                available=free_count,
+            )
 
         selected: list[int] = []
         partial_groups = sorted(
@@ -205,8 +226,11 @@ class ReplaySSMConvReplayHotArena:
                     break
 
         if len(selected) != count:
-            raise RuntimeError(
-                "HotArena Factor allocation would consume an eligible State slot"
+            raise ConvReplayCapacityError(
+                "HotArena Factor allocation would consume an eligible State slot",
+                reason="protected_state_slots",
+                required=count,
+                available=len(selected),
             )
         for frame in selected:
             self._frame_owners[frame] = ("factor", frame)
@@ -229,6 +253,23 @@ class ReplaySSMConvReplayHotArena:
             ):
                 free_groups += 1
         return free_groups
+
+    def state_slot_available(self, slot_id: int) -> bool:
+        """Check one zero-based aligned State group without reserving it."""
+        if not 0 <= slot_id < self.state_capacity:
+            raise ValueError("HotArena State slot is out of range")
+        return all(
+            frame not in self._frame_owners for frame in self._state_frames(slot_id)
+        )
+
+    def factor_available_frames(self) -> int:
+        """Count free frames eligible under the existing Factor reserve policy."""
+        free_frames = self.frame_capacity - len(self._frame_owners)
+        protected_free_groups = sum(
+            self.state_slot_available(slot)
+            for slot in range(self.protected_state_slots)
+        )
+        return free_frames - protected_free_groups * self.state_frames
 
     def report(self) -> ReplaySSMConvReplayHotArenaReport:
         reserved_states = sum(

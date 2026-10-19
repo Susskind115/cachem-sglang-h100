@@ -2907,15 +2907,32 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
                 capture_source = int(capture_source)
                 prefix_len = len(req.prefix_indices)
                 sequence_end = prefix_len + req.extend_range.length
+                capture_policy = getattr(
+                    server_args, "convreplay_state_capture", "exact"
+                )
+                relative_aligned = (
+                    capture_source - prefix_len
+                ) % mamba_cache_chunk_size == 0
+                globally_aligned = capture_source % mamba_cache_chunk_size == 0
                 if (
                     prefix_len < capture_source < sequence_end
-                    and capture_source % mamba_cache_chunk_size == 0
+                    and (
+                        globally_aligned
+                        if capture_policy == "exact"
+                        else relative_aligned
+                    )
                 ):
                     # ConvReplay needs the planner-selected intermediate State,
                     # while the default policy would checkpoint the deepest
-                    # boundary. The +1 makes the backend select that aligned
-                    # boundary from the returned intermediate h tensor.
-                    mamba_track_seqlen = _force_track_h(capture_source)
+                    # boundary. The +1 makes the backend select that boundary
+                    # from the returned intermediate h tensor. Exact mode
+                    # retains the original global-alignment assertion; leftsnap
+                    # deliberately uses relative prefix alignment.
+                    mamba_track_seqlen = (
+                        _force_track_h(capture_source)
+                        if globally_aligned
+                        else capture_source + 1
+                    )
                     mamba_track_seqlen_aligned = capture_source
             req.mamba_last_track_seqlen = mamba_track_seqlen_aligned
 

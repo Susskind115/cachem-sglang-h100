@@ -27,6 +27,7 @@ from sglang.srt.mem_cache.convreplay_runtime_plan import (
     ConvReplayPlanEnvelope,
     ConvReplayRuntimePlan,
     ConvReplayRollbackLayout,
+    ConvReplayStateBinding,
     InstallTiming,
     PLAN_SCHEMA_VERSION,
     RestorePolicy,
@@ -239,7 +240,13 @@ class ConvReplayOnlinePlanner:
             previous = result["prefixes"][group]
             if stop > len(prefix) or stop > len(previous) or prefix[:stop] != previous[:stop]:
                 continue
-            plan = self._build_unified_plan(family, option)
+            logical_states = None
+            lattice_by_group = result.get("state_lattice")
+            if isinstance(lattice_by_group, dict):
+                logical_states = lattice_by_group.get(group)
+            plan = self._build_unified_plan(
+                family, option, logical_states=logical_states
+            )
             if plan is not None:
                 plans.append(plan)
                 accepted[group] = option
@@ -605,10 +612,21 @@ class ConvReplayOnlinePlanner:
         self,
         family: _OnlineFamily,
         option: LayoutOption,
+        *,
+        logical_states: tuple[int, ...] | None = None,
     ) -> ConvReplayRuntimePlan | None:
         if not option.states:
             return None
-        anchor = min(option.states)
+        actual_states = tuple(option.states)
+        lattice_states = tuple(logical_states or actual_states)
+        if len(lattice_states) != len(actual_states):
+            raise ValueError("logical and actual State layouts must have equal length")
+        anchor = min(lattice_states)
+        state_bindings = tuple(
+            ConvReplayStateBinding(candidate=candidate, actual=actual)
+            for candidate, actual in zip(lattice_states, actual_states)
+            if candidate != actual
+        )
         factors: list[ConvReplayFactorSpan] = []
         factor_by_source: dict[int, object] = {}
         for item in option.factors:
@@ -653,7 +671,7 @@ class ConvReplayOnlinePlanner:
 
         # State fallback views are keyed by total request length. They let a
         # request bind a READY source even when its Factor endpoint is absent.
-        for source in sorted(set(option.states)):
+        for source in sorted(set(actual_states)):
             for (_endpoint, suffix), consumers in sorted(
                 family.endpoint_suffix_counts.items()
             ):
@@ -699,7 +717,8 @@ class ConvReplayOnlinePlanner:
                 self.generation + 1,
                 family.family_id,
                 "strict-online-unified",
-                option.states,
+                lattice_states,
+                actual_states,
                 tuple((item.source, item.stop) for item in option.factors),
             ),
             generation=self.generation + 1,
@@ -708,7 +727,8 @@ class ConvReplayOnlinePlanner:
             anchor=anchor,
             objective_mode="strict-online-unified",
             memory_budget_state_equivalents=float(used_memory),
-            selected_lattice_states=option.states,
+            selected_lattice_states=lattice_states,
+            state_bindings=state_bindings,
             factors=tuple(factors),
             endpoint_views=tuple(views),
             capture_trigger=(
@@ -726,7 +746,7 @@ class ConvReplayOnlinePlanner:
             retirement_policy=RetirementPolicy.READER_DRAINED_GENERATION,
             rollback=ConvReplayRollbackLayout(
                 strategy=RollbackStrategy.SAFE_RECOMPUTE,
-                states=option.states,
+                states=actual_states,
                 retained_factor_ids=(),
             ),
             expected_benefit=ConvReplayExpectedBenefit(

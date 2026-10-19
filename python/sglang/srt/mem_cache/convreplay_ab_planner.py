@@ -270,7 +270,7 @@ class ABIntervalPlanner:
                     | {
                         s
                         for s in set(runtime.states) | runtime.pending_states
-                        if 0 < s <= data.current_prefix_limit
+                        if 0 < s <= data.current_prefix_limit and s % 64 == 0
                     }
                 )
             )
@@ -305,7 +305,11 @@ class ABIntervalPlanner:
                 sorted(
                     set(a[group].states)
                     | set(b[group].states)
-                    | {s for s in owned if 0 < s <= data.current_prefix_limit}
+                    | {
+                        s
+                        for s in owned
+                        if 0 < s <= data.current_prefix_limit and s % 64 == 0
+                    }
                 )
             )
             menus[group] = self.menu(

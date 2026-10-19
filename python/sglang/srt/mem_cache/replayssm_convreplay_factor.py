@@ -9,6 +9,7 @@ representation and ownership contract before the tensor executor is connected.
 from __future__ import annotations
 
 from collections.abc import Hashable, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import Enum
 from typing import Protocol
@@ -20,6 +21,7 @@ from sglang.srt.mem_cache.replayssm_convreplay_conv_window import (
     ReplaySSMConvReplayWindowId,
 )
 from sglang.srt.mem_cache.replayssm_convreplay_hot_arena import (
+    ConvReplayCapacityError,
     ReplaySSMConvReplayHotArena,
 )
 
@@ -257,6 +259,29 @@ class ReplaySSMConvReplayFactorPool:
         ] = {}
         self._conv_windows: ReplaySSMConvReplayConvWindowPool | None = None
         self._hot_arena: ReplaySSMConvReplayHotArena | None = None
+        self._mutation_observers = ()
+
+    @contextmanager
+    def observe_mutations(self, callback):
+        """Subscribe invalidation-only callbacks on the serving thread.
+
+        Notifications precede writes, including writes which may later fail.
+        Callbacks must only invalidate their own derived data, never inspect
+        or mutate the pool. Page identities include allocation generations;
+        ref keys also invalidate references republished under the same key.
+        """
+        entry = (object(), callback)
+        self._mutation_observers = (*getattr(self, "_mutation_observers", ()), entry)
+        try:
+            yield
+        finally:
+            self._mutation_observers = tuple(
+                item for item in self._mutation_observers if item is not entry
+            )
+
+    def _notify_mutation(self, kind, pages=(), ref_key=None):
+        for _, callback in getattr(self, "_mutation_observers", ()):
+            callback(kind, pages, ref_key)
 
     def attach_conv_window_pool(
         self, pool: ReplaySSMConvReplayConvWindowPool
@@ -274,7 +299,12 @@ class ReplaySSMConvReplayFactorPool:
         self, count: int
     ) -> tuple[int, ...] | tuple[tuple[int, ...], tuple[int, ...]]:
         if count > len(self._free_slots):
-            raise RuntimeError("ConvReplay page pool is exhausted")
+            raise ConvReplayCapacityError(
+                "ConvReplay page pool is exhausted",
+                reason="factor_handles",
+                required=count,
+                available=len(self._free_slots),
+            )
         if self._hot_arena is None:
             slots = tuple(self._free_slots[:count])
             del self._free_slots[:count]
@@ -296,6 +326,7 @@ class ReplaySSMConvReplayFactorPool:
     def _rollback_allocated_pages(
         self, pages: tuple[ReplaySSMConvReplayPageId, ...]
     ) -> None:
+        self._notify_mutation("rollback", pages)
         for page in pages:
             if page not in self._page_slots:
                 continue
@@ -342,12 +373,18 @@ class ReplaySSMConvReplayFactorPool:
         payload_validator=None,
     ) -> ReplaySSMConvReplayFactorRef:
         key = descriptor.source, descriptor.stop
+        self._notify_mutation("publish_key", ref_key=key)
         if key in self._refs:
             if self._refs[key].lifecycle != ReplaySSMConvReplayLifecycle.RETIRED:
                 raise ValueError("ConvReplay Factor already exists")
             del self._refs[key]
         if descriptor.page_count > len(self._free_slots):
-            raise RuntimeError("ConvReplay page pool is exhausted")
+            raise ConvReplayCapacityError(
+                "ConvReplay page pool is exhausted",
+                reason="factor_handles",
+                required=descriptor.page_count,
+                available=len(self._free_slots),
+            )
         if payload_validator is not None:
             payload_validator(descriptor)
 
@@ -372,6 +409,7 @@ class ReplaySSMConvReplayFactorPool:
                 lifecycle=lifecycle,
                 source_window=source_window,
             )
+            self._notify_mutation("allocate", ref.pages, key)
             allocation = self._allocate_page_slots(len(ref.pages))
             if self._hot_arena is None:
                 page_slots = allocation
@@ -440,6 +478,7 @@ class ReplaySSMConvReplayFactorPool:
         if not parent.source.token_length < stop.token_length <= parent.stop.token_length:
             raise ValueError("ConvReplay view stop is outside the parent chain")
         key = parent.source, stop
+        self._notify_mutation("publish_key", ref_key=key)
         if key in self._refs:
             if self._refs[key].lifecycle != ReplaySSMConvReplayLifecycle.RETIRED:
                 raise ValueError("ConvReplay view already exists")
@@ -466,6 +505,7 @@ class ReplaySSMConvReplayFactorPool:
             lifecycle=view_lifecycle,
             source_window=source_window,
         )
+        self._notify_mutation("publish_view", pages, key)
         for page in pages:
             self._cache_refs[page] += 1
         self._refs[key] = view
@@ -515,6 +555,7 @@ class ReplaySSMConvReplayFactorPool:
             stop=descriptor.stop,
             lifecycle=ReplaySSMConvReplayLifecycle.READY,
         )
+        self._notify_mutation("publish_page_view", pages, key)
         for page in pages:
             self._cache_refs[page] += 1
         self._refs[key] = view
@@ -528,6 +569,7 @@ class ReplaySSMConvReplayFactorPool:
 
     def acquire(self, ref: ReplaySSMConvReplayFactorRef) -> None:
         self._validate(ref)
+        self._notify_mutation("acquire", ref.pages, (ref.source, ref.stop))
         key = ref.source, ref.stop, ref.pages
         readers = self._own_readers()
         readers[key] = readers.get(key, 0) + 1
@@ -546,6 +588,7 @@ class ReplaySSMConvReplayFactorPool:
             self._reader_refs[page] == 0 for page in ref.pages
         ):
             raise ValueError("ConvReplay reader released twice")
+        self._notify_mutation("release_reader", ref.pages, (ref.source, ref.stop))
         for page in ref.pages:
             self._reader_refs[page] -= 1
         if readers[key] == 1:
@@ -555,6 +598,7 @@ class ReplaySSMConvReplayFactorPool:
 
     def release_cache(self, ref: ReplaySSMConvReplayFactorRef) -> None:
         self._validate(ref)
+        self._notify_mutation("release_cache", ref.pages, (ref.source, ref.stop))
         for page in ref.pages:
             if self._cache_refs[page] == 0:
                 raise ValueError("ConvReplay cache released twice")
@@ -788,6 +832,7 @@ class ReplaySSMConvReplayFactorPool:
         from dataclasses import replace
 
         updated = replace(ref, **changes)
+        self._notify_mutation("replace", ref.pages, (ref.source, ref.stop))
         self._refs[(ref.source, ref.stop)] = updated
         return updated
 
@@ -970,6 +1015,7 @@ class ReplaySSMConvReplayPhysicalFactorPool(ReplaySSMConvReplayFactorPool):
             stop=descriptor.stop,
             lifecycle=ReplaySSMConvReplayLifecycle.CAPTURED,
         )
+        self._notify_mutation("reserve_prefix", ref.pages, key)
         try:
             if new_count:
                 allocation = self._allocate_page_slots(new_count)

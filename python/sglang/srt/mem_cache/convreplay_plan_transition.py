@@ -68,37 +68,85 @@ class StatePlanTransition:
             and ticket.phase != "retiring"
         )
 
-    def reserve(self, route, identity, owner):
+    def retarget_desired(self, old_route, new_route, identity) -> bool:
+        """Move an unmaterialized desired route to an actual capture boundary."""
+        old_identity = self.desired.get(old_route)
+        if old_identity is None:
+            return False
+        if old_route == new_route:
+            return old_identity == identity
+        if old_route in self.entries or new_route in self.entries:
+            target = self.entries.get(new_route)
+            if target is None or target.identity != identity or target.phase != "ready":
+                return False
+            self.desired.pop(old_route, None)
+            self.desired[new_route] = identity
+            return True
+        existing = self.desired.get(new_route)
+        if existing is not None and existing != identity:
+            return False
+        self.desired.pop(old_route, None)
+        self.desired[new_route] = identity
+        return True
+
+    def reserve(self, route, identity, owner, *, diagnostic=None):
+        if diagnostic is not None:
+            diagnostic["stage"] = "settle"
         self.settle()
+        if diagnostic is not None:
+            diagnostic["stage"] = "desired"
         if self.desired.get(route) != identity:
+            if diagnostic is not None:
+                diagnostic["code"] = "RESERVE_DESIRED"
             return None
         existing = self.entries.get(route)
         if existing is not None:
+            if diagnostic is not None:
+                diagnostic.update(
+                    code=("REUSED_RESERVED" if existing.owner == owner
+                          and existing.phase == "reserved" else "RESERVE_EXISTING"),
+                    existing=[existing.owner, existing.phase],
+                )
+                if existing.owner == owner and existing.phase == "reserved":
+                    diagnostic["ref"] = [existing.ref.slot_id, existing.ref.generation]
             return (
                 existing
                 if existing.owner == owner and existing.phase == "reserved"
                 else None
             )
-        ref = self._reserve_slot()
+        ref = self._reserve_slot() if diagnostic is None else self._reserve_slot(diagnostic)
         if ref is None:
+            if diagnostic is not None:
+                diagnostic["stage"] = "reclaim"
             self.reclaim()
+            if diagnostic is not None:
+                diagnostic["stage"] = "settle_retry"
             self.settle()
-            ref = self._reserve_slot()
+            ref = self._reserve_slot() if diagnostic is None else self._reserve_slot(diagnostic)
         if ref is None:
             # Under pressure only obsolete objects may yield space. A reader
             # can delay reclamation, even when its object stops accepting hits.
             for old in tuple(self.entries.values()):
                 if self.desired.get(old.route) == old.identity:
                     continue
+                if diagnostic is not None:
+                    diagnostic["stage"] = "retire"
                 self.retire(old)
-                ref = self._reserve_slot()
+                ref = self._reserve_slot() if diagnostic is None else self._reserve_slot(diagnostic)
                 if ref is not None:
                     break
         if ref is None:
+            if diagnostic is not None:
+                diagnostic["code"] = "RESERVE_CAPACITY"
             return None
         ticket = StateInstall(route, identity, owner, ref)
         self.entries[route] = ticket
+        if diagnostic is not None:
+            diagnostic["stage"] = "reserved_lifecycle"
         self._record("reserved", ticket)
+        if diagnostic is not None:
+            diagnostic["code"] = "RESERVED_NEW"
+            diagnostic["ref"] = [ref.slot_id, ref.generation]
         return ticket
 
     def _record(self, action, ticket):
@@ -114,7 +162,23 @@ class StatePlanTransition:
             len(self.entries),
         )
 
-    def _reserve_slot(self):
+    def _reserve_slot(self, diagnostic=None):
+        if diagnostic is not None:
+            # Preserve the original operand evaluation and allocation order.
+            diagnostic["stage"] = "capacity_operands"
+            capacity = self.pool.capacity
+            free = self.pool.available_size()
+            extra = self.extra_units()
+            budget = self.budget
+            attempt = dict(capacity=capacity, free=free, extra=extra, budget=budget)
+            diagnostic.setdefault("attempts", []).append(attempt)
+            if capacity - free + extra + 1 > budget:
+                attempt["status"] = "BUDGET"
+                return None
+            diagnostic["stage"] = "pool_reserve"
+            ref = self.pool.reserve()
+            attempt["status"] = "POOL_NOREF" if ref is None else "ALLOCATED"
+            return ref
         if (
             self.pool.capacity - self.pool.available_size() + self.extra_units() + 1
             > self.budget
