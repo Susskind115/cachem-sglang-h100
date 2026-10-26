@@ -1,0 +1,74 @@
+{
+  "capture": [
+    "/home/wuhang/miniconda3/envs/cachem/bin/python",
+    "-B",
+    "codex_coding/src/v0.1.20.66/save_selected_deferix_checkpoint.py",
+    "capture"
+  ],
+  "checkout": [
+    "git",
+    "-C",
+    "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.66/checkpoint_selected_pre_rebind_20261026/isolated_workspace/main_lib/sglang",
+    "checkout",
+    "--detach",
+    "18de4791e2c6a660bc4fb44e5bf43a8c8bdc5a9b"
+  ],
+  "clone": [
+    "git",
+    "clone",
+    "--no-checkout",
+    "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.66/checkpoint_selected_pre_rebind_20261026/engine.bundle",
+    "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.66/checkpoint_selected_pre_rebind_20261026/isolated_workspace/main_lib/sglang"
+  ],
+  "failures": [
+    {
+      "command": "unittest discovery of pytest tests",
+      "result": "0 tests; replaced with pytest, 64 pass"
+    },
+    {
+      "command": "initial isolated verification",
+      "result": "Substring path guard rejected nested isolated workspace; fixed to distinguish the restored root; no source payload changes"
+    }
+  ],
+  "package": [
+    "/home/wuhang/miniconda3/envs/cachem/bin/python",
+    "-B",
+    "codex_coding/src/v0.1.20.66/save_selected_deferix_checkpoint.py",
+    "package"
+  ],
+  "restore": [
+    "/home/wuhang/miniconda3/envs/cachem/bin/python",
+    "-B",
+    "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.66/checkpoint_selected_pre_rebind_20261026/isolated_checkpoint/tools/restore_deferix_checkpoint.py",
+    "--checkpoint",
+    "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.66/checkpoint_selected_pre_rebind_20261026/isolated_checkpoint",
+    "--workspace",
+    "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.66/checkpoint_selected_pre_rebind_20261026/isolated_workspace",
+    "--restore",
+    "--backup",
+    "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.66/checkpoint_selected_pre_rebind_20261026/restore_backup"
+  ],
+  "tests": [
+    "/home/wuhang/miniconda3/envs/cachem/bin/python",
+    "-B",
+    "-m",
+    "pytest",
+    "-q",
+    "-p",
+    "no:cacheprovider",
+    "/home/wuhang/wuhang/cachem_wh/main_lib/sglang/experimental/deferix/checkpoints/v0.1.20.66-deferix-selected-pre-rebind/tools/test_restore_deferix_checkpoint.py",
+    "--junitxml",
+    "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.66/checkpoint_selected_pre_rebind_20261026/restore-tool-tests.xml"
+  ],
+  "verify": [
+    "/home/wuhang/miniconda3/envs/cachem/bin/python",
+    "-B",
+    "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.66/checkpoint_selected_pre_rebind_20261026/isolated_checkpoint_r2/tools/verify_selected_deferix_restore.py",
+    "--checkpoint",
+    "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.66/checkpoint_selected_pre_rebind_20261026/isolated_checkpoint_r2",
+    "--workspace",
+    "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.66/checkpoint_selected_pre_rebind_20261026/isolated_workspace",
+    "--output",
+    "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.66/checkpoint_selected_pre_rebind_20261026/restore_validation"
+  ]
+}

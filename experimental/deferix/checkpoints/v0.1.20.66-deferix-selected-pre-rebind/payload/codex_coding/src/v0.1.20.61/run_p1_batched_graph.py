@@ -1,0 +1,66 @@
+"""Exercise variable prefill batches with fixed KV and State/Factor layouts."""
+
+import asyncio
+import json
+import os
+from pathlib import Path
+import time
+import aiohttp
+import run_gdn_graph_serving as h
+
+OUT=h.OUT.parent/"p1_batched_graph"
+
+
+async def run(mode):
+    folder=OUT/mode
+    h.runner.PORT=30160 if mode=="gdn_tracking" else 30161
+    h.runner.URL=f"http://127.0.0.1:{h.runner.PORT}"
+    os.environ["GDN_PROBE_PREFILL_CAP"]="8"
+    process=h.launch(folder/"server",16,mode)
+    fixture=json.loads(h.previous.FIXTURE.read_text())
+    jobs=[h.previous.job(r["tokens"],r["family"],i,r["endpoint"],"consumer") for i,r in enumerate(fixture["jobs"])]
+    selected=[r for r in jobs if r["endpoint"] in (912,944,976,996)]
+    trunks=[r["trunk_tokens"] for r in json.loads(h.previous.TRUNKS.read_text())["families"]]
+    plan=json.loads(h.previous.PLANNING.read_text())
+    h.runner.save(folder/"status.json",dict(status="starting"))
+    try:
+        await h.runner.ready(process,folder/"server/server.log")
+        print(mode,"ready",flush=True)
+        async with aiohttp.ClientSession(trust_env=False,timeout=aiohttp.ClientTimeout(total=600),connector=aiohttp.TCPConnector(limit=0,force_close=True)) as session:
+            await h.runner.send(session,h.previous.job(trunks[0],0,0,1024,"warmup"),"warmup_p1",0,time.perf_counter(),warmup=True)
+            results=[]
+            for lane in ("state16","ab16"):
+                async with session.get(h.runner.URL+"/flush_cache") as response:
+                    response.raise_for_status()
+                    await response.read()
+                layout=h.previous.allocation(plan,lane)
+                for turn in range(3):
+                    for group,trunk in enumerate(trunks):
+                        await h.runner.send(session,h.previous.job(trunk,group,group,1024,"producer"),f"qc_prep_{lane}_{turn}_{group}",0,time.perf_counter(),custom_params=dict(dense_lane=lane,dense_producer=True))
+                for repetition in range(3):
+                    for size in (1,2,4,8,2,1):
+                        for offset in range(0,len(selected),size):
+                            cohort=selected[offset:offset+size]
+                            samples=await asyncio.gather(*(h.runner.send(session,r,f"qc_measure_{lane}_{repetition}_{size}_{offset}_{r['original_index']}",0,time.perf_counter(),custom_params=dict(dense_probe=True,convreplay_disable_online_observation=True)) for r in cohort))
+                            for r,row in zip(cohort,samples):
+                                assert row["cached_tokens"]==h.previous.expected_route(r,layout[f"dense-{r['family']}"])
+                                row.update(lane=lane,requested_concurrency=size,repetition=repetition)
+                            if repetition:
+                                results.extend(samples)
+                    print(mode,lane,repetition,flush=True)
+            h.runner.save(folder/"requests.json",results)
+        h.runner.save(folder/"status.json",dict(status="completed"))
+    except BaseException as exc:
+        h.runner.save(folder/"status.json",dict(status="failed",error=repr(exc)))
+        raise
+    finally:
+        await h.runner.stop(process)
+
+
+async def main():
+    for mode in ("gdn_tracking","full"):
+        await run(mode)
+
+
+if __name__=="__main__":
+    asyncio.run(main())

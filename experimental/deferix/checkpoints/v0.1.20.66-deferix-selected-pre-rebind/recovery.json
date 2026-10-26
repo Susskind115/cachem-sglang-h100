@@ -1,0 +1,12 @@
+{
+  "archive_location": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.66/checkpoint_selected_pre_rebind_20261026/v0.1.20.66-deferix-selected-pre-rebind-recovery.tar.gz",
+  "archive_name": "v0.1.20.66-deferix-selected-pre-rebind-recovery.tar.gz",
+  "bundle_bytes": 187425833,
+  "bundle_complete_history": true,
+  "bundle_name": "engine.bundle",
+  "bundle_sha256": "1e91ca6ebab0424dd18418f00b7ed1047791ae66ca45932ebad3ea42e7e9efc3",
+  "engine_commit": "18de4791e2c6a660bc4fb44e5bf43a8c8bdc5a9b",
+  "gpu_e2e_verified": false,
+  "source_restore_verified": true,
+  "warning": "Bundle and checkpoint together restore sources; model weights and native environment remain external."
+}

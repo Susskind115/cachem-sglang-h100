@@ -1,0 +1,1297 @@
+diff --git a/python/sglang/srt/managers/schedule_batch.py b/python/sglang/srt/managers/schedule_batch.py
+index a529b239b..99b9655e6 100755
+--- a/python/sglang/srt/managers/schedule_batch.py
++++ b/python/sglang/srt/managers/schedule_batch.py
+@@ -1456,6 +1456,12 @@ class Req(ReqDllmMixin):
+                         int(endpoint),
+                     )
+ 
++            on_factor_match = getattr(
++                convreplay_runtime, "on_full_factor_request_match", None
++            )
++            if on_factor_match is not None:
++                on_factor_match(tree_cache, self, match_result)
++
+             if self.is_dllm():
+                 self._update_block_offset_for_dllm()
+ 
+diff --git a/python/sglang/srt/mem_cache/convreplay_identity.py b/python/sglang/srt/mem_cache/convreplay_identity.py
+index b337c8726..f20bfc2af 100644
+--- a/python/sglang/srt/mem_cache/convreplay_identity.py
++++ b/python/sglang/srt/mem_cache/convreplay_identity.py
+@@ -1,16 +1,26 @@
+ """Canonical ConvReplay prefix identity producers.
+ 
+-The uint64 mode is the current compatibility contract. The uint32 mode is an
+-explicit opt-in bridge to SGLang's native hash interface; it is not enabled by
+-runtime defaults and must not be mixed with uint64 identities in one pool or
+-planner epoch.
++The default uint32 mode uses SGLang's native hash interface. Select the legacy
++uint64 contract with SGLANG_CONVREPLAY_IDENTITY_MODE=uint64 before starting a
++fresh process and fresh pools.
++All ranks and planner workers must inherit the same setting. Existing uint64
++records or frozen planner jobs must not be loaded into a uint32 process.
+ """
+ 
+ from array import array
+ import hashlib
++import os
+ 
+ 
+ UINT32_MAX = (1 << 32) - 1
++IDENTITY_MODE = os.environ.get("SGLANG_CONVREPLAY_IDENTITY_MODE", "sglang_uint32")
++if IDENTITY_MODE not in ("uint64", "sglang_uint32"):
++    raise ValueError(f"unknown ConvReplay identity mode: {IDENTITY_MODE}")
++
++
++def prefix_identity_mode() -> str:
++    """Return the startup mode. Changing the environment cannot migrate live pools."""
++    return IDENTITY_MODE
+ 
+ 
+ def _uint64_identity(tokens) -> str:
+@@ -35,13 +45,16 @@ def _uint32_native_identity(tokens) -> str:
+     return "sha256:" + digest
+ 
+ 
+-def canonical_prefix_identity(tokens, *, mode="uint64") -> str:
+-    """Return the versioned ConvReplay identity with an explicit mode.
++def canonical_prefix_identity(tokens, *, mode=None) -> str:
++    """Return a ConvReplay identity using the startup or explicitly selected mode.
+ 
++    The default is frozen at module import; live mode switching is unsupported.
+     ``uint64`` preserves the existing runtime and planner byte contract.
+-    ``sglang_uint32`` is a migration candidate only; callers must select the
+-    same mode for every producer and consumer domain before using it online.
++    ``sglang_uint32`` is the default. Callers must select the same mode for
++    every producer and consumer domain before using it online.
+     """
++    if mode is None:
++        mode = IDENTITY_MODE
+     if mode == "uint64":
+         return _uint64_identity(tokens)
+     if mode == "sglang_uint32":
+diff --git a/python/sglang/srt/mem_cache/convreplay_online_planner.py b/python/sglang/srt/mem_cache/convreplay_online_planner.py
+index 2a230cef5..0a736fbde 100644
+--- a/python/sglang/srt/mem_cache/convreplay_online_planner.py
++++ b/python/sglang/srt/mem_cache/convreplay_online_planner.py
+@@ -4,6 +4,7 @@ from __future__ import annotations
+ 
+ import hashlib
+ import time
++from array import array
+ from copy import deepcopy
+ from dataclasses import dataclass, field, replace
+ from typing import TYPE_CHECKING
+@@ -13,6 +14,7 @@ if TYPE_CHECKING:
+ 
+ from sglang.srt.mem_cache.convreplay_demand_profile import GroupDemandProfile
+ from sglang.srt.mem_cache.convreplay_identity import canonical_prefix_identity
++from sglang.srt.mem_cache.convreplay_native_prefix import NativePrefix
+ from sglang.srt.mem_cache.convreplay_global_allocator import (
+     allocate_options_exact,
+     layout_key as portfolio_layout_key,
+@@ -77,7 +79,7 @@ def _lcp(left: list[int], right: list[int]) -> int:
+ @dataclass
+ class _OnlineFamily:
+     family_id: str
+-    join_key: str
++    join_key: object
+     common_prefix: list[int]
+     request_count: int = 0
+     unique_variant_count: int = 0
+@@ -100,6 +102,7 @@ class _OnlineFamily:
+     overlap_unavailable_count: int = 0
+     overlap_stop_counts: dict[str, int] = field(default_factory=dict)
+     demand_profile: GroupDemandProfile | None = None
++    native_namespace: str | None = None
+ 
+     @property
+     def repeated(self) -> bool:
+@@ -115,6 +118,9 @@ class ConvReplayOnlinePlanner:
+     three consecutive arrivals.
+     """
+ 
++    use_native_sequence_identity = False
++    use_ready_prefix_inheritance = False
++
+     def __init__(
+         self,
+         *,
+@@ -129,6 +135,7 @@ class ConvReplayOnlinePlanner:
+         global_allocator: str = "dp",
+         ab_cost_path: str | None = None,
+         async_planning: bool = False,
++        native_prefix_mode: bool = False,
+     ):
+         if min_join_tokens <= 0:
+             raise ValueError("min_join_tokens must be positive")
+@@ -156,6 +163,9 @@ class ConvReplayOnlinePlanner:
+         self.min_join_tokens = min_join_tokens
+         self.demand_decay = demand_decay
+         self.enable_factors = enable_factors
++        self.native_prefix_mode = native_prefix_mode
++        self._observation_namespace = None
++        self._native_family_serial = 0
+         self.generation = -1
+         self.families: dict[str, _OnlineFamily] = {}
+         self._global_common_prefix: list[int] = []
+@@ -234,9 +244,16 @@ class ConvReplayOnlinePlanner:
+             if family is None or not option.states:
+                 continue
+             stop = max((*option.states, *(f.stop for f in option.factors)))
+-            prefix = tuple(family.planning_prefix or family.common_prefix)
++            prefix = family.planning_prefix or family.common_prefix
+             previous = result["prefixes"][group]
+-            if stop > len(prefix) or stop > len(previous) or prefix[:stop] != previous[:stop]:
++            if stop > len(prefix) or stop > len(previous):
++                continue
++            if self.native_prefix_mode:
++                if not isinstance(previous, NativePrefix) or not previous.prefix(stop).matches(
++                    NativePrefix.from_tokens(prefix, stop, family.native_namespace)
++                ):
++                    continue
++            elif isinstance(previous, NativePrefix) or tuple(prefix[:stop]) != previous[:stop]:
+                 continue
+             logical_states = None
+             lattice_by_group = result.get("state_lattice")
+@@ -261,9 +278,23 @@ class ConvReplayOnlinePlanner:
+         self.async_stats["last_age_requests"] = self._async_observed-result["observed"]
+         return envelope
+ 
+-    def _join_key(self, tokens: list[int]) -> str:
++    def _join_key(self, tokens: list[int]):
++        if self.native_prefix_mode:
++            # This is the existing fixed-size join bucket, not a full-prefix
++            # digest. Namespace is part of both bucketing and exact relations.
++            return self._observation_namespace, tuple(tokens[:self.min_join_tokens])
+         return _token_hash(tokens[:self.min_join_tokens])
+ 
++    def _native_family_id(self, *, frontier=False):
++        self._native_family_serial += 1
++        kind = "online-frontier-native" if frontier else "online-native"
++        return f"{kind}-{self._native_family_serial:016d}"
++
++    def _plan_prefix(self, family, tokens, endpoint):
++        if self.native_prefix_mode:
++            return NativePrefix.from_tokens(tokens, namespace=family.native_namespace)
++        return _prefix_hash(tokens, endpoint)
++
+     def _candidate_family(self, tokens: list[int]) -> tuple[_OnlineFamily | None, int, float]:
+         if len(tokens) < self.min_join_tokens:
+             return None, 0, 0.0
+@@ -314,8 +345,11 @@ class ConvReplayOnlinePlanner:
+         return int(endpoint) >= self.native_route_floor(family_id)
+ 
+     def _create_family(self, tokens: list[int]) -> _OnlineFamily:
+-        digest = hashlib.sha256(self._join_key(tokens).encode()).hexdigest()[:16]
+-        family_id = f"online-{digest}"
++        if self.native_prefix_mode:
++            family_id = self._native_family_id()
++        else:
++            digest = hashlib.sha256(self._join_key(tokens).encode()).hexdigest()[:16]
++            family_id = f"online-{digest}"
+         if family_id in self.families:
+             raise RuntimeError("online family identity collision")
+         family = _OnlineFamily(
+@@ -326,6 +360,7 @@ class ConvReplayOnlinePlanner:
+             endpoint_stable_streak=0,
+             natural_tail_source=self._natural_tail_source(len(tokens)),
+             speculative_tail_source=self._speculative_tail_source(len(tokens)),
++            native_namespace=self._observation_namespace if self.native_prefix_mode else None,
+         )
+         self.families[family_id] = family
+         self._join_keys.setdefault(self._join_key(tokens), []).append(family_id)
+@@ -363,10 +398,13 @@ class ConvReplayOnlinePlanner:
+                 else tokens
+             )
+             join_key = self._join_key(tokens)
+-            digest = hashlib.sha256(
+-                (join_key + ":" + _token_hash(prefix)).encode()
+-            ).hexdigest()[:16]
+-            family_id = f"online-{digest}"
++            if self.native_prefix_mode:
++                family_id = self._native_family_id()
++            else:
++                digest = hashlib.sha256(
++                    (join_key + ":" + _token_hash(prefix)).encode()
++                ).hexdigest()[:16]
++                family_id = f"online-{digest}"
+             best = self.families.get(family_id)
+             if best is None:
+                 best = _OnlineFamily(
+@@ -374,9 +412,14 @@ class ConvReplayOnlinePlanner:
+                     join_key=join_key,
+                     common_prefix=list(prefix),
+                     planning_prefix=prefix,
++                    native_namespace=self._observation_namespace if self.native_prefix_mode else None,
+                 )
+                 self.families[family_id] = best
+                 self._join_keys.setdefault(join_key, []).append(family_id)
++                if self.use_native_sequence_identity and type(tokens) is array and tokens.typecode == "q":
++                    # This owned list contains standard ints; native adaptation
++                    # still checks uint32 bounds when an identity is needed.
++                    best._integer_planning_prefix = prefix
+             best_match = _lcp(best.planning_prefix, tokens)
+         else:
+             spine = best.planning_prefix
+@@ -386,6 +429,13 @@ class ConvReplayOnlinePlanner:
+                 limit = evidence.matched_tokens if evidence.exact else len(tokens)
+                 if limit > len(spine):
+                     best.planning_prefix = list(tokens[:limit])
++                    if self.use_native_sequence_identity and type(tokens) is array and tokens.typecode == "q":
++                        best._integer_planning_prefix = best.planning_prefix
++                        if (self.use_ready_prefix_inheritance
++                                and getattr(best, "_ready_identity_source", None) is spine):
++                            # The existing full-spine LCP proves every old
++                            # position unchanged, including skipped captures.
++                            best._ready_identity_source = best.planning_prefix
+                     self._unified_options_cache.pop(best.family_id, None)
+         best.common_prefix = best.common_prefix[: _lcp(best.common_prefix, tokens)]
+         # This remains a capture-candidate hint; measured demand uses the tree's
+@@ -404,6 +454,10 @@ class ConvReplayOnlinePlanner:
+ 
+     def _frontier_family(self, current: _OnlineFamily) -> _OnlineFamily | None:
+         """Build a frontier candidate from mature families plus the current one."""
++        if (self.native_prefix_mode and self._discovered_frontier is not None
++                and self._discovered_frontier.native_namespace != current.native_namespace):
++            self._discovered_frontier = None
++            self._frontier_updated_generation = -2
+         if self._frontier_updated_generation == self.generation:
+             return self._discovered_frontier
+ 
+@@ -416,7 +470,8 @@ class ConvReplayOnlinePlanner:
+         participants = [
+             family
+             for family in self.families.values()
+-            if family.request_count >= 2 or family.family_id == current.family_id
++            if (family.request_count >= 2 or family.family_id == current.family_id)
++            and (not self.native_prefix_mode or family.native_namespace == current.native_namespace)
+         ]
+         if len(participants) < 2 and self._discovered_frontier is None:
+             self._frontier_updated_generation = self.generation
+@@ -444,8 +499,15 @@ class ConvReplayOnlinePlanner:
+         self._global_common_prefix = prefix
+         self._global_request_count = len(prompt_lengths)
+         self._global_endpoint_suffix_counts = endpoint_suffix_counts
+-        digest = hashlib.sha256(_token_hash(prefix).encode()).hexdigest()[:16]
+-        family_id = f"online-frontier-{digest}"
++        if self.native_prefix_mode:
++            old = self._discovered_frontier
++            same = old is not None and NativePrefix.from_tokens(
++                old.common_prefix, namespace=old.native_namespace
++            ).matches(NativePrefix.from_tokens(prefix, namespace=current.native_namespace))
++            family_id = old.family_id if same else self._native_family_id(frontier=True)
++        else:
++            digest = hashlib.sha256(_token_hash(prefix).encode()).hexdigest()[:16]
++            family_id = f"online-frontier-{digest}"
+         if (
+             self._discovered_frontier is not None
+             and self._discovered_frontier.family_id == family_id
+@@ -459,7 +521,7 @@ class ConvReplayOnlinePlanner:
+         else:
+             frontier = _OnlineFamily(
+                 family_id=family_id,
+-                join_key=_token_hash(prefix),
++                join_key=self._join_key(prefix) if self.native_prefix_mode else _token_hash(prefix),
+                 common_prefix=list(prefix),
+                 request_count=len(prompt_lengths),
+                 unique_variant_count=len(participants),
+@@ -469,6 +531,7 @@ class ConvReplayOnlinePlanner:
+                 natural_tail_source=self._natural_tail_source(endpoint),
+                 speculative_tail_source=self._speculative_tail_source(endpoint),
+                 prefer_exact_tail=True,
++                native_namespace=current.native_namespace if self.native_prefix_mode else None,
+             )
+             self._discovered_frontier = frontier
+         self._frontier_updated_generation = self.generation
+@@ -557,7 +620,7 @@ class ConvReplayOnlinePlanner:
+         used_memory = 1 + sum(
+             item.physical_pages for item in factors
+         ) / ARM_C_PAGES_PER_STATE
+-        prefix_identity = _prefix_hash(family.common_prefix, endpoint)
++        prefix_identity = self._plan_prefix(family, family.common_prefix, endpoint)
+         active_tokens = sum(family.suffix_counts.values())
+         return ConvReplayRuntimePlan(
+             schema_version=PLAN_SCHEMA_VERSION,
+@@ -570,7 +633,9 @@ class ConvReplayOnlinePlanner:
+             ),
+             generation=self.generation + 1,
+             group_id=family.family_id,
+-            prefix_identity=prefix_identity,
++            prefix_identity=None if self.native_prefix_mode else prefix_identity,
++            prefix_target=prefix_identity if self.native_prefix_mode else None,
++            native_prefix_mode=self.native_prefix_mode,
+             anchor=source,
+             objective_mode="strict-online",
+             memory_budget_state_equivalents=float(used_memory),
+@@ -706,6 +771,7 @@ class ConvReplayOnlinePlanner:
+ 
+         identity_prefix = family.planning_prefix or family.common_prefix
+         identity_length = min(anchor, len(identity_prefix))
++        prefix_target = self._plan_prefix(family, identity_prefix, identity_length)
+         used_memory = len(option.states) + sum(
+             item.pages for item in option.factors
+         ) / ARM_C_PAGES_PER_STATE
+@@ -721,7 +787,9 @@ class ConvReplayOnlinePlanner:
+             ),
+             generation=self.generation + 1,
+             group_id=family.family_id,
+-            prefix_identity=_prefix_hash(identity_prefix, identity_length),
++            prefix_identity=None if self.native_prefix_mode else prefix_target,
++            prefix_target=prefix_target if self.native_prefix_mode else None,
++            native_prefix_mode=self.native_prefix_mode,
+             anchor=anchor,
+             objective_mode="strict-online-unified",
+             memory_budget_state_equivalents=float(used_memory),
+@@ -795,16 +863,26 @@ class ConvReplayOnlinePlanner:
+         evidence: PrefixMatchEvidence | None = None,
+         native_depth: int | None = None,
+         runtimes: dict[str, UnifiedRuntimeFamily] | None = None,
++        namespace: str | None = None,
+     ) -> ConvReplayPlanEnvelope | None:
+         """Observe one arrived request and return an updated plan envelope."""
+-        prompt_hash = _token_hash(tokens)
+-        exact_repeat = prompt_hash in self._family_by_prompt
++        if self.native_prefix_mode:
++            self._observation_namespace = namespace
++            prompt_hash = self._join_key(tokens), len(tokens)
++            prompt = NativePrefix.from_tokens(tokens, namespace=namespace)
++            exact_family = next((group for previous, group in self._family_by_prompt.get(prompt_hash, ())
++                                 if previous.matches(prompt)), None)
++            exact_repeat = exact_family is not None
++        else:
++            prompt_hash = _token_hash(tokens)
++            exact_repeat = prompt_hash in self._family_by_prompt
+         if evidence is not None:
+             if not 0 <= evidence.matched_tokens <= len(tokens):
+                 raise ValueError("tree evidence lies outside the request")
+             family, endpoint = self._tree_observation_family(tokens, evidence)
+         elif exact_repeat:
+-            family = self.families[self._family_by_prompt[prompt_hash]]
++            family = self.families[exact_family if self.native_prefix_mode
++                                   else self._family_by_prompt[prompt_hash]]
+         else:
+             family, _, _ = self._candidate_family(tokens)
+             if family is None:
+@@ -830,7 +908,10 @@ class ConvReplayOnlinePlanner:
+         family.exact_repeat_count += exact_repeat
+         if not exact_repeat:
+             family.unique_variant_count += 1
+-            self._family_by_prompt[prompt_hash] = family.family_id
++            if self.native_prefix_mode:
++                self._family_by_prompt.setdefault(prompt_hash, []).append((prompt, family.family_id))
++            else:
++                self._family_by_prompt[prompt_hash] = family.family_id
+ 
+         if evidence is None:
+             endpoint = len(family.common_prefix)
+@@ -992,7 +1073,10 @@ class ConvReplayOnlinePlanner:
+                         epoch=self._async_epoch, revision=self._async_revision,
+                         observed=self._async_observed, budget=self.budget_state_equivalents,
+                         inputs=deepcopy(ab_inputs), layouts=dict(self._global_layouts),
+-                        prefixes={c.family_id: tuple(c.planning_prefix or c.common_prefix) for c in candidates},
++                        prefixes={c.family_id: (NativePrefix.from_tokens(
++                            c.planning_prefix or c.common_prefix, namespace=c.native_namespace
++                        ) if self.native_prefix_mode else tuple(c.planning_prefix or c.common_prefix))
++                                  for c in candidates},
+                     )
+                     source = self._selected_sources.get(family.family_id, 0)
+                     self.last_event.update(source=source, producer_source=source, producer_group=family.family_id)
+diff --git a/python/sglang/srt/mem_cache/convreplay_plan_transition.py b/python/sglang/srt/mem_cache/convreplay_plan_transition.py
+index 797079de3..ea76ff723 100644
+--- a/python/sglang/srt/mem_cache/convreplay_plan_transition.py
++++ b/python/sglang/srt/mem_cache/convreplay_plan_transition.py
+@@ -7,10 +7,21 @@ from typing import Callable
+ logger = logging.getLogger(__name__)
+ 
+ 
++def _same_target(left, right):
++    # Missing targets never prove content equality. Native targets carry a
++    # relation independently of their optional content digest.
++    if left is None or right is None:
++        return False
++    if left is right:
++        return True
++    matches = getattr(left, "matches", None)
++    return bool(matches(right)) if matches is not None else left == right
++
++
+ @dataclass(eq=False)
+ class StateInstall:
+     route: tuple[str, int]
+-    identity: str
++    identity: object
+     owner: str
+     ref: object
+     phase: str = "reserved"
+@@ -43,7 +54,7 @@ class StatePlanTransition:
+         self.waiting_groups = waiting_groups
+         self.can_release = can_release
+         self.reclaim = reclaim
+-        self.desired: dict[tuple[str, int], str] = {}
++        self.desired: dict[tuple[str, int], object] = {}
+         self.entries: dict[tuple[str, int], StateInstall] = {}
+         self.generation = -1
+         self.counts = dict(reserved=0, captured=0, ready=0, retired=0, released=0)
+@@ -51,11 +62,16 @@ class StatePlanTransition:
+     def update(self, generation, desired):
+         if generation < self.generation:
+             raise ValueError("State layout generation went backwards")
++        if any(target is None for target in desired.values()):
++            raise ValueError("State desired target must not be None")
+         self.generation = generation
+         self.desired = dict(desired)
+         for ticket in tuple(self.entries.values()):
+             identity = self.desired.get(ticket.route)
+-            if identity == ticket.identity:
++            if _same_target(identity, ticket.identity):
++                # KEEP was proved once here. Later completion checks can use
++                # the same target object without re-reading its prefix.
++                ticket.identity = identity
+                 continue
+             if ticket.phase != "ready" or identity is not None:
+                 self.retire(ticket)
+@@ -64,26 +80,26 @@ class StatePlanTransition:
+     def current(self, ticket):
+         return (
+             self.entries.get(ticket.route) is ticket
+-            and self.desired.get(ticket.route) == ticket.identity
++            and _same_target(self.desired.get(ticket.route), ticket.identity)
+             and ticket.phase != "retiring"
+         )
+ 
+     def retarget_desired(self, old_route, new_route, identity) -> bool:
+         """Move an unmaterialized desired route to an actual capture boundary."""
+         old_identity = self.desired.get(old_route)
+-        if old_identity is None:
++        if old_identity is None or identity is None:
+             return False
+         if old_route == new_route:
+-            return old_identity == identity
++            return _same_target(old_identity, identity)
+         if old_route in self.entries or new_route in self.entries:
+             target = self.entries.get(new_route)
+-            if target is None or target.identity != identity or target.phase != "ready":
++            if target is None or not _same_target(target.identity, identity) or target.phase != "ready":
+                 return False
+             self.desired.pop(old_route, None)
+             self.desired[new_route] = identity
+             return True
+         existing = self.desired.get(new_route)
+-        if existing is not None and existing != identity:
++        if existing is not None and not _same_target(existing, identity):
+             return False
+         self.desired.pop(old_route, None)
+         self.desired[new_route] = identity
+@@ -95,7 +111,7 @@ class StatePlanTransition:
+         self.settle()
+         if diagnostic is not None:
+             diagnostic["stage"] = "desired"
+-        if self.desired.get(route) != identity:
++        if not _same_target(self.desired.get(route), identity):
+             if diagnostic is not None:
+                 diagnostic["code"] = "RESERVE_DESIRED"
+             return None
+@@ -127,7 +143,7 @@ class StatePlanTransition:
+             # Under pressure only obsolete objects may yield space. A reader
+             # can delay reclamation, even when its object stops accepting hits.
+             for old in tuple(self.entries.values()):
+-                if self.desired.get(old.route) == old.identity:
++                if _same_target(self.desired.get(old.route), old.identity):
+                     continue
+                 if diagnostic is not None:
+                     diagnostic["stage"] = "retire"
+@@ -226,13 +242,13 @@ class StatePlanTransition:
+         ready = {
+             route
+             for route, ticket in self.entries.items()
+-            if ticket.phase == "ready" and self.desired.get(route) == ticket.identity
++            if ticket.phase == "ready" and _same_target(self.desired.get(route), ticket.identity)
+         }
+         waiting_groups = {route[0] for route in self.desired.keys() - ready}
+         waiting_groups.update(self.waiting_groups())
+         for ticket in tuple(self.entries.values()):
+             if ticket.phase == "retiring" or (
+-                self.desired.get(ticket.route) != ticket.identity
++                not _same_target(self.desired.get(ticket.route), ticket.identity)
+                 and (pressure or ticket.route[0] not in waiting_groups)
+             ):
+                 self.retire(ticket)
+diff --git a/python/sglang/srt/mem_cache/convreplay_runtime_plan.py b/python/sglang/srt/mem_cache/convreplay_runtime_plan.py
+index 67e185964..b058b287c 100644
+--- a/python/sglang/srt/mem_cache/convreplay_runtime_plan.py
++++ b/python/sglang/srt/mem_cache/convreplay_runtime_plan.py
+@@ -8,6 +8,8 @@ from dataclasses import asdict, dataclass, field
+ from enum import Enum
+ from typing import Any
+ 
++from sglang.srt.mem_cache.convreplay_native_prefix import NativePrefix
++
+ 
+ PLAN_SCHEMA_VERSION = 1
+ STATE_LATTICE_STRIDE = 64
+@@ -155,7 +157,7 @@ class ConvReplayRuntimePlan:
+     plan_id: str
+     generation: int
+     group_id: str
+-    prefix_identity: str
++    prefix_identity: str | None
+     anchor: int
+     objective_mode: str
+     memory_budget_state_equivalents: float
+@@ -171,14 +173,28 @@ class ConvReplayRuntimePlan:
+     expected_benefit: ConvReplayExpectedBenefit
+     cost_table_revision: str
+     state_bindings: tuple[ConvReplayStateBinding, ...] = ()
++    native_prefix_mode: bool = False
++    prefix_target: NativePrefix | None = None
+ 
+     def validate(self) -> None:
+         if self.schema_version != PLAN_SCHEMA_VERSION:
+             raise ValueError("unsupported ConvReplay plan schema version")
+         if self.generation < 0:
+             raise ValueError("plan generation must be non-negative")
+-        if not self.plan_id or not self.group_id or not self.prefix_identity:
++        if not self.plan_id or not self.group_id:
+             raise ValueError("plan identity fields must be non-empty")
++        if self.native_prefix_mode:
++            actual_anchor = next(
++                (binding.actual for binding in self.state_bindings
++                 if binding.candidate == self.anchor and binding.actual is not None),
++                self.anchor,
++            )
++            if (self.prefix_identity is not None
++                    or not isinstance(self.prefix_target, NativePrefix)
++                    or len(self.prefix_target) < actual_anchor):
++                raise ValueError("native plan requires its actual prefix relation")
++        elif not isinstance(self.prefix_identity, str) or not self.prefix_identity or self.prefix_target is not None:
++            raise ValueError("legacy plan requires a content identity string")
+         if not self.selected_lattice_states or self.selected_lattice_states[0] != self.anchor:
+             raise ValueError("first selected State must be the group anchor")
+         if list(self.selected_lattice_states) != sorted(set(self.selected_lattice_states)):
+@@ -283,6 +299,8 @@ def _load_enum(data: dict[str, Any], key: str, enum_type: type) -> Any:
+ 
+ 
+ def plan_from_dict(data: dict[str, Any]) -> ConvReplayRuntimePlan:
++    if data.get("native_prefix_mode", False):
++        raise ValueError("Native plans require object/pickle transport, not the legacy wire format")
+     rollback_data = data["rollback"]
+     benefit_data = data["expected_benefit"]
+     return ConvReplayRuntimePlan(
+@@ -291,6 +309,7 @@ def plan_from_dict(data: dict[str, Any]) -> ConvReplayRuntimePlan:
+         generation=int(data["generation"]),
+         group_id=data["group_id"],
+         prefix_identity=data["prefix_identity"],
++        native_prefix_mode=data.get("native_prefix_mode", False),
+         anchor=int(data["anchor"]),
+         objective_mode=data["objective_mode"],
+         memory_budget_state_equivalents=float(
+@@ -353,10 +372,14 @@ def envelope_from_dict(data: dict[str, Any]) -> ConvReplayPlanEnvelope:
+ 
+ 
+ def plan_wire(plan: ConvReplayRuntimePlan) -> dict[str, Any]:
++    if plan.native_prefix_mode or plan.prefix_target is not None:
++        raise ValueError("Native plans require object/pickle transport, not the legacy wire format")
+     return asdict(plan)
+ 
+ 
+ def envelope_wire(envelope: ConvReplayPlanEnvelope) -> dict[str, Any]:
++    if any(plan.native_prefix_mode or plan.prefix_target is not None for plan in envelope.plans):
++        raise ValueError("Native plans require object/pickle transport, not the legacy wire format")
+     return asdict(envelope)
+ 
+ 
+diff --git a/python/sglang/srt/mem_cache/convreplay_unified_value.py b/python/sglang/srt/mem_cache/convreplay_unified_value.py
+index 67c30f183..a46affe2c 100644
+--- a/python/sglang/srt/mem_cache/convreplay_unified_value.py
++++ b/python/sglang/srt/mem_cache/convreplay_unified_value.py
+@@ -142,6 +142,7 @@ class UnifiedRuntimeFamily:
+     state_ids: dict[int, Any] = field(default_factory=dict)
+     allocated_factor_pages: set = field(default_factory=set)
+     state_prefix_identities: dict[int, str | None] = field(default_factory=dict)
++    state_prefix_targets: dict[int, Any] = field(default_factory=dict)
+ 
+     def inventory_key(self) -> tuple:
+         def factors_key(factors):
+diff --git a/python/sglang/srt/mem_cache/radix_cache.py b/python/sglang/srt/mem_cache/radix_cache.py
+index 7609d44af..65965d7dd 100644
+--- a/python/sglang/srt/mem_cache/radix_cache.py
++++ b/python/sglang/srt/mem_cache/radix_cache.py
+@@ -163,7 +163,7 @@ class RadixKey:
+         self._check_compatible(other)
+         t0, t1 = self.token_ids, other.token_ids
+         assert type(t0) is type(t1), (type(t0), type(t1))
+-        n = min(len(t0), len(t1))
++        n = min(self._raw_len(), other._raw_len())
+ 
+         # Exponential search for the first diverging token: gallop in doubling
+         # windows (one C-level slice compare each), then binary-search the window
+diff --git a/python/sglang/srt/mem_cache/replayssm_convreplay_factor.py b/python/sglang/srt/mem_cache/replayssm_convreplay_factor.py
+index 1e5d27ed5..3d1b40301 100644
+--- a/python/sglang/srt/mem_cache/replayssm_convreplay_factor.py
++++ b/python/sglang/srt/mem_cache/replayssm_convreplay_factor.py
+@@ -12,7 +12,7 @@ from collections.abc import Hashable, Sequence
+ from contextlib import contextmanager
+ from dataclasses import dataclass
+ from enum import Enum
+-from typing import Protocol
++from typing import Protocol, TypeAlias
+ 
+ import torch
+ 
+@@ -27,9 +27,25 @@ from sglang.srt.mem_cache.replayssm_convreplay_hot_arena import (
+ 
+ from sglang.srt.mem_cache.replayssm_prefix_runtime import (
+     ReplaySSMLogicalNodeId,
++    ReplaySSMNativeFactorEndpoint,
+     ReplaySSMPrefixStateBinding,
+ )
+ 
++ReplaySSMConvReplayFactorEndpoint: TypeAlias = (
++    ReplaySSMLogicalNodeId | ReplaySSMNativeFactorEndpoint
++)
++
++
++def _validate_factor_endpoints(
++    source: ReplaySSMConvReplayFactorEndpoint,
++    stop: ReplaySSMConvReplayFactorEndpoint,
++) -> None:
++    if isinstance(source, ReplaySSMNativeFactorEndpoint) != isinstance(
++        stop, ReplaySSMNativeFactorEndpoint
++    ):
++        raise ValueError("ConvReplay Factor cannot mix native and legacy endpoints")
++
++
+ ARM_C_PAGE_TOKENS = 16
+ ARM_C_PAGES_PER_STATE = 8
+ ARM_C_PAYLOAD_COMPONENTS = frozenset(
+@@ -75,8 +91,8 @@ class ReplaySSMConvReplayFactorRef:
+     """One immutable Arm C Factor chain with typed page ownership."""
+ 
+     pages: tuple[ReplaySSMConvReplayPageId, ...]
+-    source: ReplaySSMLogicalNodeId
+-    stop: ReplaySSMLogicalNodeId
++    source: ReplaySSMConvReplayFactorEndpoint
++    stop: ReplaySSMConvReplayFactorEndpoint
+     lifecycle: ReplaySSMConvReplayLifecycle
+     restore_count: int = 0
+     materialized_state: ReplaySSMPrefixStateBinding | None = None
+@@ -84,6 +100,7 @@ class ReplaySSMConvReplayFactorRef:
+     source_window: ReplaySSMConvReplayWindowId | None = None
+ 
+     def __post_init__(self) -> None:
++        _validate_factor_endpoints(self.source, self.stop)
+         if not self.pages:
+             raise ValueError("ConvReplay Factor requires at least one page")
+         if self.stop.namespace != self.source.namespace:
+@@ -114,13 +131,14 @@ class ReplaySSMConvReplayFactorRef:
+ class ReplaySSMConvReplayFactorDescriptor:
+     """Wire format describing what a ConvReplay page must contain."""
+ 
+-    source: ReplaySSMLogicalNodeId
+-    stop: ReplaySSMLogicalNodeId
++    source: ReplaySSMConvReplayFactorEndpoint
++    stop: ReplaySSMConvReplayFactorEndpoint
+     representation: str = "CONVREPLAY"
+     payload_components: frozenset[str] = ARM_C_PAYLOAD_COMPONENTS
+     restore: str = "grouped_convreplay"
+ 
+     def __post_init__(self) -> None:
++        _validate_factor_endpoints(self.source, self.stop)
+         if self.representation != "CONVREPLAY":
+             raise ValueError("Arm C descriptor must use CONVREPLAY representation")
+         if self.payload_components != ARM_C_PAYLOAD_COMPONENTS:
+@@ -243,8 +261,8 @@ class ReplaySSMConvReplayFactorPool:
+         self._reader_refs: dict[ReplaySSMConvReplayPageId, int] = {}
+         self._own_reader_refs: dict[
+             tuple[
+-                ReplaySSMLogicalNodeId,
+-                ReplaySSMLogicalNodeId,
++                ReplaySSMConvReplayFactorEndpoint,
++                ReplaySSMConvReplayFactorEndpoint,
+                 tuple[ReplaySSMConvReplayPageId, ...],
+             ],
+             int,
+@@ -254,7 +272,7 @@ class ReplaySSMConvReplayFactorPool:
+         self._free_slots = list(range(page_capacity))
+         self._generation_counters: dict[tuple[str, int], int] = {}
+         self._refs: dict[
+-            tuple[ReplaySSMLogicalNodeId, ReplaySSMLogicalNodeId],
++            tuple[ReplaySSMConvReplayFactorEndpoint, ReplaySSMConvReplayFactorEndpoint],
+             ReplaySSMConvReplayFactorRef,
+         ] = {}
+         self._conv_windows: ReplaySSMConvReplayConvWindowPool | None = None
+@@ -449,7 +467,7 @@ class ReplaySSMConvReplayFactorPool:
+     def publish_view(
+         self,
+         parent: ReplaySSMConvReplayFactorRef,
+-        stop: ReplaySSMLogicalNodeId,
++        stop: ReplaySSMConvReplayFactorEndpoint,
+     ) -> ReplaySSMConvReplayFactorRef:
+         """Publish an endpoint lifecycle view over shared prefix pages.
+ 
+@@ -458,6 +476,7 @@ class ReplaySSMConvReplayFactorPool:
+         share one set of immutable physical pages.
+         """
+         self._validate(parent)
++        _validate_factor_endpoints(parent.source, stop)
+         parent_lifecycle = self._lifecycle(parent)
+         if parent_lifecycle == ReplaySSMConvReplayLifecycle.CAPTURED:
+             view_lifecycle = ReplaySSMConvReplayLifecycle.CAPTURED
+@@ -976,6 +995,7 @@ class ReplaySSMConvReplayPhysicalFactorPool(ReplaySSMConvReplayFactorPool):
+                 raise ValueError("ConvReplay nonempty prefix requires a parent")
+         else:
+             self._validate(parent)
++            _validate_factor_endpoints(descriptor.source, parent.source)
+             if parent.source.token_length != 0:
+                 raise ValueError("ConvReplay prefix parent requires source zero")
+             if self._lifecycle(parent) not in (
+diff --git a/python/sglang/srt/mem_cache/replayssm_convreplay_runtime.py b/python/sglang/srt/mem_cache/replayssm_convreplay_runtime.py
+index bb3f3159f..cfa812d3a 100644
+--- a/python/sglang/srt/mem_cache/replayssm_convreplay_runtime.py
++++ b/python/sglang/srt/mem_cache/replayssm_convreplay_runtime.py
+@@ -104,6 +104,7 @@ class ReplaySSMConvReplayRuntimeManager:
+     """Stage materialized endpoint States into active per-request slots."""
+ 
+     RouteKey = tuple[str, int]
++    use_plan_identity_reuse = False
+ 
+     @staticmethod
+     def _route_key(group: str | None, endpoint: int) -> tuple[str, int]:
+@@ -140,6 +141,9 @@ class ReplaySSMConvReplayRuntimeManager:
+             ticket = transition.entries.get(route)
+             if ticket is None or ticket.phase != "ready":
+                 return False
++            native = getattr(self, "_native_state", None)
++            if native is not None and not native.ready(ticket):
++                return False
+         state_ref = self._state_replica_refs.get(route)
+         return bool(
+             route in self._states
+@@ -180,6 +184,7 @@ class ReplaySSMConvReplayRuntimeManager:
+         state_ref = self._state_replica_refs.pop(route)
+         self._states.pop(route, None)
+         self._state_prefix_identities.pop(route, None)
++        self._state_prefix_targets.pop(route, None)
+         self._state_ready_events.pop(route, None)
+         entry = self._materialized_entries_by_route.pop(route, None)
+         if entry is not None and self.endpoint_catalog is not None:
+@@ -304,12 +309,16 @@ class ReplaySSMConvReplayRuntimeManager:
+         if getattr(self, "_state_transition", None) is not None:
+             self._state_transition.settle()
+ 
+-    def register_tree_spans_for_request(self, tree_cache, request, token_ids) -> None:
++    def register_tree_spans_for_request(
++        self, tree_cache, request, token_ids, *, insert_result=None
++    ) -> None:
+         custom = getattr(request.sampling_params, "custom_params", None)
+         if not isinstance(custom, dict):
+             return
+         if self._online_planner is not None:
+-            self._register_tree_states_for_request(tree_cache, request, token_ids)
++            self._register_tree_states_for_request(
++                tree_cache, request, token_ids, insert_result=insert_result
++            )
+         server_args = getattr(getattr(self, "model_runner", None), "server_args", None)
+         if (
+             getattr(server_args, "convreplay_online_cache_budget", None) is not None
+@@ -377,7 +386,12 @@ class ReplaySSMConvReplayRuntimeManager:
+                     record.ref.pages[0].generation,
+                 )
+ 
+-    def _register_tree_states_for_request(self, tree_cache, request, token_ids):
++    def _register_tree_states_for_request(
++        self, tree_cache, request, token_ids, *, insert_result=None
++    ):
++        native = getattr(self, "_native_state", None)
++        if native is not None:
++            return native.register(tree_cache, request, token_ids, insert_result)
+         from sglang.srt.mem_cache.radix_cache import RadixKey
+ 
+         custom = request.sampling_params.custom_params
+@@ -465,12 +479,14 @@ class ReplaySSMConvReplayRuntimeManager:
+         self._factor_tree_caches = {}
+         self._factor_binding_waiters = set()
+         self._state_tree_caches = {}
++        self._state_tree_nodes = {}
+         self._tree_registered_state_routes: set[tuple[str, int, int]] = set()
+         self._states: dict[
+             ReplaySSMConvReplayRuntimeManager.RouteKey,
+             tuple[torch.Tensor, torch.Tensor],
+         ] = {}
+-        self._state_prefix_identities: dict[tuple[str, int], str] = {}
++        self._state_prefix_identities: dict[tuple[str, int], str | None] = {}
++        self._state_prefix_targets: dict[tuple[str, int], object] = {}
+         self._state_ready_events: dict[
+             ReplaySSMConvReplayRuntimeManager.RouteKey, torch.cuda.Event
+         ] = {}
+@@ -1238,13 +1254,20 @@ class ReplaySSMConvReplayRuntimeManager:
+             item = family(group)
+             item.state_ids[endpoint] = (id(pool), ref)
+             item.state_prefix_identities[endpoint] = identities.get((group, endpoint))
++            native = getattr(self, "_native_state", None)
++            if native is not None:
++                item.state_prefix_targets[endpoint] = self._state_prefix_targets.get(
++                    (group, endpoint)
++                )
+             cache_refs, readers = pool.ref_counts(ref)
+             ticket = (
+                 self._state_transition.entries.get((group, endpoint))
+                 if self._state_transition is not None else None
+             )
+             if ticket is not None:
+-                if ticket.phase == "ready":
++                if ticket.phase == "ready" and (
++                    native is None or native.ready(ticket)
++                ):
+                     item.states[endpoint] = 0
+                 elif ticket.phase in ("reserved", "captured"):
+                     item.pending_states.add(endpoint)
+@@ -1306,7 +1329,7 @@ class ReplaySSMConvReplayRuntimeManager:
+         return inventory
+ 
+     def _observe_online_request(
+-        self, input_ids, *, evidence=None, native_depth=None
++        self, input_ids, *, evidence=None, native_depth=None, namespace=None
+     ) -> None:
+         if self._online_planner is None or not input_ids:
+             return
+@@ -1315,12 +1338,19 @@ class ReplaySSMConvReplayRuntimeManager:
+             # checkpoint. All available recurrent objects are in the inventory.
+             native_depth = 0
+         planner_started = time.perf_counter()
++        native = getattr(self, "_native_state", None)
++        native_mode = self._online_planner.native_prefix_mode
++        integer_input = (getattr(self._online_planner, "use_native_sequence_identity", False)
++                         and type(input_ids) is array and input_ids.typecode == "q")
+         envelope = self._online_planner.observe(
+-            list(input_ids),
++            input_ids if (native_mode or integer_input) else list(input_ids),
+             evidence=evidence,
+             native_depth=native_depth,
+             runtimes=self.planner_inventory(),
++            **({"namespace": namespace} if native_mode else {}),
+         )
++        if native is not None:
++            native.observe_namespace(input_ids, namespace)
+         if self._online_planner._async_pending is not None:
+             if self._async_worker is not None:
+                 self._async_worker.submit(self._online_planner._async_pending)
+@@ -1366,7 +1396,32 @@ class ReplaySSMConvReplayRuntimeManager:
+                         planner._async_observed-result["observed"], result["solve_ms"], result["cpu_ms"])
+         planner.async_stats["main_ms"] += (time.perf_counter()-started)*1000
+ 
++    def _plan_boundary_identities(self, group, tokens, boundaries):
++        # Family prefixes are mutable. Prove the shared prefix once per plan,
++        # rather than trusting family IDs or object identity across observations.
++        prefix = tuple(tokens)
++        cache = getattr(self, "_plan_identity_cache", None)
++        if cache is None:
++            cache = self._plan_identity_cache = {}
++        previous, known = cache.get(group, ((), {}))
++        common = min(len(previous), len(prefix))
++        if previous[:common] != prefix[:common]:
++            known = {}
++        result = {}
++        for boundary in boundaries:
++            if boundary in result:
++                continue
++            identity = known.get(boundary) if boundary <= common else None
++            result[boundary] = (
++                identity if identity is not None
++                else _token_prefix_identity(prefix[:boundary])
++            )
++        # Retain only the latest selected endpoints, not every historical plan.
++        cache[group] = (prefix, result)
++        return result
++
+     def _apply_online_envelope(self, envelope, *, evidence=None, planner_cpu_ms=0.0):
++        native = getattr(self, "_native_state", None)
+         normalized_plans = []
+         for plan in envelope.plans:
+             bindings = []
+@@ -1384,6 +1439,10 @@ class ReplaySSMConvReplayRuntimeManager:
+             )
+         if tuple(normalized_plans) != envelope.plans:
+             envelope = replace(envelope, plans=tuple(normalized_plans))
++        if native is not None:
++            # A vanished actual State can become a logical grid candidate
++            # beyond this prefix; validate the normalized target before apply.
++            envelope = native.filter_envelope(envelope)
+         self._runtime_plan_catalog.apply(envelope)
+         transition = self._get_state_transition()
+         if transition is not None:
+@@ -1401,16 +1460,39 @@ class ReplaySSMConvReplayRuntimeManager:
+                     for binding in plan.state_bindings
+                     if binding.actual is not None
+                 }
++                identities = None
++                if native is not None:
++                    identities = native.plan_targets(plan, family)
++                elif self.use_plan_identity_reuse:
++                    boundaries = [
++                        bindings.get(candidate, candidate)
++                        for candidate in plan.selected_lattice_states
++                        if 0 < bindings.get(candidate, candidate) <= len(tokens)
++                    ]
++                    boundaries.extend(factor.stop for factor in plan.factors)
++                    identities = self._plan_boundary_identities(
++                        plan.group_id, tokens, boundaries
++                    )
+                 for candidate in plan.selected_lattice_states:
+                     boundary = bindings.get(candidate, candidate)
+                     if 0 < boundary <= len(tokens):
+-                        desired[(plan.group_id, boundary)] = _token_prefix_identity(
+-                            tokens[:boundary]
++                        desired[(plan.group_id, boundary)] = (
++                            identities[boundary] if identities is not None
++                            else _token_prefix_identity(tokens[:boundary])
+                         )
+                 for factor in plan.factors:
+                     desired_factors[(plan.group_id, factor.stop)] = (
+-                        factor.source, _token_prefix_identity(tokens[:factor.stop])
++                        factor.source,
++                        identities[factor.stop] if identities is not None
++                        else _token_prefix_identity(tokens[:factor.stop]),
+                     )
++            if native is None and self.use_plan_identity_reuse:
++                active_groups = {plan.group_id for plan in envelope.plans}
++                self._plan_identity_cache = {
++                    group: value
++                    for group, value in getattr(self, "_plan_identity_cache", {}).items()
++                    if group in active_groups
++                }
+             if self._factor_transition is not None:
+                 self._factor_transition.update(desired_factors)
+             transition.update(envelope.generation, desired)
+@@ -1532,6 +1614,9 @@ class ReplaySSMConvReplayRuntimeManager:
+         self._tree_registered_state_routes.discard(
+             (group, endpoint, ticket.ref.generation)
+         )
++        native = getattr(self, "_native_state", None)
++        if native is not None:
++            native.detach(ticket)
+ 
+     def _reclaim_state_capacity(self):
+         if getattr(self, "_full_factor_shared_budget", 0):
+@@ -1700,6 +1785,7 @@ class ReplaySSMConvReplayRuntimeManager:
+         self._states.pop(ticket.route, None)
+         self._state_replica_refs.pop(ticket.route, None)
+         self._state_prefix_identities.pop(ticket.route, None)
++        self._state_prefix_targets.pop(ticket.route, None)
+ 
+     def finish_state_installs(self, request_id):
+         """Cancel unpublished work after the request's last tree insertion."""
+@@ -1723,6 +1809,7 @@ class ReplaySSMConvReplayRuntimeManager:
+         kmax = int(getattr(args, "convreplay_multi_state_capture_kmax", 0))
+         chunk = int(getattr(args, "mamba_cache_chunk_size", 64))
+         capture_policy = getattr(args, "convreplay_state_capture", "exact")
++        native = getattr(self, "_native_state", None)
+         if probe is not None:
+             probe.configure(chunk, kmax, capture_policy, transition)
+         used = 0
+@@ -1795,9 +1882,16 @@ class ReplaySSMConvReplayRuntimeManager:
+                     if capture_boundary <= prefix or boundary - capture_boundary > chunk:
+                         continue
+                     if capture_boundary != boundary:
+-                        capture_identity = _token_prefix_identity(
+-                            tokens[:capture_boundary]
+-                        )
++                        # Match the original candidate before truncating it: a
++                        # request on another branch must not retarget the plan.
++                        if native is not None:
++                            if not native.matches_request(identity, request, boundary):
++                                continue
++                            capture_identity = identity.prefix(capture_boundary)
++                        else:
++                            capture_identity = _token_prefix_identity(
++                                tokens[:capture_boundary]
++                            )
+                         capture_route = (group, capture_boundary)
+                         if not transition.retarget_desired(
+                             route, capture_route, capture_identity
+@@ -1816,7 +1910,11 @@ class ReplaySSMConvReplayRuntimeManager:
+                     continue
+                 if observation is not None:
+                     probe.stage("identity")
+-                if _token_prefix_identity(tokens[:boundary]) != identity:
++                if not (
++                    native.matches_request(identity, request, boundary)
++                    if native is not None else
++                    _token_prefix_identity(tokens[:boundary]) == identity
++                ):
+                     if observation is not None:
+                         probe.finish(observation, "IDENTITY")
+                     continue
+@@ -1832,7 +1930,11 @@ class ReplaySSMConvReplayRuntimeManager:
+                 if ticket is None:
+                     continue
+                 self._state_replica_refs[route] = ticket.ref
+-                self._state_prefix_identities[route] = identity
++                if native is not None:
++                    if not native.reserved(ticket, request):
++                        continue
++                else:
++                    self._state_prefix_identities[route] = identity
+                 custom["convreplay_kv_keep_end"] = max(
+                     boundary, custom.get("convreplay_kv_keep_end", 0)
+                 )
+@@ -1870,6 +1972,10 @@ class ReplaySSMConvReplayRuntimeManager:
+         for ticket in tuple(transition.entries.values()):
+             if ticket.owner not in rows or ticket.phase != "reserved":
+                 continue
++            native = getattr(self, "_native_state", None)
++            if native is not None and not native.capture_valid(ticket):
++                transition.retire(ticket)
++                continue
+             row = rows[ticket.owner]
+             prefix = int(forward_batch.extend_prefix_lens_cpu[row])
+             extend = int(forward_batch.extend_seq_lens_cpu[row])
+@@ -1917,6 +2023,10 @@ class ReplaySSMConvReplayRuntimeManager:
+                 or ticket.phase != "reserved"
+             ):
+                 continue
++            native = getattr(self, "_native_state", None)
++            if native is not None and not native.capture_valid(ticket):
++                transition.retire(ticket)
++                continue
+             try:
+                 pool.copy_into_reserved(
+                     ticket.ref,
+@@ -2085,7 +2195,8 @@ class ReplaySSMConvReplayRuntimeManager:
+                     len(match_result.device_indices), match_result.full_kv_hit_length
+                 )
+             self._observe_online_request(
+-                input_ids, evidence=evidence, native_depth=native_depth
++                input_ids, evidence=evidence, native_depth=native_depth,
++                namespace=getattr(request, "extra_key", None),
+             )
+             event = self._online_planner.last_event if self._online_planner else None
+             request._convreplay_online_event = event
+@@ -2590,6 +2701,7 @@ class ReplaySSMConvReplayRuntimeManager:
+         for route in state_routes:
+             self._states.pop(route, None)
+             self._state_prefix_identities.pop(route, None)
++            self._state_prefix_targets.pop(route, None)
+             self._state_ready_events.pop(route, None)
+             state_ref = self._state_replica_refs.pop(route, None)
+             if state_ref is None or self.materialized_state_pool is None:
+@@ -2643,7 +2755,12 @@ class ReplaySSMConvReplayRuntimeManager:
+                 retired += 1
+ 
+         self._states.clear()
++        self._plan_identity_cache = {}
+         self._state_prefix_identities.clear()
++        self._state_prefix_targets.clear()
++        native = getattr(self, "_native_state", None)
++        if native is not None:
++            native.reset()
+         self._state_ready_events.clear()
+         self._state_replica_refs.clear()
+         self._materialized_entries_by_route.clear()
+diff --git a/python/sglang/srt/mem_cache/replayssm_prefix_runtime.py b/python/sglang/srt/mem_cache/replayssm_prefix_runtime.py
+index 378ebc17d..f4915290c 100644
+--- a/python/sglang/srt/mem_cache/replayssm_prefix_runtime.py
++++ b/python/sglang/srt/mem_cache/replayssm_prefix_runtime.py
+@@ -57,6 +57,29 @@ class ReplaySSMLogicalNodeId:
+             raise ValueError("logical node token length must be non-negative")
+ 
+ 
++@dataclass(frozen=True, order=True)
++class ReplaySSMNativeFactorEndpoint:
++    """Pool endpoint without a content digest or a native-tree identity.
++
++    Callers allocate a distinct namespace for every independent owner/view.
++    Native-tree bindings remain separate, even when owners share a tree endpoint.
++    """
++
++    namespace: str
++    token_length: int
++    prefix_hash: None = field(default=None, init=False)
++
++    def __post_init__(self) -> None:
++        if not isinstance(self.namespace, str) or not self.namespace:
++            raise ValueError("native Factor namespace must be non-empty")
++        if (
++            not isinstance(self.token_length, int)
++            or isinstance(self.token_length, bool)
++            or self.token_length < 0
++        ):
++            raise ValueError("native Factor token length must be a non-negative integer")
++
++
+ @dataclass(frozen=True)
+ class ReplaySSMPrefixStateBinding:
+     """Stable Radix identity resolved to a current physical State at restore time."""
+@@ -64,6 +87,10 @@ class ReplaySSMPrefixStateBinding:
+     node: ReplaySSMLogicalNodeId
+     compatibility: ReplaySSMCompatibilityKey
+ 
++    def __post_init__(self) -> None:
++        if isinstance(self.node, ReplaySSMNativeFactorEndpoint):
++            raise ValueError("State binding cannot use a native Factor endpoint")
++
+ 
+ @dataclass(frozen=True)
+ class ReplaySSMDeferredPrefixBinding:
+diff --git a/python/sglang/srt/mem_cache/unified_radix_cache.py b/python/sglang/srt/mem_cache/unified_radix_cache.py
+index 5ce3ce65d..dce5c5026 100644
+--- a/python/sglang/srt/mem_cache/unified_radix_cache.py
++++ b/python/sglang/srt/mem_cache/unified_radix_cache.py
+@@ -487,7 +487,23 @@ class UnifiedRadixCache(BasePrefixCache):
+         ))
+         if not match.convreplay_restore_accepted:
+             return False
+-        node = self.tree_core.node_by_id(match.last_device_node)
++        return self._bind_convreplay_source_state_node(
++            match.last_device_node, group=group, endpoint=endpoint, generation=generation
++        )
++
++    def _bind_convreplay_source_state_node(
++        self, node_id, *, group: str, endpoint: int, generation: int
++    ) -> bool:
++        """Bind a boundary already resolved by native matching or insertion.
++
++        The producer owns the exact endpoint/path relationship. This method
++        shares the existing binding directory without another token tree walk.
++        """
++        if self.disable or not self.is_mamba_enabled or endpoint <= 0:
++            return False
++        node = self.tree_core.node_by_id(node_id)
++        if node.component_data[ComponentType.FULL].value is None:
++            return False
+         bindings = node.component_data[ComponentType.MAMBA].metadata.setdefault(
+             _CONVREPLAY_SOURCE_STATES_KEY, {}
+         )
+@@ -503,6 +519,58 @@ class UnifiedRadixCache(BasePrefixCache):
+         self._convreplay_source_binding_owners[(group, endpoint, generation)] = bindings
+         return True
+ 
++    def _native_convreplay_insert_endpoints(self, result, namespace):
++        """Share one native insert path within its synchronous publication callback."""
++        cached = getattr(result, "_convreplay_native_endpoints", None)
++        core = self.tree_core
++        if cached is not None:
++            root, previous_namespace, endpoints = cached
++            if root is not core.root_node or previous_namespace != namespace:
++                raise ValueError("Native insertion context belongs to another tree/namespace")
++            return endpoints
++        node = core.node_by_id(result.last_device_node)
++        reverse = []
++        while node is not core.root_node:
++            if (node.parent is None or node.key.is_bigram or node.key.extra_key != namespace
++                    or node.parent.children.get(node.key.child_key(self.page_size)) is not node):
++                raise ValueError("Native insertion endpoint is detached or incompatible")
++            full = node.component_data[ComponentType.FULL].value
++            if full is None or len(full) != len(node.key):
++                raise ValueError("Native insertion path lacks FULL KV")
++            reverse.append(node)
++            node = node.parent
++        endpoints, depth = {0: core.root_node}, 0
++        for node in reversed(reverse):
++            depth += len(node.key)
++            endpoints[depth] = node
++        result._convreplay_native_endpoints = core.root_node, namespace, endpoints
++        return endpoints
++
++    def register_convreplay_source_state_native(
++        self, insert_result, target, *, group: str, endpoint: int, generation: int
++    ) -> bool:
++        """Publish State from the native insertion's path, without re-matching tokens."""
++        from sglang.srt.mem_cache.convreplay_native_prefix import NativePrefix
++
++        if (self.disable or not self.is_mamba_enabled or not isinstance(target, NativePrefix)
++                or endpoint <= 0 or len(target) != endpoint or endpoint % self.page_size):
++            return False
++        endpoints = self._native_convreplay_insert_endpoints(insert_result, target.namespace)
++        if endpoint > max(endpoints):
++            return False
++        if endpoint not in endpoints:
++            stops = sorted(endpoints)
++            for start, stop in zip(stops, stops[1:]):
++                if start < endpoint < stop:
++                    parent = self._materialize_convreplay_boundary(
++                        endpoints[stop].id, endpoint - start
++                    )
++                    endpoints[endpoint] = self.tree_core.node_by_id(parent)
++                    break
++        return self._bind_convreplay_source_state_node(
++            endpoints[endpoint].id, group=group, endpoint=endpoint, generation=generation
++        )
++
+     def unregister_convreplay_source_state(self, binding) -> None:
+         """Detach only this generation without another prefix-tree traversal."""
+         bindings = getattr(self, "_convreplay_source_binding_owners", {}).pop(
+@@ -511,6 +579,26 @@ class UnifiedRadixCache(BasePrefixCache):
+         if bindings is not None and bindings.get(binding.group) == binding:
+             del bindings[binding.group]
+ 
++    def _materialize_convreplay_boundary(self, node_id, split_len: int):
++        """Split an already located State boundary using ordinary radix semantics.
++
++        Unlike reclamation maintenance, ordinary prefix matching allows locks:
++        the existing component split hooks transfer their ownership correctly.
++        The caller has resolved the boundary on a completed native insert path.
++        """
++        core = self.tree_core
++        node = core.node_by_id(node_id)
++        if (core.has_ongoing_insert() or core.is_eagle or node.parent is None
++                or type(split_len) is not int or not 0 < split_len < len(node.key)
++                or split_len % self.page_size
++                or node.parent.children.get(node.key.child_key(self.page_size)) is not node
++                or node.component_data[ComponentType.FULL].value is None):
++            raise ValueError("Invalid native State boundary")
++        parent, action = core._split_node(node.key, node, split_len)
++        if action is not None:
++            self._apply_cache_actions([action])
++        return parent.id
++
+     def register_convreplay_logical_span(
+         self,
+         key: RadixKey,
+@@ -573,12 +661,21 @@ class UnifiedRadixCache(BasePrefixCache):
+             if metadata.get(_CONVREPLAY_LOGICAL_SPAN_KEY) == binding:
+                 del metadata[_CONVREPLAY_LOGICAL_SPAN_KEY]
+ 
+-    def _register_convreplay_req_spans(self, req: Req, token_ids) -> None:
++    def _register_convreplay_req_spans(
++        self, req: Req, token_ids, *, insert_result: Optional[InsertResult] = None
++    ) -> None:
+         runtime = getattr(
+             self.req_to_token_pool, "_convreplay_runtime_manager", None
+         )
+         if runtime is not None:
+             runtime.register_tree_spans_for_request(self, req, token_ids)
++            on_insert = getattr(runtime, "on_full_factor_insert_result", None)
++            if on_insert is not None and insert_result is not None:
++                try:
++                    on_insert(self, req, token_ids, insert_result)
++                finally:
++                    if hasattr(insert_result, "_convreplay_native_endpoints"):
++                        del insert_result._convreplay_native_endpoints
+ 
+     def insert(self, params: InsertParams) -> InsertResult:
+         if self.disable:
+@@ -1004,7 +1101,9 @@ class UnifiedRadixCache(BasePrefixCache):
+             insert_params.key = radix_key
+             insert_params.value = values
+             result = self.insert(insert_params)
+-            self._register_convreplay_req_spans(req, token_ids)
++            self._register_convreplay_req_spans(
++                req, token_ids, insert_result=result
++            )
+ 
+             trace_role, trace_group = _convreplay_trace_context(req)
+             if _CONVREPLAY_TREE_TRACE and trace_role:
+@@ -1122,7 +1221,9 @@ class UnifiedRadixCache(BasePrefixCache):
+         insert_params.key = radix_key
+         insert_params.value = values
+         result = self.insert(insert_params)
+-        self._register_convreplay_req_spans(req, token_ids[:effective_cache_len])
++        self._register_convreplay_req_spans(
++            req, token_ids[:effective_cache_len], insert_result=result
++        )
+ 
+         # A continuing request owns its live recurrent state. Match the KV just
+         # inserted for ownership/locking, independently of reusable checkpoints.

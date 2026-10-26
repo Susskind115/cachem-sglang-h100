@@ -1,0 +1,36 @@
+{
+  "status": "complete",
+  "receipts_verified": true,
+  "metrics": {
+    "requests": 132,
+    "ttft_ms": {
+      "n": 132,
+      "mean": 107.62039030140096,
+      "p50": 75.21102437749505,
+      "p99": 510.3930248878896,
+      "max": 639.5565811544657
+    },
+    "completion_window_s": 17.69523102696985,
+    "completion_rps": 7.45963699478208,
+    "slo_ms": 500,
+    "slo_passed": 130,
+    "slo_goodput_rps": 7.346612191830837,
+    "active_tokens": {
+      "n": 132,
+      "mean": 584.5833333333334,
+      "p50": 64.0,
+      "p99": 8222,
+      "max": 9523
+    },
+    "active_token_total": 77165,
+    "prompt_token_total": 791129,
+    "cached_token_total": 713964,
+    "send_lag_ms": {
+      "n": 132,
+      "mean": 0.9544524282467916,
+      "p50": 0.8522634416632258,
+      "p99": 2.916195993112325,
+      "max": 4.067753037669597
+    }
+  }
+}
