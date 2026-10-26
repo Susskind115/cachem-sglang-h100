@@ -1,16 +1,26 @@
 """Canonical ConvReplay prefix identity producers.
 
-The uint64 mode is the current compatibility contract. The uint32 mode is an
-explicit opt-in bridge to SGLang's native hash interface; it is not enabled by
-runtime defaults and must not be mixed with uint64 identities in one pool or
-planner epoch.
+The default uint32 mode uses SGLang's native hash interface. Select the legacy
+uint64 contract with SGLANG_CONVREPLAY_IDENTITY_MODE=uint64 before starting a
+fresh process and fresh pools.
+All ranks and planner workers must inherit the same setting. Existing uint64
+records or frozen planner jobs must not be loaded into a uint32 process.
 """
 
 from array import array
 import hashlib
+import os
 
 
 UINT32_MAX = (1 << 32) - 1
+IDENTITY_MODE = os.environ.get("SGLANG_CONVREPLAY_IDENTITY_MODE", "sglang_uint32")
+if IDENTITY_MODE not in ("uint64", "sglang_uint32"):
+    raise ValueError(f"unknown ConvReplay identity mode: {IDENTITY_MODE}")
+
+
+def prefix_identity_mode() -> str:
+    """Return the startup mode. Changing the environment cannot migrate live pools."""
+    return IDENTITY_MODE
 
 
 def _uint64_identity(tokens) -> str:
@@ -35,13 +45,16 @@ def _uint32_native_identity(tokens) -> str:
     return "sha256:" + digest
 
 
-def canonical_prefix_identity(tokens, *, mode="uint64") -> str:
-    """Return the versioned ConvReplay identity with an explicit mode.
+def canonical_prefix_identity(tokens, *, mode=None) -> str:
+    """Return a ConvReplay identity using the startup or explicitly selected mode.
 
+    The default is frozen at module import; live mode switching is unsupported.
     ``uint64`` preserves the existing runtime and planner byte contract.
-    ``sglang_uint32`` is a migration candidate only; callers must select the
-    same mode for every producer and consumer domain before using it online.
+    ``sglang_uint32`` is the default. Callers must select the same mode for
+    every producer and consumer domain before using it online.
     """
+    if mode is None:
+        mode = IDENTITY_MODE
     if mode == "uint64":
         return _uint64_identity(tokens)
     if mode == "sglang_uint32":

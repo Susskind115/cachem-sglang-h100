@@ -8,6 +8,8 @@ from dataclasses import asdict, dataclass, field
 from enum import Enum
 from typing import Any
 
+from sglang.srt.mem_cache.convreplay_native_prefix import NativePrefix
+
 
 PLAN_SCHEMA_VERSION = 1
 STATE_LATTICE_STRIDE = 64
@@ -155,7 +157,7 @@ class ConvReplayRuntimePlan:
     plan_id: str
     generation: int
     group_id: str
-    prefix_identity: str
+    prefix_identity: str | None
     anchor: int
     objective_mode: str
     memory_budget_state_equivalents: float
@@ -171,14 +173,28 @@ class ConvReplayRuntimePlan:
     expected_benefit: ConvReplayExpectedBenefit
     cost_table_revision: str
     state_bindings: tuple[ConvReplayStateBinding, ...] = ()
+    native_prefix_mode: bool = False
+    prefix_target: NativePrefix | None = None
 
     def validate(self) -> None:
         if self.schema_version != PLAN_SCHEMA_VERSION:
             raise ValueError("unsupported ConvReplay plan schema version")
         if self.generation < 0:
             raise ValueError("plan generation must be non-negative")
-        if not self.plan_id or not self.group_id or not self.prefix_identity:
+        if not self.plan_id or not self.group_id:
             raise ValueError("plan identity fields must be non-empty")
+        if self.native_prefix_mode:
+            actual_anchor = next(
+                (binding.actual for binding in self.state_bindings
+                 if binding.candidate == self.anchor and binding.actual is not None),
+                self.anchor,
+            )
+            if (self.prefix_identity is not None
+                    or not isinstance(self.prefix_target, NativePrefix)
+                    or len(self.prefix_target) < actual_anchor):
+                raise ValueError("native plan requires its actual prefix relation")
+        elif not isinstance(self.prefix_identity, str) or not self.prefix_identity or self.prefix_target is not None:
+            raise ValueError("legacy plan requires a content identity string")
         if not self.selected_lattice_states or self.selected_lattice_states[0] != self.anchor:
             raise ValueError("first selected State must be the group anchor")
         if list(self.selected_lattice_states) != sorted(set(self.selected_lattice_states)):
@@ -283,6 +299,8 @@ def _load_enum(data: dict[str, Any], key: str, enum_type: type) -> Any:
 
 
 def plan_from_dict(data: dict[str, Any]) -> ConvReplayRuntimePlan:
+    if data.get("native_prefix_mode", False):
+        raise ValueError("Native plans require object/pickle transport, not the legacy wire format")
     rollback_data = data["rollback"]
     benefit_data = data["expected_benefit"]
     return ConvReplayRuntimePlan(
@@ -291,6 +309,7 @@ def plan_from_dict(data: dict[str, Any]) -> ConvReplayRuntimePlan:
         generation=int(data["generation"]),
         group_id=data["group_id"],
         prefix_identity=data["prefix_identity"],
+        native_prefix_mode=data.get("native_prefix_mode", False),
         anchor=int(data["anchor"]),
         objective_mode=data["objective_mode"],
         memory_budget_state_equivalents=float(
@@ -353,10 +372,14 @@ def envelope_from_dict(data: dict[str, Any]) -> ConvReplayPlanEnvelope:
 
 
 def plan_wire(plan: ConvReplayRuntimePlan) -> dict[str, Any]:
+    if plan.native_prefix_mode or plan.prefix_target is not None:
+        raise ValueError("Native plans require object/pickle transport, not the legacy wire format")
     return asdict(plan)
 
 
 def envelope_wire(envelope: ConvReplayPlanEnvelope) -> dict[str, Any]:
+    if any(plan.native_prefix_mode or plan.prefix_target is not None for plan in envelope.plans):
+        raise ValueError("Native plans require object/pickle transport, not the legacy wire format")
     return asdict(envelope)
 
 

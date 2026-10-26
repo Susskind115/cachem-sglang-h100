@@ -142,6 +142,7 @@ class UnifiedRuntimeFamily:
     state_ids: dict[int, Any] = field(default_factory=dict)
     allocated_factor_pages: set = field(default_factory=set)
     state_prefix_identities: dict[int, str | None] = field(default_factory=dict)
+    state_prefix_targets: dict[int, Any] = field(default_factory=dict)
 
     def inventory_key(self) -> tuple:
         def factors_key(factors):

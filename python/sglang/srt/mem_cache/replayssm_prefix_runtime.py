@@ -57,12 +57,39 @@ class ReplaySSMLogicalNodeId:
             raise ValueError("logical node token length must be non-negative")
 
 
+@dataclass(frozen=True, order=True)
+class ReplaySSMNativeFactorEndpoint:
+    """Pool endpoint without a content digest or a native-tree identity.
+
+    Callers allocate a distinct namespace for every independent owner/view.
+    Native-tree bindings remain separate, even when owners share a tree endpoint.
+    """
+
+    namespace: str
+    token_length: int
+    prefix_hash: None = field(default=None, init=False)
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.namespace, str) or not self.namespace:
+            raise ValueError("native Factor namespace must be non-empty")
+        if (
+            not isinstance(self.token_length, int)
+            or isinstance(self.token_length, bool)
+            or self.token_length < 0
+        ):
+            raise ValueError("native Factor token length must be a non-negative integer")
+
+
 @dataclass(frozen=True)
 class ReplaySSMPrefixStateBinding:
     """Stable Radix identity resolved to a current physical State at restore time."""
 
     node: ReplaySSMLogicalNodeId
     compatibility: ReplaySSMCompatibilityKey
+
+    def __post_init__(self) -> None:
+        if isinstance(self.node, ReplaySSMNativeFactorEndpoint):
+            raise ValueError("State binding cannot use a native Factor endpoint")
 
 
 @dataclass(frozen=True)

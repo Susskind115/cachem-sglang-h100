@@ -12,7 +12,7 @@ from collections.abc import Hashable, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import Enum
-from typing import Protocol
+from typing import Protocol, TypeAlias
 
 import torch
 
@@ -27,8 +27,24 @@ from sglang.srt.mem_cache.replayssm_convreplay_hot_arena import (
 
 from sglang.srt.mem_cache.replayssm_prefix_runtime import (
     ReplaySSMLogicalNodeId,
+    ReplaySSMNativeFactorEndpoint,
     ReplaySSMPrefixStateBinding,
 )
+
+ReplaySSMConvReplayFactorEndpoint: TypeAlias = (
+    ReplaySSMLogicalNodeId | ReplaySSMNativeFactorEndpoint
+)
+
+
+def _validate_factor_endpoints(
+    source: ReplaySSMConvReplayFactorEndpoint,
+    stop: ReplaySSMConvReplayFactorEndpoint,
+) -> None:
+    if isinstance(source, ReplaySSMNativeFactorEndpoint) != isinstance(
+        stop, ReplaySSMNativeFactorEndpoint
+    ):
+        raise ValueError("ConvReplay Factor cannot mix native and legacy endpoints")
+
 
 ARM_C_PAGE_TOKENS = 16
 ARM_C_PAGES_PER_STATE = 8
@@ -75,8 +91,8 @@ class ReplaySSMConvReplayFactorRef:
     """One immutable Arm C Factor chain with typed page ownership."""
 
     pages: tuple[ReplaySSMConvReplayPageId, ...]
-    source: ReplaySSMLogicalNodeId
-    stop: ReplaySSMLogicalNodeId
+    source: ReplaySSMConvReplayFactorEndpoint
+    stop: ReplaySSMConvReplayFactorEndpoint
     lifecycle: ReplaySSMConvReplayLifecycle
     restore_count: int = 0
     materialized_state: ReplaySSMPrefixStateBinding | None = None
@@ -84,6 +100,7 @@ class ReplaySSMConvReplayFactorRef:
     source_window: ReplaySSMConvReplayWindowId | None = None
 
     def __post_init__(self) -> None:
+        _validate_factor_endpoints(self.source, self.stop)
         if not self.pages:
             raise ValueError("ConvReplay Factor requires at least one page")
         if self.stop.namespace != self.source.namespace:
@@ -114,13 +131,14 @@ class ReplaySSMConvReplayFactorRef:
 class ReplaySSMConvReplayFactorDescriptor:
     """Wire format describing what a ConvReplay page must contain."""
 
-    source: ReplaySSMLogicalNodeId
-    stop: ReplaySSMLogicalNodeId
+    source: ReplaySSMConvReplayFactorEndpoint
+    stop: ReplaySSMConvReplayFactorEndpoint
     representation: str = "CONVREPLAY"
     payload_components: frozenset[str] = ARM_C_PAYLOAD_COMPONENTS
     restore: str = "grouped_convreplay"
 
     def __post_init__(self) -> None:
+        _validate_factor_endpoints(self.source, self.stop)
         if self.representation != "CONVREPLAY":
             raise ValueError("Arm C descriptor must use CONVREPLAY representation")
         if self.payload_components != ARM_C_PAYLOAD_COMPONENTS:
@@ -243,8 +261,8 @@ class ReplaySSMConvReplayFactorPool:
         self._reader_refs: dict[ReplaySSMConvReplayPageId, int] = {}
         self._own_reader_refs: dict[
             tuple[
-                ReplaySSMLogicalNodeId,
-                ReplaySSMLogicalNodeId,
+                ReplaySSMConvReplayFactorEndpoint,
+                ReplaySSMConvReplayFactorEndpoint,
                 tuple[ReplaySSMConvReplayPageId, ...],
             ],
             int,
@@ -254,7 +272,7 @@ class ReplaySSMConvReplayFactorPool:
         self._free_slots = list(range(page_capacity))
         self._generation_counters: dict[tuple[str, int], int] = {}
         self._refs: dict[
-            tuple[ReplaySSMLogicalNodeId, ReplaySSMLogicalNodeId],
+            tuple[ReplaySSMConvReplayFactorEndpoint, ReplaySSMConvReplayFactorEndpoint],
             ReplaySSMConvReplayFactorRef,
         ] = {}
         self._conv_windows: ReplaySSMConvReplayConvWindowPool | None = None
@@ -449,7 +467,7 @@ class ReplaySSMConvReplayFactorPool:
     def publish_view(
         self,
         parent: ReplaySSMConvReplayFactorRef,
-        stop: ReplaySSMLogicalNodeId,
+        stop: ReplaySSMConvReplayFactorEndpoint,
     ) -> ReplaySSMConvReplayFactorRef:
         """Publish an endpoint lifecycle view over shared prefix pages.
 
@@ -458,6 +476,7 @@ class ReplaySSMConvReplayFactorPool:
         share one set of immutable physical pages.
         """
         self._validate(parent)
+        _validate_factor_endpoints(parent.source, stop)
         parent_lifecycle = self._lifecycle(parent)
         if parent_lifecycle == ReplaySSMConvReplayLifecycle.CAPTURED:
             view_lifecycle = ReplaySSMConvReplayLifecycle.CAPTURED
@@ -976,6 +995,7 @@ class ReplaySSMConvReplayPhysicalFactorPool(ReplaySSMConvReplayFactorPool):
                 raise ValueError("ConvReplay nonempty prefix requires a parent")
         else:
             self._validate(parent)
+            _validate_factor_endpoints(descriptor.source, parent.source)
             if parent.source.token_length != 0:
                 raise ValueError("ConvReplay prefix parent requires source zero")
             if self._lifecycle(parent) not in (

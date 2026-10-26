@@ -487,7 +487,23 @@ class UnifiedRadixCache(BasePrefixCache):
         ))
         if not match.convreplay_restore_accepted:
             return False
-        node = self.tree_core.node_by_id(match.last_device_node)
+        return self._bind_convreplay_source_state_node(
+            match.last_device_node, group=group, endpoint=endpoint, generation=generation
+        )
+
+    def _bind_convreplay_source_state_node(
+        self, node_id, *, group: str, endpoint: int, generation: int
+    ) -> bool:
+        """Bind a boundary already resolved by native matching or insertion.
+
+        The producer owns the exact endpoint/path relationship. This method
+        shares the existing binding directory without another token tree walk.
+        """
+        if self.disable or not self.is_mamba_enabled or endpoint <= 0:
+            return False
+        node = self.tree_core.node_by_id(node_id)
+        if node.component_data[ComponentType.FULL].value is None:
+            return False
         bindings = node.component_data[ComponentType.MAMBA].metadata.setdefault(
             _CONVREPLAY_SOURCE_STATES_KEY, {}
         )
@@ -503,6 +519,58 @@ class UnifiedRadixCache(BasePrefixCache):
         self._convreplay_source_binding_owners[(group, endpoint, generation)] = bindings
         return True
 
+    def _native_convreplay_insert_endpoints(self, result, namespace):
+        """Share one native insert path within its synchronous publication callback."""
+        cached = getattr(result, "_convreplay_native_endpoints", None)
+        core = self.tree_core
+        if cached is not None:
+            root, previous_namespace, endpoints = cached
+            if root is not core.root_node or previous_namespace != namespace:
+                raise ValueError("Native insertion context belongs to another tree/namespace")
+            return endpoints
+        node = core.node_by_id(result.last_device_node)
+        reverse = []
+        while node is not core.root_node:
+            if (node.parent is None or node.key.is_bigram or node.key.extra_key != namespace
+                    or node.parent.children.get(node.key.child_key(self.page_size)) is not node):
+                raise ValueError("Native insertion endpoint is detached or incompatible")
+            full = node.component_data[ComponentType.FULL].value
+            if full is None or len(full) != len(node.key):
+                raise ValueError("Native insertion path lacks FULL KV")
+            reverse.append(node)
+            node = node.parent
+        endpoints, depth = {0: core.root_node}, 0
+        for node in reversed(reverse):
+            depth += len(node.key)
+            endpoints[depth] = node
+        result._convreplay_native_endpoints = core.root_node, namespace, endpoints
+        return endpoints
+
+    def register_convreplay_source_state_native(
+        self, insert_result, target, *, group: str, endpoint: int, generation: int
+    ) -> bool:
+        """Publish State from the native insertion's path, without re-matching tokens."""
+        from sglang.srt.mem_cache.convreplay_native_prefix import NativePrefix
+
+        if (self.disable or not self.is_mamba_enabled or not isinstance(target, NativePrefix)
+                or endpoint <= 0 or len(target) != endpoint or endpoint % self.page_size):
+            return False
+        endpoints = self._native_convreplay_insert_endpoints(insert_result, target.namespace)
+        if endpoint > max(endpoints):
+            return False
+        if endpoint not in endpoints:
+            stops = sorted(endpoints)
+            for start, stop in zip(stops, stops[1:]):
+                if start < endpoint < stop:
+                    parent = self._materialize_convreplay_boundary(
+                        endpoints[stop].id, endpoint - start
+                    )
+                    endpoints[endpoint] = self.tree_core.node_by_id(parent)
+                    break
+        return self._bind_convreplay_source_state_node(
+            endpoints[endpoint].id, group=group, endpoint=endpoint, generation=generation
+        )
+
     def unregister_convreplay_source_state(self, binding) -> None:
         """Detach only this generation without another prefix-tree traversal."""
         bindings = getattr(self, "_convreplay_source_binding_owners", {}).pop(
@@ -510,6 +578,26 @@ class UnifiedRadixCache(BasePrefixCache):
         )
         if bindings is not None and bindings.get(binding.group) == binding:
             del bindings[binding.group]
+
+    def _materialize_convreplay_boundary(self, node_id, split_len: int):
+        """Split an already located State boundary using ordinary radix semantics.
+
+        Unlike reclamation maintenance, ordinary prefix matching allows locks:
+        the existing component split hooks transfer their ownership correctly.
+        The caller has resolved the boundary on a completed native insert path.
+        """
+        core = self.tree_core
+        node = core.node_by_id(node_id)
+        if (core.has_ongoing_insert() or core.is_eagle or node.parent is None
+                or type(split_len) is not int or not 0 < split_len < len(node.key)
+                or split_len % self.page_size
+                or node.parent.children.get(node.key.child_key(self.page_size)) is not node
+                or node.component_data[ComponentType.FULL].value is None):
+            raise ValueError("Invalid native State boundary")
+        parent, action = core._split_node(node.key, node, split_len)
+        if action is not None:
+            self._apply_cache_actions([action])
+        return parent.id
 
     def register_convreplay_logical_span(
         self,
@@ -573,12 +661,21 @@ class UnifiedRadixCache(BasePrefixCache):
             if metadata.get(_CONVREPLAY_LOGICAL_SPAN_KEY) == binding:
                 del metadata[_CONVREPLAY_LOGICAL_SPAN_KEY]
 
-    def _register_convreplay_req_spans(self, req: Req, token_ids) -> None:
+    def _register_convreplay_req_spans(
+        self, req: Req, token_ids, *, insert_result: Optional[InsertResult] = None
+    ) -> None:
         runtime = getattr(
             self.req_to_token_pool, "_convreplay_runtime_manager", None
         )
         if runtime is not None:
             runtime.register_tree_spans_for_request(self, req, token_ids)
+            on_insert = getattr(runtime, "on_full_factor_insert_result", None)
+            if on_insert is not None and insert_result is not None:
+                try:
+                    on_insert(self, req, token_ids, insert_result)
+                finally:
+                    if hasattr(insert_result, "_convreplay_native_endpoints"):
+                        del insert_result._convreplay_native_endpoints
 
     def insert(self, params: InsertParams) -> InsertResult:
         if self.disable:
@@ -1004,7 +1101,9 @@ class UnifiedRadixCache(BasePrefixCache):
             insert_params.key = radix_key
             insert_params.value = values
             result = self.insert(insert_params)
-            self._register_convreplay_req_spans(req, token_ids)
+            self._register_convreplay_req_spans(
+                req, token_ids, insert_result=result
+            )
 
             trace_role, trace_group = _convreplay_trace_context(req)
             if _CONVREPLAY_TREE_TRACE and trace_role:
@@ -1122,7 +1221,9 @@ class UnifiedRadixCache(BasePrefixCache):
         insert_params.key = radix_key
         insert_params.value = values
         result = self.insert(insert_params)
-        self._register_convreplay_req_spans(req, token_ids[:effective_cache_len])
+        self._register_convreplay_req_spans(
+            req, token_ids[:effective_cache_len], insert_result=result
+        )
 
         # A continuing request owns its live recurrent state. Match the KV just
         # inserted for ownership/locking, independently of reusable checkpoints.

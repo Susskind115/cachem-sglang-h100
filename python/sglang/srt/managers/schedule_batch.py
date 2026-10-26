@@ -1456,6 +1456,12 @@ class Req(ReqDllmMixin):
                         int(endpoint),
                     )
 
+            on_factor_match = getattr(
+                convreplay_runtime, "on_full_factor_request_match", None
+            )
+            if on_factor_match is not None:
+                on_factor_match(tree_cache, self, match_result)
+
             if self.is_dllm():
                 self._update_block_offset_for_dllm()
 

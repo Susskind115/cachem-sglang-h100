@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import time
+from array import array
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
@@ -13,6 +14,7 @@ if TYPE_CHECKING:
 
 from sglang.srt.mem_cache.convreplay_demand_profile import GroupDemandProfile
 from sglang.srt.mem_cache.convreplay_identity import canonical_prefix_identity
+from sglang.srt.mem_cache.convreplay_native_prefix import NativePrefix
 from sglang.srt.mem_cache.convreplay_global_allocator import (
     allocate_options_exact,
     layout_key as portfolio_layout_key,
@@ -77,7 +79,7 @@ def _lcp(left: list[int], right: list[int]) -> int:
 @dataclass
 class _OnlineFamily:
     family_id: str
-    join_key: str
+    join_key: object
     common_prefix: list[int]
     request_count: int = 0
     unique_variant_count: int = 0
@@ -100,6 +102,7 @@ class _OnlineFamily:
     overlap_unavailable_count: int = 0
     overlap_stop_counts: dict[str, int] = field(default_factory=dict)
     demand_profile: GroupDemandProfile | None = None
+    native_namespace: str | None = None
 
     @property
     def repeated(self) -> bool:
@@ -115,6 +118,9 @@ class ConvReplayOnlinePlanner:
     three consecutive arrivals.
     """
 
+    use_native_sequence_identity = False
+    use_ready_prefix_inheritance = False
+
     def __init__(
         self,
         *,
@@ -129,6 +135,7 @@ class ConvReplayOnlinePlanner:
         global_allocator: str = "dp",
         ab_cost_path: str | None = None,
         async_planning: bool = False,
+        native_prefix_mode: bool = False,
     ):
         if min_join_tokens <= 0:
             raise ValueError("min_join_tokens must be positive")
@@ -156,6 +163,9 @@ class ConvReplayOnlinePlanner:
         self.min_join_tokens = min_join_tokens
         self.demand_decay = demand_decay
         self.enable_factors = enable_factors
+        self.native_prefix_mode = native_prefix_mode
+        self._observation_namespace = None
+        self._native_family_serial = 0
         self.generation = -1
         self.families: dict[str, _OnlineFamily] = {}
         self._global_common_prefix: list[int] = []
@@ -234,9 +244,16 @@ class ConvReplayOnlinePlanner:
             if family is None or not option.states:
                 continue
             stop = max((*option.states, *(f.stop for f in option.factors)))
-            prefix = tuple(family.planning_prefix or family.common_prefix)
+            prefix = family.planning_prefix or family.common_prefix
             previous = result["prefixes"][group]
-            if stop > len(prefix) or stop > len(previous) or prefix[:stop] != previous[:stop]:
+            if stop > len(prefix) or stop > len(previous):
+                continue
+            if self.native_prefix_mode:
+                if not isinstance(previous, NativePrefix) or not previous.prefix(stop).matches(
+                    NativePrefix.from_tokens(prefix, stop, family.native_namespace)
+                ):
+                    continue
+            elif isinstance(previous, NativePrefix) or tuple(prefix[:stop]) != previous[:stop]:
                 continue
             logical_states = None
             lattice_by_group = result.get("state_lattice")
@@ -261,8 +278,22 @@ class ConvReplayOnlinePlanner:
         self.async_stats["last_age_requests"] = self._async_observed-result["observed"]
         return envelope
 
-    def _join_key(self, tokens: list[int]) -> str:
+    def _join_key(self, tokens: list[int]):
+        if self.native_prefix_mode:
+            # This is the existing fixed-size join bucket, not a full-prefix
+            # digest. Namespace is part of both bucketing and exact relations.
+            return self._observation_namespace, tuple(tokens[:self.min_join_tokens])
         return _token_hash(tokens[:self.min_join_tokens])
+
+    def _native_family_id(self, *, frontier=False):
+        self._native_family_serial += 1
+        kind = "online-frontier-native" if frontier else "online-native"
+        return f"{kind}-{self._native_family_serial:016d}"
+
+    def _plan_prefix(self, family, tokens, endpoint):
+        if self.native_prefix_mode:
+            return NativePrefix.from_tokens(tokens, namespace=family.native_namespace)
+        return _prefix_hash(tokens, endpoint)
 
     def _candidate_family(self, tokens: list[int]) -> tuple[_OnlineFamily | None, int, float]:
         if len(tokens) < self.min_join_tokens:
@@ -314,8 +345,11 @@ class ConvReplayOnlinePlanner:
         return int(endpoint) >= self.native_route_floor(family_id)
 
     def _create_family(self, tokens: list[int]) -> _OnlineFamily:
-        digest = hashlib.sha256(self._join_key(tokens).encode()).hexdigest()[:16]
-        family_id = f"online-{digest}"
+        if self.native_prefix_mode:
+            family_id = self._native_family_id()
+        else:
+            digest = hashlib.sha256(self._join_key(tokens).encode()).hexdigest()[:16]
+            family_id = f"online-{digest}"
         if family_id in self.families:
             raise RuntimeError("online family identity collision")
         family = _OnlineFamily(
@@ -326,6 +360,7 @@ class ConvReplayOnlinePlanner:
             endpoint_stable_streak=0,
             natural_tail_source=self._natural_tail_source(len(tokens)),
             speculative_tail_source=self._speculative_tail_source(len(tokens)),
+            native_namespace=self._observation_namespace if self.native_prefix_mode else None,
         )
         self.families[family_id] = family
         self._join_keys.setdefault(self._join_key(tokens), []).append(family_id)
@@ -363,10 +398,13 @@ class ConvReplayOnlinePlanner:
                 else tokens
             )
             join_key = self._join_key(tokens)
-            digest = hashlib.sha256(
-                (join_key + ":" + _token_hash(prefix)).encode()
-            ).hexdigest()[:16]
-            family_id = f"online-{digest}"
+            if self.native_prefix_mode:
+                family_id = self._native_family_id()
+            else:
+                digest = hashlib.sha256(
+                    (join_key + ":" + _token_hash(prefix)).encode()
+                ).hexdigest()[:16]
+                family_id = f"online-{digest}"
             best = self.families.get(family_id)
             if best is None:
                 best = _OnlineFamily(
@@ -374,9 +412,14 @@ class ConvReplayOnlinePlanner:
                     join_key=join_key,
                     common_prefix=list(prefix),
                     planning_prefix=prefix,
+                    native_namespace=self._observation_namespace if self.native_prefix_mode else None,
                 )
                 self.families[family_id] = best
                 self._join_keys.setdefault(join_key, []).append(family_id)
+                if self.use_native_sequence_identity and type(tokens) is array and tokens.typecode == "q":
+                    # This owned list contains standard ints; native adaptation
+                    # still checks uint32 bounds when an identity is needed.
+                    best._integer_planning_prefix = prefix
             best_match = _lcp(best.planning_prefix, tokens)
         else:
             spine = best.planning_prefix
@@ -386,6 +429,13 @@ class ConvReplayOnlinePlanner:
                 limit = evidence.matched_tokens if evidence.exact else len(tokens)
                 if limit > len(spine):
                     best.planning_prefix = list(tokens[:limit])
+                    if self.use_native_sequence_identity and type(tokens) is array and tokens.typecode == "q":
+                        best._integer_planning_prefix = best.planning_prefix
+                        if (self.use_ready_prefix_inheritance
+                                and getattr(best, "_ready_identity_source", None) is spine):
+                            # The existing full-spine LCP proves every old
+                            # position unchanged, including skipped captures.
+                            best._ready_identity_source = best.planning_prefix
                     self._unified_options_cache.pop(best.family_id, None)
         best.common_prefix = best.common_prefix[: _lcp(best.common_prefix, tokens)]
         # This remains a capture-candidate hint; measured demand uses the tree's
@@ -404,6 +454,10 @@ class ConvReplayOnlinePlanner:
 
     def _frontier_family(self, current: _OnlineFamily) -> _OnlineFamily | None:
         """Build a frontier candidate from mature families plus the current one."""
+        if (self.native_prefix_mode and self._discovered_frontier is not None
+                and self._discovered_frontier.native_namespace != current.native_namespace):
+            self._discovered_frontier = None
+            self._frontier_updated_generation = -2
         if self._frontier_updated_generation == self.generation:
             return self._discovered_frontier
 
@@ -416,7 +470,8 @@ class ConvReplayOnlinePlanner:
         participants = [
             family
             for family in self.families.values()
-            if family.request_count >= 2 or family.family_id == current.family_id
+            if (family.request_count >= 2 or family.family_id == current.family_id)
+            and (not self.native_prefix_mode or family.native_namespace == current.native_namespace)
         ]
         if len(participants) < 2 and self._discovered_frontier is None:
             self._frontier_updated_generation = self.generation
@@ -444,8 +499,15 @@ class ConvReplayOnlinePlanner:
         self._global_common_prefix = prefix
         self._global_request_count = len(prompt_lengths)
         self._global_endpoint_suffix_counts = endpoint_suffix_counts
-        digest = hashlib.sha256(_token_hash(prefix).encode()).hexdigest()[:16]
-        family_id = f"online-frontier-{digest}"
+        if self.native_prefix_mode:
+            old = self._discovered_frontier
+            same = old is not None and NativePrefix.from_tokens(
+                old.common_prefix, namespace=old.native_namespace
+            ).matches(NativePrefix.from_tokens(prefix, namespace=current.native_namespace))
+            family_id = old.family_id if same else self._native_family_id(frontier=True)
+        else:
+            digest = hashlib.sha256(_token_hash(prefix).encode()).hexdigest()[:16]
+            family_id = f"online-frontier-{digest}"
         if (
             self._discovered_frontier is not None
             and self._discovered_frontier.family_id == family_id
@@ -459,7 +521,7 @@ class ConvReplayOnlinePlanner:
         else:
             frontier = _OnlineFamily(
                 family_id=family_id,
-                join_key=_token_hash(prefix),
+                join_key=self._join_key(prefix) if self.native_prefix_mode else _token_hash(prefix),
                 common_prefix=list(prefix),
                 request_count=len(prompt_lengths),
                 unique_variant_count=len(participants),
@@ -469,6 +531,7 @@ class ConvReplayOnlinePlanner:
                 natural_tail_source=self._natural_tail_source(endpoint),
                 speculative_tail_source=self._speculative_tail_source(endpoint),
                 prefer_exact_tail=True,
+                native_namespace=current.native_namespace if self.native_prefix_mode else None,
             )
             self._discovered_frontier = frontier
         self._frontier_updated_generation = self.generation
@@ -557,7 +620,7 @@ class ConvReplayOnlinePlanner:
         used_memory = 1 + sum(
             item.physical_pages for item in factors
         ) / ARM_C_PAGES_PER_STATE
-        prefix_identity = _prefix_hash(family.common_prefix, endpoint)
+        prefix_identity = self._plan_prefix(family, family.common_prefix, endpoint)
         active_tokens = sum(family.suffix_counts.values())
         return ConvReplayRuntimePlan(
             schema_version=PLAN_SCHEMA_VERSION,
@@ -570,7 +633,9 @@ class ConvReplayOnlinePlanner:
             ),
             generation=self.generation + 1,
             group_id=family.family_id,
-            prefix_identity=prefix_identity,
+            prefix_identity=None if self.native_prefix_mode else prefix_identity,
+            prefix_target=prefix_identity if self.native_prefix_mode else None,
+            native_prefix_mode=self.native_prefix_mode,
             anchor=source,
             objective_mode="strict-online",
             memory_budget_state_equivalents=float(used_memory),
@@ -706,6 +771,7 @@ class ConvReplayOnlinePlanner:
 
         identity_prefix = family.planning_prefix or family.common_prefix
         identity_length = min(anchor, len(identity_prefix))
+        prefix_target = self._plan_prefix(family, identity_prefix, identity_length)
         used_memory = len(option.states) + sum(
             item.pages for item in option.factors
         ) / ARM_C_PAGES_PER_STATE
@@ -721,7 +787,9 @@ class ConvReplayOnlinePlanner:
             ),
             generation=self.generation + 1,
             group_id=family.family_id,
-            prefix_identity=_prefix_hash(identity_prefix, identity_length),
+            prefix_identity=None if self.native_prefix_mode else prefix_target,
+            prefix_target=prefix_target if self.native_prefix_mode else None,
+            native_prefix_mode=self.native_prefix_mode,
             anchor=anchor,
             objective_mode="strict-online-unified",
             memory_budget_state_equivalents=float(used_memory),
@@ -795,16 +863,26 @@ class ConvReplayOnlinePlanner:
         evidence: PrefixMatchEvidence | None = None,
         native_depth: int | None = None,
         runtimes: dict[str, UnifiedRuntimeFamily] | None = None,
+        namespace: str | None = None,
     ) -> ConvReplayPlanEnvelope | None:
         """Observe one arrived request and return an updated plan envelope."""
-        prompt_hash = _token_hash(tokens)
-        exact_repeat = prompt_hash in self._family_by_prompt
+        if self.native_prefix_mode:
+            self._observation_namespace = namespace
+            prompt_hash = self._join_key(tokens), len(tokens)
+            prompt = NativePrefix.from_tokens(tokens, namespace=namespace)
+            exact_family = next((group for previous, group in self._family_by_prompt.get(prompt_hash, ())
+                                 if previous.matches(prompt)), None)
+            exact_repeat = exact_family is not None
+        else:
+            prompt_hash = _token_hash(tokens)
+            exact_repeat = prompt_hash in self._family_by_prompt
         if evidence is not None:
             if not 0 <= evidence.matched_tokens <= len(tokens):
                 raise ValueError("tree evidence lies outside the request")
             family, endpoint = self._tree_observation_family(tokens, evidence)
         elif exact_repeat:
-            family = self.families[self._family_by_prompt[prompt_hash]]
+            family = self.families[exact_family if self.native_prefix_mode
+                                   else self._family_by_prompt[prompt_hash]]
         else:
             family, _, _ = self._candidate_family(tokens)
             if family is None:
@@ -830,7 +908,10 @@ class ConvReplayOnlinePlanner:
         family.exact_repeat_count += exact_repeat
         if not exact_repeat:
             family.unique_variant_count += 1
-            self._family_by_prompt[prompt_hash] = family.family_id
+            if self.native_prefix_mode:
+                self._family_by_prompt.setdefault(prompt_hash, []).append((prompt, family.family_id))
+            else:
+                self._family_by_prompt[prompt_hash] = family.family_id
 
         if evidence is None:
             endpoint = len(family.common_prefix)
@@ -992,7 +1073,10 @@ class ConvReplayOnlinePlanner:
                         epoch=self._async_epoch, revision=self._async_revision,
                         observed=self._async_observed, budget=self.budget_state_equivalents,
                         inputs=deepcopy(ab_inputs), layouts=dict(self._global_layouts),
-                        prefixes={c.family_id: tuple(c.planning_prefix or c.common_prefix) for c in candidates},
+                        prefixes={c.family_id: (NativePrefix.from_tokens(
+                            c.planning_prefix or c.common_prefix, namespace=c.native_namespace
+                        ) if self.native_prefix_mode else tuple(c.planning_prefix or c.common_prefix))
+                                  for c in candidates},
                     )
                     source = self._selected_sources.get(family.family_id, 0)
                     self.last_event.update(source=source, producer_source=source, producer_group=family.family_id)

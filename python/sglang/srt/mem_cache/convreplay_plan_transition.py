@@ -7,10 +7,21 @@ from typing import Callable
 logger = logging.getLogger(__name__)
 
 
+def _same_target(left, right):
+    # Missing targets never prove content equality. Native targets carry a
+    # relation independently of their optional content digest.
+    if left is None or right is None:
+        return False
+    if left is right:
+        return True
+    matches = getattr(left, "matches", None)
+    return bool(matches(right)) if matches is not None else left == right
+
+
 @dataclass(eq=False)
 class StateInstall:
     route: tuple[str, int]
-    identity: str
+    identity: object
     owner: str
     ref: object
     phase: str = "reserved"
@@ -43,7 +54,7 @@ class StatePlanTransition:
         self.waiting_groups = waiting_groups
         self.can_release = can_release
         self.reclaim = reclaim
-        self.desired: dict[tuple[str, int], str] = {}
+        self.desired: dict[tuple[str, int], object] = {}
         self.entries: dict[tuple[str, int], StateInstall] = {}
         self.generation = -1
         self.counts = dict(reserved=0, captured=0, ready=0, retired=0, released=0)
@@ -51,11 +62,16 @@ class StatePlanTransition:
     def update(self, generation, desired):
         if generation < self.generation:
             raise ValueError("State layout generation went backwards")
+        if any(target is None for target in desired.values()):
+            raise ValueError("State desired target must not be None")
         self.generation = generation
         self.desired = dict(desired)
         for ticket in tuple(self.entries.values()):
             identity = self.desired.get(ticket.route)
-            if identity == ticket.identity:
+            if _same_target(identity, ticket.identity):
+                # KEEP was proved once here. Later completion checks can use
+                # the same target object without re-reading its prefix.
+                ticket.identity = identity
                 continue
             if ticket.phase != "ready" or identity is not None:
                 self.retire(ticket)
@@ -64,26 +80,26 @@ class StatePlanTransition:
     def current(self, ticket):
         return (
             self.entries.get(ticket.route) is ticket
-            and self.desired.get(ticket.route) == ticket.identity
+            and _same_target(self.desired.get(ticket.route), ticket.identity)
             and ticket.phase != "retiring"
         )
 
     def retarget_desired(self, old_route, new_route, identity) -> bool:
         """Move an unmaterialized desired route to an actual capture boundary."""
         old_identity = self.desired.get(old_route)
-        if old_identity is None:
+        if old_identity is None or identity is None:
             return False
         if old_route == new_route:
-            return old_identity == identity
+            return _same_target(old_identity, identity)
         if old_route in self.entries or new_route in self.entries:
             target = self.entries.get(new_route)
-            if target is None or target.identity != identity or target.phase != "ready":
+            if target is None or not _same_target(target.identity, identity) or target.phase != "ready":
                 return False
             self.desired.pop(old_route, None)
             self.desired[new_route] = identity
             return True
         existing = self.desired.get(new_route)
-        if existing is not None and existing != identity:
+        if existing is not None and not _same_target(existing, identity):
             return False
         self.desired.pop(old_route, None)
         self.desired[new_route] = identity
@@ -95,7 +111,7 @@ class StatePlanTransition:
         self.settle()
         if diagnostic is not None:
             diagnostic["stage"] = "desired"
-        if self.desired.get(route) != identity:
+        if not _same_target(self.desired.get(route), identity):
             if diagnostic is not None:
                 diagnostic["code"] = "RESERVE_DESIRED"
             return None
@@ -127,7 +143,7 @@ class StatePlanTransition:
             # Under pressure only obsolete objects may yield space. A reader
             # can delay reclamation, even when its object stops accepting hits.
             for old in tuple(self.entries.values()):
-                if self.desired.get(old.route) == old.identity:
+                if _same_target(self.desired.get(old.route), old.identity):
                     continue
                 if diagnostic is not None:
                     diagnostic["stage"] = "retire"
@@ -226,13 +242,13 @@ class StatePlanTransition:
         ready = {
             route
             for route, ticket in self.entries.items()
-            if ticket.phase == "ready" and self.desired.get(route) == ticket.identity
+            if ticket.phase == "ready" and _same_target(self.desired.get(route), ticket.identity)
         }
         waiting_groups = {route[0] for route in self.desired.keys() - ready}
         waiting_groups.update(self.waiting_groups())
         for ticket in tuple(self.entries.values()):
             if ticket.phase == "retiring" or (
-                self.desired.get(ticket.route) != ticket.identity
+                not _same_target(self.desired.get(ticket.route), ticket.identity)
                 and (pressure or ticket.route[0] not in waiting_groups)
             ):
                 self.retire(ticket)

@@ -104,6 +104,7 @@ class ReplaySSMConvReplayRuntimeManager:
     """Stage materialized endpoint States into active per-request slots."""
 
     RouteKey = tuple[str, int]
+    use_plan_identity_reuse = False
 
     @staticmethod
     def _route_key(group: str | None, endpoint: int) -> tuple[str, int]:
@@ -139,6 +140,9 @@ class ReplaySSMConvReplayRuntimeManager:
         if transition is not None:
             ticket = transition.entries.get(route)
             if ticket is None or ticket.phase != "ready":
+                return False
+            native = getattr(self, "_native_state", None)
+            if native is not None and not native.ready(ticket):
                 return False
         state_ref = self._state_replica_refs.get(route)
         return bool(
@@ -180,6 +184,7 @@ class ReplaySSMConvReplayRuntimeManager:
         state_ref = self._state_replica_refs.pop(route)
         self._states.pop(route, None)
         self._state_prefix_identities.pop(route, None)
+        self._state_prefix_targets.pop(route, None)
         self._state_ready_events.pop(route, None)
         entry = self._materialized_entries_by_route.pop(route, None)
         if entry is not None and self.endpoint_catalog is not None:
@@ -304,12 +309,16 @@ class ReplaySSMConvReplayRuntimeManager:
         if getattr(self, "_state_transition", None) is not None:
             self._state_transition.settle()
 
-    def register_tree_spans_for_request(self, tree_cache, request, token_ids) -> None:
+    def register_tree_spans_for_request(
+        self, tree_cache, request, token_ids, *, insert_result=None
+    ) -> None:
         custom = getattr(request.sampling_params, "custom_params", None)
         if not isinstance(custom, dict):
             return
         if self._online_planner is not None:
-            self._register_tree_states_for_request(tree_cache, request, token_ids)
+            self._register_tree_states_for_request(
+                tree_cache, request, token_ids, insert_result=insert_result
+            )
         server_args = getattr(getattr(self, "model_runner", None), "server_args", None)
         if (
             getattr(server_args, "convreplay_online_cache_budget", None) is not None
@@ -377,7 +386,12 @@ class ReplaySSMConvReplayRuntimeManager:
                     record.ref.pages[0].generation,
                 )
 
-    def _register_tree_states_for_request(self, tree_cache, request, token_ids):
+    def _register_tree_states_for_request(
+        self, tree_cache, request, token_ids, *, insert_result=None
+    ):
+        native = getattr(self, "_native_state", None)
+        if native is not None:
+            return native.register(tree_cache, request, token_ids, insert_result)
         from sglang.srt.mem_cache.radix_cache import RadixKey
 
         custom = request.sampling_params.custom_params
@@ -465,12 +479,14 @@ class ReplaySSMConvReplayRuntimeManager:
         self._factor_tree_caches = {}
         self._factor_binding_waiters = set()
         self._state_tree_caches = {}
+        self._state_tree_nodes = {}
         self._tree_registered_state_routes: set[tuple[str, int, int]] = set()
         self._states: dict[
             ReplaySSMConvReplayRuntimeManager.RouteKey,
             tuple[torch.Tensor, torch.Tensor],
         ] = {}
-        self._state_prefix_identities: dict[tuple[str, int], str] = {}
+        self._state_prefix_identities: dict[tuple[str, int], str | None] = {}
+        self._state_prefix_targets: dict[tuple[str, int], object] = {}
         self._state_ready_events: dict[
             ReplaySSMConvReplayRuntimeManager.RouteKey, torch.cuda.Event
         ] = {}
@@ -1238,13 +1254,20 @@ class ReplaySSMConvReplayRuntimeManager:
             item = family(group)
             item.state_ids[endpoint] = (id(pool), ref)
             item.state_prefix_identities[endpoint] = identities.get((group, endpoint))
+            native = getattr(self, "_native_state", None)
+            if native is not None:
+                item.state_prefix_targets[endpoint] = self._state_prefix_targets.get(
+                    (group, endpoint)
+                )
             cache_refs, readers = pool.ref_counts(ref)
             ticket = (
                 self._state_transition.entries.get((group, endpoint))
                 if self._state_transition is not None else None
             )
             if ticket is not None:
-                if ticket.phase == "ready":
+                if ticket.phase == "ready" and (
+                    native is None or native.ready(ticket)
+                ):
                     item.states[endpoint] = 0
                 elif ticket.phase in ("reserved", "captured"):
                     item.pending_states.add(endpoint)
@@ -1306,7 +1329,7 @@ class ReplaySSMConvReplayRuntimeManager:
         return inventory
 
     def _observe_online_request(
-        self, input_ids, *, evidence=None, native_depth=None
+        self, input_ids, *, evidence=None, native_depth=None, namespace=None
     ) -> None:
         if self._online_planner is None or not input_ids:
             return
@@ -1315,12 +1338,19 @@ class ReplaySSMConvReplayRuntimeManager:
             # checkpoint. All available recurrent objects are in the inventory.
             native_depth = 0
         planner_started = time.perf_counter()
+        native = getattr(self, "_native_state", None)
+        native_mode = self._online_planner.native_prefix_mode
+        integer_input = (getattr(self._online_planner, "use_native_sequence_identity", False)
+                         and type(input_ids) is array and input_ids.typecode == "q")
         envelope = self._online_planner.observe(
-            list(input_ids),
+            input_ids if (native_mode or integer_input) else list(input_ids),
             evidence=evidence,
             native_depth=native_depth,
             runtimes=self.planner_inventory(),
+            **({"namespace": namespace} if native_mode else {}),
         )
+        if native is not None:
+            native.observe_namespace(input_ids, namespace)
         if self._online_planner._async_pending is not None:
             if self._async_worker is not None:
                 self._async_worker.submit(self._online_planner._async_pending)
@@ -1366,7 +1396,32 @@ class ReplaySSMConvReplayRuntimeManager:
                         planner._async_observed-result["observed"], result["solve_ms"], result["cpu_ms"])
         planner.async_stats["main_ms"] += (time.perf_counter()-started)*1000
 
+    def _plan_boundary_identities(self, group, tokens, boundaries):
+        # Family prefixes are mutable. Prove the shared prefix once per plan,
+        # rather than trusting family IDs or object identity across observations.
+        prefix = tuple(tokens)
+        cache = getattr(self, "_plan_identity_cache", None)
+        if cache is None:
+            cache = self._plan_identity_cache = {}
+        previous, known = cache.get(group, ((), {}))
+        common = min(len(previous), len(prefix))
+        if previous[:common] != prefix[:common]:
+            known = {}
+        result = {}
+        for boundary in boundaries:
+            if boundary in result:
+                continue
+            identity = known.get(boundary) if boundary <= common else None
+            result[boundary] = (
+                identity if identity is not None
+                else _token_prefix_identity(prefix[:boundary])
+            )
+        # Retain only the latest selected endpoints, not every historical plan.
+        cache[group] = (prefix, result)
+        return result
+
     def _apply_online_envelope(self, envelope, *, evidence=None, planner_cpu_ms=0.0):
+        native = getattr(self, "_native_state", None)
         normalized_plans = []
         for plan in envelope.plans:
             bindings = []
@@ -1384,6 +1439,10 @@ class ReplaySSMConvReplayRuntimeManager:
             )
         if tuple(normalized_plans) != envelope.plans:
             envelope = replace(envelope, plans=tuple(normalized_plans))
+        if native is not None:
+            # A vanished actual State can become a logical grid candidate
+            # beyond this prefix; validate the normalized target before apply.
+            envelope = native.filter_envelope(envelope)
         self._runtime_plan_catalog.apply(envelope)
         transition = self._get_state_transition()
         if transition is not None:
@@ -1401,16 +1460,39 @@ class ReplaySSMConvReplayRuntimeManager:
                     for binding in plan.state_bindings
                     if binding.actual is not None
                 }
+                identities = None
+                if native is not None:
+                    identities = native.plan_targets(plan, family)
+                elif self.use_plan_identity_reuse:
+                    boundaries = [
+                        bindings.get(candidate, candidate)
+                        for candidate in plan.selected_lattice_states
+                        if 0 < bindings.get(candidate, candidate) <= len(tokens)
+                    ]
+                    boundaries.extend(factor.stop for factor in plan.factors)
+                    identities = self._plan_boundary_identities(
+                        plan.group_id, tokens, boundaries
+                    )
                 for candidate in plan.selected_lattice_states:
                     boundary = bindings.get(candidate, candidate)
                     if 0 < boundary <= len(tokens):
-                        desired[(plan.group_id, boundary)] = _token_prefix_identity(
-                            tokens[:boundary]
+                        desired[(plan.group_id, boundary)] = (
+                            identities[boundary] if identities is not None
+                            else _token_prefix_identity(tokens[:boundary])
                         )
                 for factor in plan.factors:
                     desired_factors[(plan.group_id, factor.stop)] = (
-                        factor.source, _token_prefix_identity(tokens[:factor.stop])
+                        factor.source,
+                        identities[factor.stop] if identities is not None
+                        else _token_prefix_identity(tokens[:factor.stop]),
                     )
+            if native is None and self.use_plan_identity_reuse:
+                active_groups = {plan.group_id for plan in envelope.plans}
+                self._plan_identity_cache = {
+                    group: value
+                    for group, value in getattr(self, "_plan_identity_cache", {}).items()
+                    if group in active_groups
+                }
             if self._factor_transition is not None:
                 self._factor_transition.update(desired_factors)
             transition.update(envelope.generation, desired)
@@ -1532,6 +1614,9 @@ class ReplaySSMConvReplayRuntimeManager:
         self._tree_registered_state_routes.discard(
             (group, endpoint, ticket.ref.generation)
         )
+        native = getattr(self, "_native_state", None)
+        if native is not None:
+            native.detach(ticket)
 
     def _reclaim_state_capacity(self):
         if getattr(self, "_full_factor_shared_budget", 0):
@@ -1700,6 +1785,7 @@ class ReplaySSMConvReplayRuntimeManager:
         self._states.pop(ticket.route, None)
         self._state_replica_refs.pop(ticket.route, None)
         self._state_prefix_identities.pop(ticket.route, None)
+        self._state_prefix_targets.pop(ticket.route, None)
 
     def finish_state_installs(self, request_id):
         """Cancel unpublished work after the request's last tree insertion."""
@@ -1723,6 +1809,7 @@ class ReplaySSMConvReplayRuntimeManager:
         kmax = int(getattr(args, "convreplay_multi_state_capture_kmax", 0))
         chunk = int(getattr(args, "mamba_cache_chunk_size", 64))
         capture_policy = getattr(args, "convreplay_state_capture", "exact")
+        native = getattr(self, "_native_state", None)
         if probe is not None:
             probe.configure(chunk, kmax, capture_policy, transition)
         used = 0
@@ -1795,9 +1882,16 @@ class ReplaySSMConvReplayRuntimeManager:
                     if capture_boundary <= prefix or boundary - capture_boundary > chunk:
                         continue
                     if capture_boundary != boundary:
-                        capture_identity = _token_prefix_identity(
-                            tokens[:capture_boundary]
-                        )
+                        # Match the original candidate before truncating it: a
+                        # request on another branch must not retarget the plan.
+                        if native is not None:
+                            if not native.matches_request(identity, request, boundary):
+                                continue
+                            capture_identity = identity.prefix(capture_boundary)
+                        else:
+                            capture_identity = _token_prefix_identity(
+                                tokens[:capture_boundary]
+                            )
                         capture_route = (group, capture_boundary)
                         if not transition.retarget_desired(
                             route, capture_route, capture_identity
@@ -1816,7 +1910,11 @@ class ReplaySSMConvReplayRuntimeManager:
                     continue
                 if observation is not None:
                     probe.stage("identity")
-                if _token_prefix_identity(tokens[:boundary]) != identity:
+                if not (
+                    native.matches_request(identity, request, boundary)
+                    if native is not None else
+                    _token_prefix_identity(tokens[:boundary]) == identity
+                ):
                     if observation is not None:
                         probe.finish(observation, "IDENTITY")
                     continue
@@ -1832,7 +1930,11 @@ class ReplaySSMConvReplayRuntimeManager:
                 if ticket is None:
                     continue
                 self._state_replica_refs[route] = ticket.ref
-                self._state_prefix_identities[route] = identity
+                if native is not None:
+                    if not native.reserved(ticket, request):
+                        continue
+                else:
+                    self._state_prefix_identities[route] = identity
                 custom["convreplay_kv_keep_end"] = max(
                     boundary, custom.get("convreplay_kv_keep_end", 0)
                 )
@@ -1869,6 +1971,10 @@ class ReplaySSMConvReplayRuntimeManager:
         track_slots = None
         for ticket in tuple(transition.entries.values()):
             if ticket.owner not in rows or ticket.phase != "reserved":
+                continue
+            native = getattr(self, "_native_state", None)
+            if native is not None and not native.capture_valid(ticket):
+                transition.retire(ticket)
                 continue
             row = rows[ticket.owner]
             prefix = int(forward_batch.extend_prefix_lens_cpu[row])
@@ -1916,6 +2022,10 @@ class ReplaySSMConvReplayRuntimeManager:
                 or not transition.current(ticket)
                 or ticket.phase != "reserved"
             ):
+                continue
+            native = getattr(self, "_native_state", None)
+            if native is not None and not native.capture_valid(ticket):
+                transition.retire(ticket)
                 continue
             try:
                 pool.copy_into_reserved(
@@ -2085,7 +2195,8 @@ class ReplaySSMConvReplayRuntimeManager:
                     len(match_result.device_indices), match_result.full_kv_hit_length
                 )
             self._observe_online_request(
-                input_ids, evidence=evidence, native_depth=native_depth
+                input_ids, evidence=evidence, native_depth=native_depth,
+                namespace=getattr(request, "extra_key", None),
             )
             event = self._online_planner.last_event if self._online_planner else None
             request._convreplay_online_event = event
@@ -2590,6 +2701,7 @@ class ReplaySSMConvReplayRuntimeManager:
         for route in state_routes:
             self._states.pop(route, None)
             self._state_prefix_identities.pop(route, None)
+            self._state_prefix_targets.pop(route, None)
             self._state_ready_events.pop(route, None)
             state_ref = self._state_replica_refs.pop(route, None)
             if state_ref is None or self.materialized_state_pool is None:
@@ -2643,7 +2755,12 @@ class ReplaySSMConvReplayRuntimeManager:
                 retired += 1
 
         self._states.clear()
+        self._plan_identity_cache = {}
         self._state_prefix_identities.clear()
+        self._state_prefix_targets.clear()
+        native = getattr(self, "_native_state", None)
+        if native is not None:
+            native.reset()
         self._state_ready_events.clear()
         self._state_replica_refs.clear()
         self._materialized_entries_by_route.clear()
