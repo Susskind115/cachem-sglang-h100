@@ -501,6 +501,7 @@ class ReplaySSMConvReplayRuntimeManager:
         self._staging_warmed = False
         self.shared_factor_pool = None
         self.shared_storage = None
+        self._full_factor_store = None
         self._full_factor_shared_budget = 0
         self._full_factor_space_reclaimer = None
         self.hot_arena = None
@@ -1797,6 +1798,13 @@ class ReplaySSMConvReplayRuntimeManager:
             self._state_transition.settle()
 
     def prepare_state_only_batch(self, requests):
+        """Prepare State capture, then the attached Full Factor store, in order."""
+        self._prepare_state_capture_batch(requests)
+        store = getattr(self, "_full_factor_store", None)
+        if store is not None:
+            store.prepare(requests)
+
+    def _prepare_state_capture_batch(self, requests):
         probe = getattr(self, "_state_capture_probe", None)
         if probe is not None:
             probe.begin_batch(requests)

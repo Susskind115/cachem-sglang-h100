@@ -1,0 +1,6 @@
+W1026 19:32:48.415000 297648 site-packages/torch/utils/_pytree.py:630] <enum 'KernelPreference'> is an Enum subclass and is now natively supported by torch.compile as an opaque value type. Calling register_constant() on Enum subclasses is deprecated and will be an error in a future release.
+W1026 19:32:48.438000 297648 site-packages/torch/utils/_pytree.py:630] <enum 'ScaleCalculationMode'> is an Enum subclass and is now natively supported by torch.compile as an opaque value type. Calling register_constant() on Enum subclasses is deprecated and will be an error in a future release.
+frozen-wrapper: capacity_pages=40, reclaimed_tokens=624, pressure={'snapshot_captures': 1, 'reclaim_calls': 1, 'fallback_calls': 1, 'fallback_selections': 1, 'known_losses': 0, 'snapshot_reason': 'no_online_observer', 'unknown_reasons': {'no_online_observer': 1}}, assert_drained=PASS
+runtime-entry: capacity_pages=40, reclaimed_tokens=624, pressure={'snapshot_captures': 1, 'reclaim_calls': 1, 'fallback_calls': 1, 'fallback_selections': 1, 'known_losses': 0, 'snapshot_reason': 'no_online_observer', 'unknown_reasons': {'no_online_observer': 1}}, assert_drained=PASS
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu.
+1 passed, 76 subtests passed in 30.30s

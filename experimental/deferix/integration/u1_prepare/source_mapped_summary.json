@@ -1,0 +1,23 @@
+{
+  "errors": 0,
+  "failures": 0,
+  "gpu": false,
+  "length": 128,
+  "performance_timing": false,
+  "python": "/home/wuhang/miniconda3/envs/cachem/bin/python",
+  "service": false,
+  "skipped": [],
+  "source_sha256": {
+    "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.65/benchmark_native_information_reuse.py": "2167e5ebc779cd89722da144c30624c826ffe1b91771b651fb9db84a0f54af57",
+    "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.65/source_mapped_management_probe.py": "67cb5a783fd8cc69e324501f8ed1237a9393b9c0acaeb55fbb7132588f09412d",
+    "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.65/test_source_mapped_management_probe.py": "868ffd50e00aeb66f1229d1260bff504acf7c7f4502b2a64e39cb338c0cafc44"
+  },
+  "source_start_sha256": {
+    "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.65/benchmark_native_information_reuse.py": "2167e5ebc779cd89722da144c30624c826ffe1b91771b651fb9db84a0f54af57",
+    "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.65/source_mapped_management_probe.py": "67cb5a783fd8cc69e324501f8ed1237a9393b9c0acaeb55fbb7132588f09412d",
+    "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.65/test_source_mapped_management_probe.py": "868ffd50e00aeb66f1229d1260bff504acf7c7f4502b2a64e39cb338c0cafc44"
+  },
+  "stage": "cold",
+  "success": true,
+  "tests": 2
+}

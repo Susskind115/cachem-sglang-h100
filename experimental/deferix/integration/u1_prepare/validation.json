@@ -1,0 +1,94 @@
+{
+  "stage": "U1 prepare integration",
+  "status": "local_validation_passed_E1_pending",
+  "reference_core_commit": "18de4791e2c6a660bc4fb44e5bf43a8c8bdc5a9b",
+  "parent_commit": "4d5b70b39c663f4e69d0f24ebfb7a9530aaa6b96",
+  "reports": {
+    "initial_regressions": {
+      "testcases": 27,
+      "failures": [],
+      "sha256": "0e96be49fc64bb081d431357d59462c7045e09a4009945d73eca66fc8dc4324d"
+    },
+    "prepare_regressions": {
+      "testcases": 57,
+      "failures": [
+        {
+          "test": "test_real_factor_restore_uses_ready_native_source_and_promotes_without_hash",
+          "detail": "self = <test_native_tree_state.NativeStateTests testMethod=test_real_factor_restore_uses_ready_native_source_and_promotes_without_hash>\n\n    def test_real_factor_restore_uses_ready_native_source_and_promotes_without_hash(self):\n        fixture = native_fixtures.NativeTreeTests()\n        fixture.setUp()\n        origin = list(range(128))\n>       producer, _, _ = fixture.cold(tokens=origin, namespace=\"tenant-a\")\n                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\ncodex_coding/src/v0.1.20.65/test_native_tree_state.py:497: \n_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ \ncodex_coding/src/v0.1.20.65/test_native_tree_full_factor.py:103: in cold\n    self.cache.publish_native(self.tree, req, tokens, result)\ncodex_coding/src/v0.1.20.65/native_tree_full_factor.py:329: in publish_native\n    ref = self._slice_owner(capture.ref, capture.tokens, cursor, end, f\"edge-{node.id}\")\n          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ \n\nself = <native_tree_full_factor.NativeTreeFullFactorCache object at 0x7f5aca020950>\nref = ReplaySSMConvReplayFactorRef(pages=(ReplaySSMConvReplayPageId(namespace='fullfactor-native-capture-A-1', source_token_...ayLifecycle.READY: 'ready'>, restore_count=0, materialized_state=None, materialized_state_ref=None, source_window=None)\ntokens = NativePrefix(_start=0, _stop=128, namespace='tenant-a'), start = 0\nstop = 128, label = 'edge-1356', boundary_memo = None, integer_tokens = False\n\n    def _slice_owner(self, ref, tokens, start, stop, label, *, boundary_memo=None, integer_tokens=False):\n        aligned = start // 16 * 16\n        if not ref.source.token_length <= aligned < stop <= ref.stop.token_length:\n            raise ValueError(\"Tree interval is outside its immutable Factor source\")\n        first = (aligned - ref.source.token_length) // 16\n        last = (stop - ref.source.token_length + 15) // 16\n        return self.pool.publish_page_view(\n>           self._descriptor(tokens, aligned, stop, label, boundary_memo=boundary_memo,\n                             integer_tokens=integer_tokens),\n            ref.pages[first:last])\nE       TypeError: NativeTreeFullFactorCache._descriptor() got an unexpected keyword argument 'integer_tokens'\n\ncodex_coding/src/v0.1.20.62/tree_factor_cache.py:353: TypeError"
+        }
+      ],
+      "sha256": "2ff8565971f935471548571ff7078e056ad67153c3c6c333ea9c2f122a7250f7"
+    },
+    "probe_regressions": {
+      "testcases": 11,
+      "failures": [],
+      "sha256": "fb9cec403ef8ddf4b0d1f553fcb603bd0b4613ce5e6421e7a62b3d9033df77d6"
+    },
+    "entry_and_timing": {
+      "testcases": 14,
+      "failures": [],
+      "sha256": "396aa1c2b73cd3698a53a5101420709cc49e75739b60645af0049eab8a36b908"
+    },
+    "pressure_differential": {
+      "testcases": 1,
+      "failures": [],
+      "sha256": "0d4014118019364b92fd360bea23c6e56b98f1373d662f6a52ddb8a06bff21aa"
+    },
+    "final_bootstrap": {
+      "testcases": 1,
+      "failures": [],
+      "sha256": "c1ee8009ff84ff19ae3db8a250a80555a7baea8b5dacb1571210aa44cfe10b6e"
+    }
+  },
+  "source_mapped_probe_regression": {
+    "errors": 0,
+    "failures": 0,
+    "gpu": false,
+    "length": 128,
+    "performance_timing": false,
+    "python": "/home/wuhang/miniconda3/envs/cachem/bin/python",
+    "service": false,
+    "skipped": [],
+    "source_sha256": {
+      "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.65/benchmark_native_information_reuse.py": "2167e5ebc779cd89722da144c30624c826ffe1b91771b651fb9db84a0f54af57",
+      "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.65/source_mapped_management_probe.py": "67cb5a783fd8cc69e324501f8ed1237a9393b9c0acaeb55fbb7132588f09412d",
+      "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.65/test_source_mapped_management_probe.py": "868ffd50e00aeb66f1229d1260bff504acf7c7f4502b2a64e39cb338c0cafc44"
+    },
+    "source_start_sha256": {
+      "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.65/benchmark_native_information_reuse.py": "2167e5ebc779cd89722da144c30624c826ffe1b91771b651fb9db84a0f54af57",
+      "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.65/source_mapped_management_probe.py": "67cb5a783fd8cc69e324501f8ed1237a9393b9c0acaeb55fbb7132588f09412d",
+      "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.65/test_source_mapped_management_probe.py": "868ffd50e00aeb66f1229d1260bff504acf7c7f4502b2a64e39cb338c0cafc44"
+    },
+    "stage": "cold",
+    "success": true,
+    "tests": 2
+  },
+  "known_disabled_native_tree_failure": {
+    "reproduced_with_frozen_state_entry": true,
+    "test": "test_real_factor_restore_uses_ready_native_source_and_promotes_without_hash",
+    "output": "test_real_factor_restore_uses_ready_native_source_and_promotes_without_hash (test_native_tree_state.NativeStateTests.test_real_factor_restore_uses_ready_native_source_and_promotes_without_hash) ... ERROR\n\n======================================================================\nERROR: test_real_factor_restore_uses_ready_native_source_and_promotes_without_hash (test_native_tree_state.NativeStateTests.test_real_factor_restore_uses_ready_native_source_and_promotes_without_hash)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.65/test_native_tree_state.py\", line 497, in test_real_factor_restore_uses_ready_native_source_and_promotes_without_hash\n    producer, _, _ = fixture.cold(tokens=origin, namespace=\"tenant-a\")\n                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.65/test_native_tree_full_factor.py\", line 103, in cold\n    self.cache.publish_native(self.tree, req, tokens, result)\n  File \"/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.65/native_tree_full_factor.py\", line 329, in publish_native\n    ref = self._slice_owner(capture.ref, capture.tokens, cursor, end, f\"edge-{node.id}\")\n          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.62/tree_factor_cache.py\", line 353, in _slice_owner\n    self._descriptor(tokens, aligned, stop, label, boundary_memo=boundary_memo,\nTypeError: NativeTreeFullFactorCache._descriptor() got an unexpected keyword argument 'integer_tokens'\n\n----------------------------------------------------------------------\nRan 1 test in 0.096s\n\nFAILED (errors=1)\n",
+    "scope": "No-hash native-tree path is disabled in the selected baseline; no fix included in U1",
+    "limitation": "Frozen State entry substituted only; other current modules remain loaded"
+  },
+  "support_sha256": {
+    "codex_coding/src/v0.1.20.61/launch_full_factor.py": "7dfd0b3d7629eb4bc5648d110e7e04d4ba9358c0ce086a53e82c0943a2d333d2",
+    "codex_coding/src/v0.1.20.62/launch_deferix_timing_probe.py": "2848715dab5a83d58da6a7ad5a5c05a6975ca69694fb5b6777ec0a007f0d871c",
+    "codex_coding/src/v0.1.20.62/test_state_capture_probe.py": "7c07cacd335bd4812bd70eb05f044934a0f28a36396f371a535ef1a6e819bc57",
+    "codex_coding/src/v0.1.20.62/test_full_factor_eager_capture.py": "b228e5dd4090a8af56cd50f5a44a93696d986a6dbaf277573816a4fd568e801f",
+    "codex_coding/src/v0.1.20.62/test_deferix_timing_probe.py": "c31ca22f1f4eca59a3c128e6409eeee75d08352398875dbd06143a5ca2668bc9",
+    "codex_coding/src/v0.1.20.65/test_factor_coarse_management_probe.py": "b1224dabafe1518aef0a02d82fb98dafef0cac3c82da9c5f66876bd832e5d6d8",
+    "codex_coding/src/v0.1.20.65/test_source_mapped_management_probe.py": "868ffd50e00aeb66f1229d1260bff504acf7c7f4502b2a64e39cb338c0cafc44",
+    "codex_coding/src/v0.1.20.66/test_prepare_entry_contract.py": "101b59625fc0447d59e03bcba7df71c0d02982bfe53f9e0d402735550f1d1e9c",
+    "codex_coding/src/v0.1.20.66/test_prepare_factor_differential.py": "7731758c9e45ee0843edcff8a1b3d39d4d520bae9d70fdce33e33756e8b983ca",
+    "codex_coding/src/v0.1.20.66/check_native_tree_preexisting_failure.py": "b7842b5b318709060032e50760ecb83904bf435fc09f4e926d1cf33484556df4",
+    "codex_coding/src/v0.1.20.66/record_prepare_integration.py": "f1037766ffe2a448544c68d7335dea0859a1a37bf00ef1e341661ea0a298fc52"
+  },
+  "external_baseline_sha256": {
+    "codex_coding/src/v0.1.20.61/launch_full_factor.py": "8be38668472273ade205aa4234fd26b67c3e92f97bd6eb1cc0a64737d57ff1ad",
+    "codex_coding/src/v0.1.20.62/launch_deferix_timing_probe.py": "b4285f0e8db10a92ec9cfa569fa31d3e7cb5d4d27b9695905410c12e10847172"
+  },
+  "gpu_used": false,
+  "e2e_completed": false,
+  "performance_claim": false,
+  "accepted_baseline_replaced": false
+}

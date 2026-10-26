@@ -1,0 +1,59 @@
+--- a/codex_coding/src/v0.1.20.61/launch_full_factor.py
++++ b/codex_coding/src/v0.1.20.61/launch_full_factor.py
+@@ -15,6 +15,9 @@
+     ReplaySSMConvReplayRuntimeManager as Runtime,
+ )
+ from sglang.srt.model_executor import gdn_prefill_graph as gdn
++
++if not hasattr(Runtime, "_prepare_state_capture_batch"):
++    raise RuntimeError("Full Factor launcher requires the explicit core prepare entry")
+ 
+ STORE = None
+ SKIP_LEGACY_INSTALL = os.environ.get("FULL_FACTOR_SKIP_LEGACY_INSTALL") == "1"
+@@ -48,6 +51,7 @@
+         reuse_batch_restore=os.environ.get("FULL_FACTOR_BATCH_REUSE") == "1",
+         eviction_policy=os.environ.get("FULL_FACTOR_EVICTION", "lru"),
+     )
++    runtime._full_factor_store = STORE
+ 
+ 
+ Runtime.__init__ = init
+@@ -101,16 +105,6 @@
+ 
+ 
+ linear_attn.RadixLinearAttention.forward = linear
+-
+-prepare_original = Runtime.prepare_state_only_batch
+-
+-
+-def prepare(runtime, requests):
+-    prepare_original(runtime, requests)
+-    STORE.prepare(requests)
+-
+-
+-Runtime.prepare_state_only_batch = prepare
+ 
+ publish_original = Runtime.register_tree_spans_for_request
+ 
+--- a/codex_coding/src/v0.1.20.62/launch_deferix_timing_probe.py
++++ b/codex_coding/src/v0.1.20.62/launch_deferix_timing_probe.py
+@@ -127,11 +127,15 @@
+ 
+         setattr(owner, method, call)
+ 
+-    # These globals are the saved State-only callables invoked inside the Full
+-    # adapter, after Factor restore / before Factor prepare respectively. Timing
+-    # Runtime.restore as State would incorrectly include Full Factor work.
++    # State preparation has an explicit core boundary after U1 integration.
++    # Frozen launchers keep the saved callable; restore still uses that adapter.
+     full = base.full
+-    hooks.annotate(full, "prepare_original", "state_prepare",
++    state_owner, state_method = (
++        (hooks.Runtime, "_prepare_state_capture_batch")
++        if hasattr(hooks.Runtime, "_prepare_state_capture_batch")
++        else (full, "prepare_original")
++    )
++    hooks.annotate(state_owner, state_method, "state_prepare",
+                    lambda a, k: [str(req.rid) for req in
+                                  _arg(a, k, 1, "requests")])
+     hooks.annotate(full, "restore_original", "state_restore",
