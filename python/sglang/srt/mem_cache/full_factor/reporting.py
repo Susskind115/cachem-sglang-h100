@@ -92,7 +92,7 @@ def memory_snapshot(runtime) -> dict:
     occupied = pool.capacity - pool.available_size()
     peak = observer.peak_state_slots
     result = dict(
-        rank=runner.tp_rank, method="full_factor",
+        rank=runner.ps.tp_rank, method="full_factor",
         torch_allocated_bytes=allocated,
         torch_reserved_bytes=torch.cuda.memory_reserved(device),
         torch_peak_allocated_bytes=torch.cuda.max_memory_allocated(device),

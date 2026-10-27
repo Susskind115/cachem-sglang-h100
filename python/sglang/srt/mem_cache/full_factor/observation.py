@@ -11,7 +11,7 @@ CPU-only contract checks (``python -B -m doctest observation.py``):
 >>> planner = NS(families={}, refresh_count=0, deferred_count=0, generation=2,
 ...     async_stats={"discarded": 1}, _async_observed=5, _async_epoch=1,
 ...     _async_applied=2, budget_state_equivalents=3, _global_layouts={})
->>> runtime = NS(model_runner=NS(tp_rank=0), _online_planner=planner,
+>>> runtime = NS(model_runner=NS(ps=NS(tp_rank=0)), _online_planner=planner,
 ...     _states={}, _factors={}, _state_transition=None, _factor_transition=None,
 ...     shared_factor_pool=NS(page_capacity=8, available_pages=8),
 ...     restore_count=0, restored_requests=0, capture_count=0)
@@ -149,7 +149,7 @@ class DeferixObserver:
 
     @property
     def rank(self):
-        return getattr(getattr(self.runtime, "model_runner", None), "tp_rank", -1)
+        return self.runtime.model_runner.ps.tp_rank
 
     def _write_json(self, name, payload):
         if self.output is not None:
