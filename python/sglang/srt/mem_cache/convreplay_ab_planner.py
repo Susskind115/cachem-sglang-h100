@@ -16,10 +16,12 @@ from sglang.srt.mem_cache.convreplay_unified_value import FactorCandidate, Layou
 
 
 class ABIntervalPlanner:
-    def __init__(self, core, cost_path):
+    def __init__(self, core, cost_path, *, demand_config=None):
         self.core = core
         # Read independently of the generic core's legacy endpoint prior.
-        self.demand_posterior_config = DemandPosteriorConfig.from_env()
+        self.demand_posterior_config = (
+            DemandPosteriorConfig.from_env() if demand_config is None else demand_config
+        )
         self.demand_posterior_diagnostics = {}
         with open(cost_path) as stream:
             self.costs = json.load(stream)["costs"]

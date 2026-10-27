@@ -136,6 +136,8 @@ class ConvReplayOnlinePlanner:
         ab_cost_path: str | None = None,
         async_planning: bool = False,
         native_prefix_mode: bool = False,
+        runtime_plan_reuse: bool = False,
+        demand_config=None,
     ):
         if min_join_tokens <= 0:
             raise ValueError("min_join_tokens must be positive")
@@ -212,6 +214,11 @@ class ConvReplayOnlinePlanner:
         self._async_applied = 0
         self._async_observed = 0
         self.async_stats = dict(applied=0, discarded=0, solve_ms=0.0, main_ms=0.0, last_age_requests=0)
+        self._runtime_plan_reuse_enabled = runtime_plan_reuse
+        if runtime_plan_reuse:
+            self._runtime_plan_reuse = {
+                "groups": {}, "stats": dict(hits=0, misses=0, builds=0, calls=0),
+            }
         if async_planning and ab_cost_path is None:
             raise ValueError("Async planning requires the A/B planner")
         if ab_cost_path is not None:
@@ -219,14 +226,25 @@ class ConvReplayOnlinePlanner:
                 raise ValueError("A/B online planning requires unified policy and global DP")
             from sglang.srt.mem_cache.convreplay_ab_planner import ABIntervalPlanner
 
-            self._ab_planner = ABIntervalPlanner(self._unified_planner, ab_cost_path)
+            self._ab_planner = ABIntervalPlanner(
+                self._unified_planner, ab_cost_path, demand_config=demand_config
+            )
 
     def invalidate_async(self):
         self._async_epoch += 1
         self._async_pending = None
         self._last_refresh_counts.clear()
+        if getattr(self, "_runtime_plan_reuse_enabled", False):
+            self._runtime_plan_reuse["groups"].clear()
 
     def accept_async(self, result):
+        if getattr(self, "_deferix_runtime", None) is not None:
+            from sglang.srt.mem_cache.full_factor.planner_runtime import accept_result
+
+            return accept_result(self, result)
+        return self._accept_async_runtime(result)
+
+    def _accept_async_runtime(self, result):
         if (result["epoch"] != self._async_epoch
             or result["revision"] <= self._async_applied
             or result["budget"] != self.budget_state_equivalents):
@@ -672,6 +690,22 @@ class ConvReplayOnlinePlanner:
         )
 
     def _build_unified_plan(
+        self,
+        family: _OnlineFamily,
+        option: LayoutOption,
+        *,
+        logical_states: tuple[int, ...] | None = None,
+    ) -> ConvReplayRuntimePlan | None:
+        if getattr(self, "_runtime_plan_reuse_enabled", False):
+            from sglang.srt.mem_cache.full_factor.runtime_plan_reuse import build_cached_plan
+
+            return build_cached_plan(
+                self, family, option, logical_states=logical_states,
+                original_build=type(self)._build_unified_plan_uncached,
+            )
+        return self._build_unified_plan_uncached(family, option, logical_states=logical_states)
+
+    def _build_unified_plan_uncached(
         self,
         family: _OnlineFamily,
         option: LayoutOption,

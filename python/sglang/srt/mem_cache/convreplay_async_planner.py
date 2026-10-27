@@ -56,12 +56,12 @@ def _worker(requests, results, config, cost_path):
 
 
 class AsyncABWorker:
-    def __init__(self, config, cost_path):
+    def __init__(self, config, cost_path, *, worker_target=None):
         context = mp.get_context("spawn")
         self.requests = context.Queue(maxsize=1)
         self.results = context.Queue(maxsize=1)
         self.process = context.Process(
-            target=_worker,
+            target=_worker if worker_target is None else worker_target,
             args=(self.requests, self.results, config, cost_path),
             name="convreplay-ab-planner",
             daemon=True,

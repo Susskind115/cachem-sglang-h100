@@ -566,6 +566,14 @@ class ReplaySSMConvReplayRuntimeManager:
         self._materialized_entries_by_route = {}
         self._runtime_plan_catalog = ConvReplayPlanCatalog()
         server_args = getattr(model_runner, "server_args", None)
+        self._deferix_config = None
+        config_path = getattr(server_args, "deferix_config_path", None)
+        if config_path is not None:
+            from sglang.srt.mem_cache.full_factor.config import DeferixConfig
+
+            self._deferix_config = DeferixConfig.load(config_path)
+            self._deferix_config.validate_server(server_args)
+            self.use_plan_identity_reuse = True
         self._online_planner = (
             ConvReplayOnlinePlanner(
                 async_planning=getattr(server_args, "convreplay_online_async_planner", False),
@@ -604,6 +612,9 @@ class ReplaySSMConvReplayRuntimeManager:
                         "conservative",
                     )
                 ),
+                runtime_plan_reuse=self._deferix_config is not None,
+                demand_config=(self._deferix_config.demand_config()
+                               if self._deferix_config is not None else None),
             )
             if getattr(
                 server_args,
@@ -613,6 +624,10 @@ class ReplaySSMConvReplayRuntimeManager:
             else None
         )
         self._group_access = {}
+        if self._deferix_config is not None:
+            self._online_planner._deferix_runtime = self
+            self._online_planner.use_native_sequence_identity = True
+            self._online_planner.use_ready_prefix_inheritance = True
         self._group_access_tick = 0
         self._async_worker = None
         self._async_work = False
@@ -620,9 +635,18 @@ class ReplaySSMConvReplayRuntimeManager:
             if model_runner.tp_group.rank_in_group == 0:
                 from sglang.srt.mem_cache.convreplay_async_planner import AsyncABWorker
 
+                worker_kwargs = {}
+                if self._deferix_config is not None:
+                    from functools import partial
+                    from sglang.srt.mem_cache.full_factor.planner_worker import worker
+
+                    worker_kwargs["worker_target"] = partial(
+                        worker, settings=self._deferix_config.planner_settings()
+                    )
                 self._async_worker = AsyncABWorker(
                     self._online_planner._unified_planner.config,
                     self._online_planner.ab_cost_path,
+                    **worker_kwargs,
                 )
         self._planned_install_attempts = 0
         self._planned_install_attempts_by_group: dict[str, int] = {}
@@ -1399,7 +1423,12 @@ class ReplaySSMConvReplayRuntimeManager:
             native.observe_namespace(input_ids, namespace)
         if self._online_planner._async_pending is not None:
             if self._async_worker is not None:
-                self._async_worker.submit(self._online_planner._async_pending)
+                job = self._online_planner._async_pending
+                if getattr(self, "_deferix_config", None) is not None:
+                    from sglang.srt.mem_cache.full_factor.planner_runtime import prepare_snapshot
+
+                    job = prepare_snapshot(self, job)
+                self._async_worker.submit(job)
             self._online_planner._async_pending = None
             self._async_work = True
         planner_cpu_ms = (time.perf_counter()-planner_started)*1000
@@ -1423,6 +1452,10 @@ class ReplaySSMConvReplayRuntimeManager:
         packet = None
         if self._async_worker is not None:
             result = self._async_worker.advance()
+            if getattr(self, "_deferix_config", None) is not None:
+                from sglang.srt.mem_cache.full_factor.planner_runtime import validate_result
+
+                result = validate_result(self, result)
             packet = dict(result=result, active=self._async_worker.busy or self._async_worker.pending is not None,
                           submitted=self._async_worker.submitted, replaced=self._async_worker.replaced)
         # All ranks enter this boundary together. No CUDA collective or GPU metadata read is needed.

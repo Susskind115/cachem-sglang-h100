@@ -1,0 +1,1669 @@
+--- a/codex_coding/src/v0.1.20.62/linear_planner_job.py
++++ b/codex_coding/src/v0.1.20.62/linear_planner_job.py
+@@ -1,64 +1,6 @@
+-"""Shared CPU linear-hull solver and job result schema for sync/async callers."""
++"""Compatibility import for the core Full Factor planner."""
+ 
+-from dataclasses import asdict
+-import os
++import sys as _sys
++from sglang.srt.mem_cache.full_factor import linear_planner_job as _implementation
+ 
+-
+-__all__ = ("create_solver", "solve_job")
+-
+-
+-def create_solver(config, cost_path, *, state_prior_config=None,
+-                  recovery_cost_path=None, prefill_cost_path=None,
+-                  chain_cost_path=None):
+-    """Create a persistent solver, defaulting omitted cost paths to legacy env."""
+-    # Import lazily: the linear solver inherits from chunk_prefill_planner.
+-    from full_factor_linear_planner import FullFactorLinearHullPlanner
+-    from linear_state_prior import LinearStatePriorConfig
+-    from sglang.srt.mem_cache.convreplay_demand_posterior import DemandPosteriorConfig
+-    from sglang.srt.mem_cache.convreplay_unified_value import (
+-        RESTORE_CURVE, UnifiedValuePlanner,
+-    )
+-
+-    core = UnifiedValuePlanner(restore_table=RESTORE_CURVE, config=config)
+-    if core.config.enable_factors:
+-        raise ValueError("linear_hull formal arm requires online_state_only")
+-    if recovery_cost_path is None:
+-        recovery_cost_path = os.environ["FACTOR_AWARE_RECOVERY_COST"]
+-    if prefill_cost_path is None:
+-        prefill_cost_path = os.environ["PREFILL_CHUNK_COST"]
+-    if chain_cost_path is None:
+-        chain_cost_path = os.environ.get("FACTOR_CHAIN_COST")
+-    return FullFactorLinearHullPlanner(
+-        core,
+-        cost_path,
+-        recovery_cost_path,
+-        prefill_cost_path,
+-        chain_cost_path,
+-        demand_config=DemandPosteriorConfig.from_env(),
+-        state_prior_config=state_prior_config or LinearStatePriorConfig(),
+-    )
+-
+-
+-def solve_job(solver, job):
+-    """Solve one frozen job with the existing accept_async-compatible schema."""
+-    from full_factor_grid_planner import logical_grid_positions
+-    from sglang.srt.mem_cache.convreplay_async_planner import solve_snapshot
+-
+-    solver.set_coverage(job["factor_coverage"])
+-    result = solve_snapshot(solver, job)
+-    state_lattice = {
+-        group: logical_grid_positions(data, runtime, option.states)
+-        for group, option in result["allocation"].items()
+-        for data, runtime in (job["inputs"][group],)
+-    }
+-    result.update(
+-        factor_coverage=job["factor_coverage"],
+-        coverage_witnesses=job["coverage_witnesses"],
+-        factor_aware_mode=os.environ.get("FACTOR_AWARE_MODE", "factor"),
+-        state_planner="linear_hull",
+-        state_lattice=state_lattice,
+-        demand_posterior_diagnostics=dict(solver.demand_posterior_diagnostics),
+-        linear_state_prior=asdict(solver.state_prior_config),
+-        state_prior_diagnostics=dict(solver.state_prior_diagnostics),
+-    )
+-    return result
++_sys.modules[__name__] = _implementation
+--- a/codex_coding/src/v0.1.20.62/linear_state_prior.py
++++ b/codex_coding/src/v0.1.20.62/linear_state_prior.py
+@@ -1,48 +1,6 @@
+-"""Planner-local SPC tail evidence; never written to shared demand history."""
++"""Compatibility import for the core Full Factor planner."""
+ 
+-from dataclasses import dataclass
+-import math
+-from numbers import Real
++import sys as _sys
++from sglang.srt.mem_cache.full_factor import linear_state_prior as _implementation
+ 
+-
+-__all__ = ("LinearStatePriorConfig",)
+-
+-
+-@dataclass(frozen=True)
+-class LinearStatePriorConfig:
+-    mode: str = "none"
+-    strength: float = 2.0
+-    lattice_sigma: float = 0.1
+-    support_lattices: int = 16
+-
+-    def __post_init__(self):
+-        if self.mode not in ("none", "tail"):
+-            raise ValueError("linear State prior mode must be none or tail")
+-        if (isinstance(self.strength, bool) or not isinstance(self.strength, Real)
+-                or not math.isfinite(self.strength) or self.strength < 0):
+-            raise ValueError("linear State prior strength must be finite and nonnegative")
+-        if (isinstance(self.lattice_sigma, bool)
+-                or not isinstance(self.lattice_sigma, Real)
+-                or not math.isfinite(self.lattice_sigma) or self.lattice_sigma <= 0):
+-            raise ValueError("linear State prior lattice_sigma must be finite and positive")
+-        if (isinstance(self.support_lattices, bool)
+-                or not isinstance(self.support_lattices, int)
+-                or self.support_lattices < 0):
+-            raise ValueError("linear State prior support_lattices must be a nonnegative integer")
+-
+-
+-def tail_prior_rows(prefix_limit, config):
+-    """Include the last lattice and up to support_lattices preceding lattices."""
+-    if (isinstance(prefix_limit, bool) or not isinstance(prefix_limit, int)
+-            or not 0 <= prefix_limit <= 16384):
+-        raise ValueError("linear State prior prefix must be an integer within [0,16384]")
+-    if config.mode == "none" or config.strength == 0:
+-        return ()
+-    end = prefix_limit // 64 * 64
+-    raw = tuple((endpoint, 0, math.exp(-((end - endpoint) / 64)
+-                                     / config.lattice_sigma))
+-                for endpoint in range(max(64, end - config.support_lattices * 64),
+-                                      end + 1, 64))
+-    total = math.fsum(weight for _, _, weight in raw)
+-    return tuple((endpoint, suffix, weight / total)
+-                 for endpoint, suffix, weight in raw if weight > 0)
++_sys.modules[__name__] = _implementation
+--- a/codex_coding/src/v0.1.20.62/full_factor_linear_planner.py
++++ b/codex_coding/src/v0.1.20.62/full_factor_linear_planner.py
+@@ -1,536 +1,6 @@
+-"""New linear_q_v2 surrogate; deliberately NOT the precise v1 cost model.
++"""Compatibility import for the core Full Factor planner."""
+ 
+-Q(x) = alpha*min(x,f) + beta*max(x-f,0), with current contiguous,
+-zero-origin common-path Factor coverage f. Service is Q(e)-Q(max(s,n))
+-+ beta*suffix + common_transfer_ms (native and State targets clamp to e).
+-Unlike v1 this credits partial coverage even when e > f. It ignores bucket
+-steps, graph/eager transitions, chunk boundaries, and prefix-position effects.
+-Prefill fixed overhead is amortized into a through-origin beta; prefix-position
+-effects are averaged over valid measured points. The transfer is a model-only
+-constant on EVERY demand row, including native and empty layouts, not a count
+-of physical transfers and never a capture action. Both it and suffix cancel in
+-layout deltas. No coefficient is fitted to planner or benchmark outcomes.
++import sys as _sys
++from sglang.srt.mem_cache.full_factor import full_factor_linear_planner as _implementation
+ 
+-The hull recurrence takes O(K*M) time and O(K*M) backpointer storage, after
+-O(R+M+inventory) preparation. Materializing the K returned paths takes O(K^2),
+-which is bounded by O(K*M). No per-source demand matrices or old epsilon/path
+-replays are used. The independent quadratic DP is a correctness reference.
+-Both keep the inherited full64 actual-endpoint replacement geometry and menus;
+-the existing exact allocator remains outside this module.
+-"""
+-
+-from collections.abc import Mapping
+-from copy import deepcopy
+-from dataclasses import asdict, dataclass
+-import hashlib
+-import json
+-import math
+-from numbers import Integral, Real
+-from statistics import median
+-
+-import numpy as np
+-
+-from full_factor_grid_planner import FullFactorGridPlanner, evaluate_grid_layout
+-from linear_state_prior import LinearStatePriorConfig, tail_prior_rows
+-from sglang.srt.mem_cache.convreplay_state_skeleton import _LowerHull
+-from sglang.srt.mem_cache.convreplay_unified_value import LayoutOption
+-
+-
+-__all__ = ("LinearCostModel", "LinearStatePriorConfig", "FullFactorLinearHullPlanner",
+-           "FullFactorLinearDPPlanner", "evaluate_linear_layout")
+-
+-
+-def _canonical(value):
+-    return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
+-
+-
+-def _digest(value):
+-    return hashlib.sha256(_canonical(value).encode("utf-8")).hexdigest()
+-
+-
+-def _fit(points):
+-    """Unweighted nonnegative through-origin least squares, no y clipping."""
+-    denominator = math.fsum(x * x for x, _ in points)
+-    slope = max(0.0, math.fsum(x * y for x, y in points) / denominator)
+-    residuals = [slope * x - y for x, y in points]
+-    return slope, dict(
+-        method="unweighted_nonnegative_through_origin_least_squares",
+-        count=len(points), points_sha256=_digest(points),
+-        rmse_ms=math.sqrt(math.fsum(r * r for r in residuals) / len(points)),
+-        max_abs_residual_ms=max(map(abs, residuals)),
+-        mean_residual_ms=math.fsum(residuals) / len(points),
+-        residual_policy="predicted_minus_observed; negative observations not clipped",
+-        points=[dict(tokens=x, observed_ms=y, predicted_ms=slope * x,
+-                     residual_ms=r) for (x, y), r in zip(points, residuals)])
+-
+-
+-@dataclass(frozen=True)
+-class LinearCostModel:
+-    """Immutable fitted ms/token slopes. Planners fit from their loaded curves.
+-
+-    from_planner(planner) is the calibration factory. Direct construction is
+-    useful for inspecting Q; planner constructors never accept arbitrary slopes.
+-    metadata returns a fresh JSON dictionary so callers cannot mutate the fit.
+-    """
+-
+-    alpha: float
+-    beta: float
+-    common_transfer_ms: float = 0.0
+-    _metadata_json: str = "{}"
+-
+-    def __post_init__(self):
+-        for value in (self.alpha, self.beta, self.common_transfer_ms):
+-            if (isinstance(value, bool) or not isinstance(value, Real)
+-                    or not math.isfinite(value) or value < 0):
+-                raise ValueError("linear costs must be finite nonnegative numbers")
+-
+-    def q(self, x, coverage):
+-        x = np.asarray(x)
+-        return self.alpha * np.minimum(x, coverage) + self.beta * np.maximum(x - coverage, 0)
+-
+-    @property
+-    def metadata(self):
+-        return json.loads(self._metadata_json)
+-
+-    @classmethod
+-    def from_planner(cls, planner):
+-        # The already validated measured snapshots are authoritative. Never fit
+-        # interpolated/padded lookup results or impossible context rows.
+-        from chunk_prefill_cost import EAGER_POINTS, GRAPH_BUCKETS, PREFIX_LENGTHS
+-
+-        lengths = tuple(map(int, planner.restore_buckets))
+-        if planner.chain_restore is None:
+-            physical = planner.physical_state_ms
+-            values = planner.restore_values
+-            source = "restore_ms"
+-            recovery_hash = _digest(dict(lengths=lengths, values=list(map(float, values)),
+-                                         physical_state_ms=physical))
+-        else:
+-            lengths += tuple(8192 + x for x in lengths)
+-            physical = planner.chain_restore.physical_state_ms
+-            values = planner.chain_restore.cost(np.asarray(lengths))
+-            source = "complete_chain_ms"
+-            recovery_hash = planner.chain_restore.key
+-        recovery_points = [(x, float(y) - physical) for x, y in zip(lengths, values)]
+-        alpha, recovery_fit = _fit(recovery_points)
+-        prefill_points, prefixes, excluded = [], [], 0
+-        for row, prefix in enumerate(PREFIX_LENGTHS):
+-            for tokens, table in ((GRAPH_BUCKETS, planner.prefill._graph),
+-                                  (EAGER_POINTS, planner.prefill._eager)):
+-                for column, active in enumerate(tokens):
+-                    if prefix + active > 16384:
+-                        excluded += 1
+-                        continue
+-                    prefill_points.append((active, float(table[row, column])))
+-                    prefixes.append(prefix)
+-        beta, prefill_fit = _fit(prefill_points)
+-        prefill_fit.update(excluded_invalid_context_points=excluded,
+-                           prefix_tokens=prefixes, max_context_tokens=16384)
+-        metadata = dict(
+-            score_model="linear_q_v2", units="ms/token",
+-            alpha_ms_per_token=alpha, beta_ms_per_token=beta,
+-            common_transfer_ms=physical,
+-            recovery_source=source, recovery_curve_sha256=recovery_hash,
+-            prefill_curve_sha256=planner.prefill.key,
+-            recovery_fit=recovery_fit, prefill_fit=prefill_fit,
+-            coverage_policy="scalar contiguous zero-origin common path [0,f]; no gaps or branches",
+-            service_policy="Q(e)-Q(clamp(max(s,n),0,e))+beta*suffix+common_transfer_ms",
+-            transfer_policy="surrogate-only shared constant on every row; cancels in deltas; not capture cost or runtime transfer count",
+-            assumptions=[
+-                "new surrogate, not precise v1; partial coverage credited even for endpoint > f",
+-                "no bucket, graph/eager, or chunk-boundary cost discontinuities",
+-                "beta loses prefix-length dependency; prefix-position effect averaged over valid measured points",
+-                "ordinary prefill fixed overhead amortized by through-origin beta",
+-                "alpha fits recovery after subtracting physical_state_ms, with nonnegative slope constraint",
+-                "beta fits only measured prefill points with prefix+active <= max_context",
+-                "suffix statistics preserved; common beta*suffix cancels in layout deltas",
+-                "native history uses existing rounded median, clamped to [0,prefix_limit]",
+-                "shared State-only action cost is additive; READY retention saves retirement, pending retention is free",
+-                "no coefficients fitted to outcome; miss probability mass remains excluded as in shared rows",
+-                "linear model used only inside calibrated context <=16384; no performance claim",
+-                "empty demand preserves v1 only-empty menu, not action-optimal READY retention; optimality claim requires nonempty demand",
+-            ],
+-            tie_policy="raw float comparisons without epsilon or replay; exact ties choose later predecessor then later terminal State (reverse-lexicographically largest path)",
+-        )
+-        metadata["fit_sha256"] = _digest(metadata)
+-        return cls(alpha, beta, physical, _canonical(metadata))
+-
+-
+-@dataclass(frozen=True)
+-class _HullLine:
+-    slope: float
+-    intercept: float
+-    index: int
+-
+-    def value(self, x):
+-        return self.slope * x + self.intercept
+-
+-
+-class _LinearPlanner(FullFactorGridPlanner):
+-    def __init__(self, *args, state_prior_config=LinearStatePriorConfig(), **kwargs):
+-        if not isinstance(state_prior_config, LinearStatePriorConfig):
+-            raise TypeError("state_prior_config must be a LinearStatePriorConfig")
+-        self.state_prior_config = state_prior_config
+-        self.state_prior_diagnostics = {}
+-        self._state_prior_rows = {}
+-        self._linear_menu_reports = {}
+-        super().__init__(*args, **kwargs)
+-        self._validate_state_prior_mode()
+-        self._linear_source_key = None
+-        self._ensure_model()
+-
+-    def _validate_state_prior_mode(self):
+-        if (self.state_prior_config.mode != "none"
+-                and self.state_prior_config.strength > 0
+-                and self.demand_posterior_config.mode != "frequency"):
+-            raise ValueError("linear State tail prior requires frequency demand mode")
+-
+-    def rows(self, data):
+-        self._validate_state_prior_mode()
+-        original = super().rows(data)
+-        config = self.state_prior_config
+-        enabled = config.mode != "none" and config.strength > 0
+-        prior = tail_prior_rows(data.current_prefix_limit, config) if enabled else ()
+-        # The shared report counts only legal, positive, real empirical rows.
+-        # Do not use ESS, forecast_mass, misses, or the legacy State prior.
+-        empirical_mass = self.demand_posterior_diagnostics.get(
+-            data.family.family_id, {}).get("empirical_mass", 0.0)
+-        if enabled and not math.isfinite(empirical_mass):
+-            raise ValueError("linear State prior empirical mass must be finite")
+-        prior_mass = config.strength if prior else 0.0
+-        if prior_mass:
+-            self._coverage_for(data)
+-            if any(e + suffix > 16384 for e, suffix, _ in original[0]):
+-                raise ValueError("row lengths exceed the calibrated context")
+-        # Ratios avoid overflowing N + strength for finite large counts.
+-        scale = max(empirical_mass, prior_mass)
+-        denominator = empirical_mass / scale + prior_mass / scale if scale else 0.0
+-        fraction = (prior_mass / scale / denominator) if prior_mass else 0.0
+-        depth = self._coverage.get(data.family.family_id, 0)
+-        inside = math.fsum(weight for endpoint, _, weight in prior if endpoint <= depth)
+-        outside = math.fsum(weight for endpoint, _, weight in prior if endpoint > depth)
+-        report = dict(
+-            **asdict(config), effective_support=tuple(e for e, _, _ in prior),
+-            effective_support_size=len(prior), empirical_mass=empirical_mass,
+-            prior_mass=prior_mass, prior_fraction=fraction,
+-            prefix_limit=data.current_prefix_limit, actual_coverage=depth,
+-            prior_mass_inside_coverage=prior_mass * inside,
+-            prior_mass_outside_coverage=prior_mass * outside,
+-            prior_probability_inside_coverage=fraction * inside,
+-            prior_probability_outside_coverage=fraction * outside,
+-        )
+-        previous = self.state_prior_diagnostics.get(data.family.family_id, {})
+-        report["menu_options"] = (previous.get("menu_options", [])
+-                                  if all(previous.get(k) == v for k, v in report.items())
+-                                  else [])
+-        self.state_prior_diagnostics[data.family.family_id] = report
+-        self._state_prior_rows[data.family.family_id] = tuple(
+-            (e, suffix, fraction * weight) for e, suffix, weight in prior)
+-        if not prior_mass:
+-            return original
+-        empirical_fraction = empirical_mass / scale / denominator
+-        mixed = {(e, suffix): empirical_fraction * weight
+-                 for e, suffix, weight in original[0]}
+-        for e, suffix, weight in self._state_prior_rows[data.family.family_id]:
+-            mixed[(e, suffix)] = mixed.get((e, suffix), 0.0) + weight
+-        return tuple((e, suffix, weight) for (e, suffix), weight in sorted(mixed.items())), original[1]
+-
+-    def _ensure_model(self):
+-        key = (self.curve_key, self.prefill.key,
+-               None if self.chain_restore is None else self.chain_restore.key)
+-        if key != self._linear_source_key:
+-            self.linear_cost = LinearCostModel.from_planner(self)
+-            self._linear_source_key = key
+-
+-    @property
+-    def linear_cost_metadata(self):
+-        self._ensure_model()
+-        return self.linear_cost.metadata
+-
+-    def set_coverage(self, coverage):
+-        # The parent's validation handles type, sign, and copying. Reject an
+-        # invalid whole snapshot before replacing the last valid one.
+-        if not isinstance(coverage, Mapping) or any(
+-                isinstance(depth, bool) or not isinstance(depth, int)
+-                or not 0 <= depth <= 16384 for depth in coverage.values()):
+-            raise ValueError("coverage must contain integer depths within calibrated context")
+-        super().set_coverage(coverage)
+-
+-    def _coverage_for(self, data):
+-        depth = self._coverage.get(data.family.family_id, 0)
+-        if not 0 <= depth <= data.current_prefix_limit <= 16384:
+-            raise ValueError("coverage must be within the current common-path prefix <=16384")
+-        return depth
+-
+-    @staticmethod
+-    def _native(data, native):
+-        return max(0, min(native, data.current_prefix_limit))
+-
+-    def cost_context(self, data):
+-        self._ensure_model()
+-        self._coverage_for(data)
+-        return super().cost_context(data) + (
+-            "linear_q_v2", self.linear_cost_metadata["fit_sha256"], self.state_prior_config)
+-
+-    def service_components(self, totals, targets, endpoints, data):
+-        self._ensure_model()
+-        depth = self._coverage_for(data)
+-        totals, targets, endpoints = np.broadcast_arrays(totals, targets, endpoints)
+-        if any(v.dtype.kind not in "iuf" or np.any(~np.isfinite(v))
+-               or np.any(v != np.floor(v)) for v in (totals, targets, endpoints)):
+-            raise ValueError("service lengths must be finite integers")
+-        if (np.any(targets > endpoints) or np.any(endpoints < 0)
+-                or np.any(endpoints > data.current_prefix_limit)
+-                or np.any(totals < endpoints) or np.any(totals > 16384)):
+-            raise ValueError("invalid native/State target, endpoint, suffix, or context")
+-        native = self._native(data, int(round(median(data.native_history)))
+-                              if data.native_history else 0)
+-        # The shared evaluator supplies its raw native median as a target;
+-        # clamp a negative median here as well as in the local recurrence.
+-        effective = np.maximum(np.maximum(targets, 0), np.minimum(endpoints, native))
+-        recovered = np.minimum(endpoints, depth) - np.minimum(effective, depth)
+-        active = totals - endpoints + np.maximum(endpoints - depth, 0) - np.maximum(effective - depth, 0)
+-        recovery = self.linear_cost.alpha * recovered + self.linear_cost.common_transfer_ms
+-        return recovery + self.linear_cost.beta * active, active, recovery
+-
+-    def build_menus(self, inputs, *, budget, current_layouts):
+-        self.state_prior_diagnostics = {}
+-        self._state_prior_rows = {}
+-        self._validate_state_prior_mode()
+-        self._ensure_model()
+-        self.linear_diagnostics = dict(score_model="linear_q_v2", algorithm=self.algorithm,
+-                                       hull_insertions=0, hull_queries=0, groups={})
+-        result = super().build_menus(inputs, budget=budget, current_layouts=current_layouts)
+-        self.diagnostics["linear"] = self.linear_diagnostics
+-        self.diagnostics["score_model"] = "linear_q_v2"
+-        self.diagnostics["state_prior_config"] = asdict(self.state_prior_config)
+-        self.diagnostics["state_prior_diagnostics"] = self.state_prior_diagnostics
+-        return result
+-
+-    def _prepare(self, rows, native, data, runtime, sites):
+-        depth = self._coverage_for(data)
+-        native = self._native(data, native)
+-        if any(isinstance(v, bool) or not isinstance(v, Integral)
+-               or v < 0 for e, suffix, _ in rows for v in (e, suffix)):
+-            raise ValueError("row endpoints and suffixes must be nonnegative integers")
+-        if any(e > data.current_prefix_limit or e + suffix > 16384
+-               for e, suffix, _ in rows):
+-            raise ValueError("row lengths exceed the prefix or calibrated context")
+-        if any(a[:2] > b[:2] for a, b in zip(rows, rows[1:])):
+-            raise ValueError("linear planner requires sorted endpoint/suffix rows")
+-        if any(not math.isfinite(w) or w < 0 for _, _, w in rows):
+-            raise ValueError("linear planner requires finite nonnegative row weights")
+-        endpoints = np.asarray([e for e, _, _ in rows], dtype=np.int64)
+-        totals = np.asarray([e + suffix for e, suffix, _ in rows], dtype=np.int64)
+-        weights = np.asarray([w for _, _, w in rows], dtype=float)
+-        baseline = self.service_components(totals, np.minimum(endpoints, native), endpoints, data)
+-        self.state_dp_diagnostics["service_evaluations"] += 1
+-        self.state_dp_diagnostics["service_rows"] += len(rows)
+-        prior_weights = {(e, suffix): w for e, suffix, w in
+-                         self._state_prior_rows.get(data.family.family_id, ())}
+-        mass, cursor, cdf = 0.0, 0, []
+-        prior_mass, prior_cdf = 0.0, []
+-        for source in sites:
+-            while cursor < len(rows) and rows[cursor][0] < source:
+-                mass += rows[cursor][2]
+-                prior_mass += prior_weights.get(rows[cursor][:2], 0.0)
+-                cursor += 1
+-            cdf.append(mass)
+-            prior_cdf.append(prior_mass)
+-        while cursor < len(rows):
+-            mass += rows[cursor][2]
+-            prior_mass += prior_weights.get(rows[cursor][:2], 0.0)
+-            cursor += 1
+-        future = self.core.config.base_future_consumers + data.effective_sample_size
+-        if not math.isfinite(future) or future < 0:
+-            raise ValueError("future consumer multiplier must be finite and nonnegative")
+-        sources = np.maximum(np.asarray(sites), native)
+-        active_gain = np.maximum(sources - depth, 0) - max(native - depth, 0)
+-        restore_gain = self.linear_cost.alpha * (np.minimum(sources, depth) - min(native, depth))
+-        gains = future * (self.linear_cost.beta * active_gain + restore_gain)
+-        empty_action = self.core._action_cost(runtime, (), (),
+-                                             capture_row_available=data.capture_row_available)
+-        # Exact State-only additive contract of UnifiedValuePlanner._action_cost.
+-        # Factor retirement belongs entirely to empty_action; pending States
+-        # are owned but get no READY retirement credit.
+-        config = self.core.config
+-        increments = [(-config.retire_cost_ms if s in runtime.states else
+-                       0.0 if s in runtime.pending_states else
+-                       config.state_capture_cost_ms + (0 if data.capture_row_available else 0.05))
+-                      for s in sites]
+-        return dict(cdf=cdf, mass=mass, gains=gains, increments=increments,
+-                    prior_cdf=prior_cdf, prior_mass=prior_mass, option_gains={},
+-                    empty_action=empty_action, active_gain=active_gain,
+-                    restore_gain=restore_gain,
+-                    baseline_active=float(baseline[1] @ weights),
+-                    baseline_restore=float(baseline[2] @ weights))
+-
+-    def _option(self, indices, problem, sites):
+-        p = problem
+-        assigned = [(p["cdf"][indices[k + 1]] if k + 1 < len(indices) else p["mass"])
+-                    - p["cdf"][i] for k, i in enumerate(indices)]
+-        action = math.fsum([p["empty_action"], *(p["increments"][i] for i in indices)])
+-        score = action - math.fsum(float(p["gains"][i]) * w for i, w in zip(indices, assigned))
+-        active = p["baseline_active"] - math.fsum(float(p["active_gain"][i]) * w for i, w in zip(indices, assigned))
+-        restore = p["baseline_restore"] - math.fsum(float(p["restore_gain"][i]) * w for i, w in zip(indices, assigned))
+-        # Split the already assigned intervals; no service rescoring or DP replay.
+-        state_gains = []
+-        for k, (i, weight) in enumerate(zip(indices, assigned)):
+-            prior_weight = ((p["prior_cdf"][indices[k + 1]]
+-                             if k + 1 < len(indices) else p["prior_mass"])
+-                            - p["prior_cdf"][i])
+-            gain = float(p["gains"][i])
+-            state_gains.append(dict(
+-                state=sites[i], empirical_gain_ms=gain * (weight - prior_weight),
+-                prior_gain_ms=gain * prior_weight, total_gain_ms=gain * weight))
+-        p["option_gains"][tuple(sites[i] for i in indices)] = dict(
+-            state_gains=state_gains,
+-            empirical_gain_ms=math.fsum(s["empirical_gain_ms"] for s in state_gains),
+-            prior_gain_ms=math.fsum(s["prior_gain_ms"] for s in state_gains),
+-            total_gain_ms=math.fsum(s["total_gain_ms"] for s in state_gains))
+-        return LayoutOption(tuple(sites[i] for i in indices), (), len(indices), score,
+-                            p["baseline_active"], active, restore, action, 0)
+-
+-    def _state_menu(self, rows, native, data, runtime, sites, *, cap=32, budget=None):
+-        # Shared grid build_menus owns budgets, row construction and diagnostics.
+-        # Cache identity includes all semantic inputs plus the new fitted model.
+-        key = (self.algorithm, rows, native, data.current_prefix_limit,
+-               data.effective_sample_size, data.capture_row_available,
+-               runtime.inventory_key(), sites, cap, budget, self.core.config,
+-               self.demand_posterior_config, self.state_prior_config,
+-               self.state_prior_diagnostics.get(data.family.family_id, {}).get("empirical_mass"),
+-               self.cost_context(data))
+-        stats = self.state_dp_diagnostics
+-        if key in self.cache:
+-            stats["cache_hits"] += 1
+-            self.cache.move_to_end(key)
+-            self._record_menu_diagnostics(key, data)
+-            return self.cache[key]
+-        stats["cache_misses"] += 1
+-        maximum = min(len(sites), cap // 8)
+-        problem = self._prepare(rows, native, data, runtime, sites)
+-        # Keep the shared empty-demand contract (only the empty layout).
+-        result = [self._option((), problem, sites)]
+-        if rows and maximum:
+-            result.extend(self._solve(problem, sites, maximum))
+-        result = self._finish_options(result, data, runtime)
+-        group_report = dict(
+-            rows=len(rows), candidates=len(sites), max_states=maximum,
+-            coverage=self._coverage_for(data), returned_options=len(result))
+-        menu_report = [dict(
+-            states=list(option.states), **problem["option_gains"][option.states],
+-            action_cost_ms=option.action_cost_ms, score_ms=option.score_ms,
+-        ) for option in result]
+-        self._linear_menu_reports[key] = (group_report, menu_report)
+-        self._record_menu_diagnostics(key, data)
+-        self.cache[key] = result
+-        while len(self.cache) > 128:
+-            expired, _ = self.cache.popitem(last=False)
+-            self._linear_menu_reports.pop(expired, None)
+-            stats["cache_evictions"] += 1
+-        return result
+-
+-    def _record_menu_diagnostics(self, key, data):
+-        group = data.family.family_id
+-        group_report, menu_report = self._linear_menu_reports[key]
+-        self.linear_diagnostics["groups"][group] = deepcopy(group_report)
+-        if group in self.state_prior_diagnostics:
+-            self.state_prior_diagnostics[group]["menu_options"] = deepcopy(menu_report)
+-
+-    def _finish_options(self, options, data, runtime):
+-        return options
+-
+-
+-class FullFactorLinearHullPlanner(_LinearPlanner):
+-    """O(K*M) monotone hull recurrence over the inherited grid candidates.
+-
+-    P(s)=mass(e<s), g(s)=future*(Q(max(s,n))-Q(n)). For a prefix ending
+-    at j, D[k,j]=delta[j]+min_i(D[k-1,i]+g[i]*P[i]-g[i]*P[j]), i<j.
+-    Terminal cost is empty_action+D[k,j]-g[j]*(mass-P[j]). The hull uses
+-    decreasing slopes -g[i] and nondecreasing queries P[j], including zeros.
+-    Exact equalities choose later sources; floating near-ties are not replayed
+-    against v1 and can differ from the quadratic reference by rounding.
+-    """
+-
+-    algorithm = "linear_hull"
+-
+-    def _solve(self, problem, sites, maximum):
+-        p, count = problem, len(sites)
+-        previous = list(p["increments"])
+-        parents = [[-1] * count]
+-        for used in range(1, maximum + 1):
+-            if used > 1:
+-                hull = _LowerHull()
+-                current, parent = [math.inf] * count, [-1] * count
+-                for j in range(used - 1, count):
+-                    i = j - 1
+-                    hull.add(_HullLine(-float(p["gains"][i]),
+-                                       previous[i] + float(p["gains"][i]) * p["cdf"][i], i))
+-                    self.linear_diagnostics["hull_insertions"] += 1
+-                    line = hull.best(p["cdf"][j])
+-                    self.linear_diagnostics["hull_queries"] += 1
+-                    self.state_dp_diagnostics["dp_transitions"] += 1
+-                    current[j] = line.value(p["cdf"][j]) + p["increments"][j]
+-                    parent[j] = line.index
+-                previous = current
+-                parents.append(parent)
+-            last = min(range(used - 1, count), key=lambda j: (
+-                previous[j] - float(p["gains"][j]) * (p["mass"] - p["cdf"][j]), -j))
+-            path, cursor = [], last
+-            for level in range(used - 1, -1, -1):
+-                path.append(cursor)
+-                cursor = parents[level][cursor]
+-            yield self._option(tuple(reversed(path)), p, sites)
+-
+-
+-class FullFactorLinearDPPlanner(_LinearPlanner):
+-    """O(K*M^2) reference with explicit intervals, no hull implementation.
+-
+-    Each entry stores a predecessor, without copying paths on every edge.
+-    Completed paths are independently evaluated through service_components
+-    and the shared frozen-layout evaluator, rather than the hull's summaries.
+-    This intentionally trades speed for a separate check of interval algebra.
+-    """
+-
+-    algorithm = "linear_dp"
+-
+-    def _finish_options(self, options, data, runtime):
+-        return [evaluate_linear_layout(self, data, runtime, option.states)
+-                for option in options]
+-
+-    def _solve(self, problem, sites, maximum):
+-        p, count = problem, len(sites)
+-        previous = list(p["increments"])
+-        parents = [[-1] * count]
+-        for used in range(1, maximum + 1):
+-            if used > 1:
+-                current, parent = [math.inf] * count, [-1] * count
+-                for j in range(used - 1, count):
+-                    for i in range(used - 2, j):
+-                        interval_gain = float(p["gains"][i]) * (p["cdf"][j] - p["cdf"][i])
+-                        score = previous[i] - interval_gain + p["increments"][j]
+-                        self.state_dp_diagnostics["dp_transitions"] += 1
+-                        if score <= current[j]:
+-                            current[j], parent[j] = score, i
+-                previous = current
+-                parents.append(parent)
+-            last = min(range(used - 1, count), key=lambda j: (
+-                previous[j] - float(p["gains"][j]) * (p["mass"] - p["cdf"][j]), -j))
+-            path, cursor = [], last
+-            for level in range(used - 1, -1, -1):
+-                path.append(cursor)
+-                cursor = parents[level][cursor]
+-            yield self._option(tuple(reversed(path)), p, sites)
+-
+-
+-def evaluate_linear_layout(solver, data, runtime, states, *, require_candidates=True):
+-    """Score NEW surrogate service via the shared geometry/layout evaluator.
+-
+-    Accepts either linear planner. Pass a v1 planner to evaluate_grid_layout
+-    separately when a precise rescore is needed. This function never does one.
+-    """
+-    if not isinstance(solver, _LinearPlanner):
+-        raise TypeError("evaluate_linear_layout requires a linear surrogate planner")
+-    solver._coverage_for(data)
+-    return evaluate_grid_layout(solver, data, runtime, states,
+-                                require_candidates=require_candidates)
++_sys.modules[__name__] = _implementation
+--- a/codex_coding/src/v0.1.20.62/full_factor_grid_planner.py
++++ b/codex_coding/src/v0.1.20.62/full_factor_grid_planner.py
+@@ -1,210 +1,6 @@
+-"""Shadow-only full-grid State menus with frozen-inventory replacements.
++"""Compatibility import for the core Full Factor planner."""
+ 
+-Each legal READY or pending endpoint replaces the right edge of its 64-token
+-cell. Only this per-call candidate geometry changes; demand, costs, local DP,
+-and global allocation remain shared. Snapshot provenance belongs to the worker
+-boundary, not this solver.
+-"""
++import sys as _sys
++from sglang.srt.mem_cache.full_factor import full_factor_grid_planner as _implementation
+ 
+-from full_factor_state_dp import FullFactorStateDPPlanner, _counters
+-from full_factor_state_planner import _validate_budget, evaluate_layout
+-from sglang.srt.mem_cache.convreplay_unified_value import LayoutOption
+-
+-
+-__all__ = (
+-    "FullFactorGridPlanner", "GridInventoryConflict", "build_grid_candidates",
+-    "evaluate_grid_layout", "validate_grid_layouts", "logical_grid_positions",
+-)
+-
+-
+-class GridInventoryConflict(ValueError):
+-    """An inventory cell has distinct endpoints or overlapping State phases."""
+-
+-    def __init__(self, group, anchor, endpoints, *, reason="multiple_endpoints"):
+-        self.group = group
+-        self.anchor = anchor
+-        self.endpoints = tuple(sorted(set(endpoints)))
+-        self.reason = reason
+-        super().__init__(
+-            f"grid inventory conflict: group={group!r}, anchor={anchor}, "
+-            f"endpoints={self.endpoints!r}, reason={reason}")
+-
+-
+-def _anchor(endpoint):
+-    return (endpoint + 63) // 64 * 64
+-
+-
+-def _grid_inventory(data, runtime):
+-    group = data.family.family_id
+-    if group != runtime.family_id:
+-        raise ValueError("family/runtime ids must match")
+-    limit = data.current_prefix_limit
+-    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 0:
+-        raise ValueError("prefix limit must be a nonnegative integer")
+-    ready, pending = set(runtime.states), set(runtime.pending_states)
+-    if any(isinstance(s, bool) or not isinstance(s, int)
+-           for s in ready | pending):
+-        raise ValueError("inventory State endpoints must be integers")
+-    # Out-of-prefix inventory is not a candidate, but still carries its normal
+-    # retirement cost through the unchanged shared action-cost evaluator.
+-    ready = {s for s in ready if 0 < s <= limit}
+-    pending = {s for s in pending if 0 < s <= limit}
+-    overlapping = ready & pending
+-    cells = {}
+-    for endpoint in sorted(ready | pending):
+-        cells.setdefault(_anchor(endpoint), []).append(endpoint)
+-    for anchor, endpoints in cells.items():
+-        if len(endpoints) > 1:
+-            raise GridInventoryConflict(group, anchor, endpoints)
+-        if endpoints[0] in overlapping:
+-            raise GridInventoryConflict(
+-                group, anchor, endpoints, reason="ready_pending_overlap")
+-    return limit, ready, pending, cells
+-
+-
+-def _grid(data, runtime, *, replace_existing=True):
+-    limit, ready, pending, cells = _grid_inventory(data, runtime)
+-    sites = set(range(64, limit + 1, 64))
+-    if replace_existing:
+-        for anchor, (endpoint,) in cells.items():
+-            sites.discard(anchor)
+-            # A nonaligned tail is legal for shadow scoring, even when its cell's
+-            # right edge is not. Formal runtime plans currently remain lattice-only.
+-            sites.add(endpoint)
+-    return tuple(sorted(sites)), ready, pending
+-
+-
+-def build_grid_candidates(data, runtime) -> tuple[int, ...]:
+-    """Return every legal grid site, replaced by existing actual endpoints.
+-
+-    Distinct existing endpoints in one cell are rejected, never overwritten.
+-    READY+pending at the same legal endpoint is also rejected as an invalid
+-    phase. Inventory outside the current prefix does not enter the grid.
+-    """
+-    return _grid(data, runtime)[0]
+-
+-
+-def logical_grid_positions(data, runtime, states) -> tuple[int, ...]:
+-    """Map actual existing endpoints back to their 64-token candidate cells."""
+-    # Only READY endpoints can replace a logical candidate in a formal plan;
+-    # pending endpoints must finish their own capture before becoming b.
+-    existing = set(runtime.states)
+-    logical = tuple(
+-        _anchor(state) if state in existing else state
+-        for state in sorted(states)
+-    )
+-    if len(logical) != len(set(logical)):
+-        raise GridInventoryConflict(
+-            data.family.family_id, -1, logical, reason="selected_same_cell")
+-    return logical
+-
+-
+-def _checked_grid_states(data, runtime, states, *, require_candidates):
+-    sites = build_grid_candidates(data, runtime)
+-    states = tuple(states)
+-    existing = set(runtime.states) | set(runtime.pending_states)
+-    if any(isinstance(s, bool) or not isinstance(s, int)
+-           or s <= 0 or s > data.current_prefix_limit
+-           or (s % 64 != 0 and s not in existing) for s in states):
+-        raise ValueError(
+-            "States must be aligned or existing endpoints within prefix")
+-    if states != tuple(sorted(set(states))):
+-        raise ValueError("States must be sorted and unique")
+-    anchors = tuple(map(_anchor, states))
+-    if len(anchors) != len(set(anchors)):
+-        raise ValueError("layout must contain at most one representative per cell")
+-    if require_candidates and not set(states).issubset(sites):
+-        raise ValueError("layout States must belong to grid candidates")
+-    return states
+-
+-
+-def evaluate_grid_layout(solver, data, runtime, states, *,
+-                         require_candidates=True) -> LayoutOption:
+-    """Validate geometry and delegate every cost to the shared evaluator.
+-
+-    Set require_candidates=False to score an old aligned reference layout even
+-    when an existing endpoint has replaced one of its sites. Nonaligned sites
+-    must always exist in this frozen runtime inventory.
+-    """
+-    states = _checked_grid_states(
+-        data, runtime, states, require_candidates=require_candidates)
+-    return evaluate_layout(
+-        solver, data, runtime, states, allow_existing_nonaligned=True)
+-
+-
+-def validate_grid_layouts(solver, inputs, allocation, *, budget) -> None:
+-    """Check group coverage, full-grid geometry, State-only use, and budgets."""
+-    _validate_budget(budget)
+-    if solver.core.config.enable_factors:
+-        raise ValueError("State layout validation requires enable_factors=False")
+-    if set(allocation) != set(inputs):
+-        raise ValueError("layout groups must exactly match input groups")
+-    total = 0
+-    for group, option in allocation.items():
+-        data, runtime = inputs[group]
+-        if group != data.family.family_id:
+-            raise ValueError("input group key must match family id")
+-        states = _checked_grid_states(
+-            data, runtime, option.states, require_candidates=True)
+-        if option.factors:
+-            raise ValueError("State-only layouts cannot contain Factors")
+-        if option.resource_state_equivalents != len(states):
+-            raise ValueError("layout resource count must equal State count")
+-        if len(states) > solver.core.config.max_local_budget_state_equivalents:
+-            raise ValueError("layout exceeds local State budget")
+-        total += len(states)
+-    if total > budget:
+-        raise ValueError("layouts exceed global State budget")
+-
+-
+-class FullFactorGridPlanner(FullFactorStateDPPlanner):
+-    candidate_policy = "grid_replace"
+-    replace_existing_endpoints = True
+-    build_grid_candidates = staticmethod(build_grid_candidates)
+-
+-    def build_menus(self, inputs, *, budget, current_layouts):
+-        _validate_budget(budget)
+-        if self.core.config.enable_factors:
+-            raise ValueError("State grid planning requires enable_factors=False")
+-        self.demand_posterior_diagnostics = {}
+-        self.state_dp_diagnostics = _counters()
+-        self.grid_diagnostics = {}
+-        cap = min(budget, self.core.config.max_local_budget_state_equivalents) * 8
+-        menus = {}
+-        for group, (data, runtime) in inputs.items():
+-            if group != data.family.family_id:
+-                raise ValueError("input group key must match family id")
+-            sites, ready, pending = _grid(
+-                data, runtime, replace_existing=self.replace_existing_endpoints
+-            )
+-            rows, native = self.rows(data)
+-            # Keep the inherited DP, including action costs, empty baseline,
+-            # numerical tie handling, cache keys, and budget behavior, intact.
+-            options = self._state_menu(
+-                rows, native, data, runtime, sites, cap=cap, budget=budget)
+-            menus[group] = options
+-            self.grid_diagnostics[group] = dict(
+-                sites=list(sites), candidate_count=len(sites),
+-                new_count=len(set(sites) - ready - pending),
+-                ready_count=len(ready), pending_count=len(pending),
+-                replacement_count=sum(s % 64 != 0 for s in ready | pending),
+-                replaced_ready_count=sum(s % 64 != 0 for s in ready),
+-                replaced_pending_count=sum(s % 64 != 0 for s in pending),
+-                replacements=[dict(
+-                    anchor=_anchor(s), endpoint=s,
+-                    phase="ready" if s in ready else "pending",
+-                    anchor_within_prefix=_anchor(s) <= data.current_prefix_limit,
+-                ) for s in sorted(ready | pending) if s % 64],
+-                menu_options=[dict(
+-                    states=list(option.states), selected_count=len(option.states),
+-                    selected_new_count=len(set(option.states) - ready - pending),
+-                    selected_ready_count=len(set(option.states) & ready),
+-                    selected_pending_count=len(set(option.states) & pending),
+-                ) for option in options],
+-            )
+-        self.diagnostics = dict(
+-            groups=len(inputs), cache_entries=len(self.cache),
+-            demand_posterior_diagnostics=dict(self.demand_posterior_diagnostics),
+-            **self.state_dp_diagnostics,
+-        )
+-        return menus
++_sys.modules[__name__] = _implementation
+--- a/codex_coding/src/v0.1.20.62/full_factor_state_dp.py
++++ b/codex_coding/src/v0.1.20.62/full_factor_state_dp.py
+@@ -1,212 +1,6 @@
+-"""Budget-bounded State interval DP for the opt-in A-stage shadow solver.
++"""Compatibility import for the core Full Factor planner."""
+ 
+-Demand, calibrated service costs, inventory action costs, and global allocation
+-remain owned by the existing planners. Only local State menu construction is
+-specialized here.
+-"""
++import sys as _sys
++from sglang.srt.mem_cache.full_factor import full_factor_state_dp as _implementation
+ 
+-import numpy as np
+-
+-from full_factor_state_planner import FullFactorStatePlanner, _validate_budget
+-from sglang.srt.mem_cache.convreplay_unified_value import LayoutOption
+-
+-
+-def _counters():
+-    return dict(service_evaluations=0, service_rows=0, dp_transitions=0,
+-                cache_hits=0, cache_misses=0, cache_evictions=0,
+-                exact_comparisons=0, exact_path_evaluations=0)
+-
+-
+-class FullFactorStateDPPlanner(FullFactorStatePlanner):
+-    def build_menus(self, inputs, *, budget, current_layouts):
+-        _validate_budget(budget)
+-        self.demand_posterior_diagnostics = {}
+-        self.state_dp_diagnostics = _counters()
+-        cap = min(budget, self.core.config.max_local_budget_state_equivalents) * 8
+-        menus = {}
+-        for group, (data, runtime) in inputs.items():
+-            rows, native = self.rows(data)
+-            sites = tuple(sorted(
+-                {int(e) // 64 * 64 for e, _, _ in rows if e >= 64}
+-                | {s for s in set(runtime.states) | runtime.pending_states
+-                   if 0 < s <= data.current_prefix_limit and s % 64 == 0}
+-            ))
+-            menus[group] = self._state_menu(
+-                rows, native, data, runtime, sites, cap=cap, budget=budget)
+-        self.diagnostics = dict(
+-            groups=len(inputs), cache_entries=len(self.cache),
+-            demand_posterior_diagnostics=dict(self.demand_posterior_diagnostics),
+-            **self.state_dp_diagnostics,
+-        )
+-        return menus
+-
+-    def _state_menu(self, rows, native, data, runtime, sites, *, cap=32,
+-                    budget=None):
+-        stats = self.__dict__.setdefault("state_dp_diagnostics", _counters())
+-        # A namespace keeps inherited menu() cache entries independent. Include
+-        # config as well as the old semantic key and the actual global budget.
+-        key = (
+-            "state-interval-dp", rows, native, data.current_prefix_limit,
+-            data.effective_sample_size, data.capture_row_available,
+-            runtime.inventory_key(), sites, (), False, cap,
+-            self.demand_posterior_config, self.cost_context(data),
+-            self.core.config, budget,
+-        )
+-        if key in self.cache:
+-            stats["cache_hits"] += 1
+-            self.cache.move_to_end(key)
+-            return self.cache[key]
+-        stats["cache_misses"] += 1
+-
+-        def remember(result):
+-            self.cache[key] = result
+-            while len(self.cache) > 128:
+-                self.cache.popitem(last=False)
+-                stats["cache_evictions"] += 1
+-            return result
+-
+-        def action(states):
+-            return self.core._action_cost(
+-                runtime, states, (),
+-                capture_row_available=data.capture_row_available)
+-
+-        empty_action = action(())
+-        if not rows:
+-            return remember([LayoutOption(
+-                (), (), 0, empty_action, 0, 0, 0, empty_action, 0)])
+-
+-        endpoints = np.asarray([r[0] for r in rows])
+-        totals = np.asarray([r[0] + r[1] for r in rows])
+-        weights = np.asarray([r[2] for r in rows])
+-        future = self.core.config.base_future_consumers + data.effective_sample_size
+-
+-        def components(total, targets, ends):
+-            stats["service_evaluations"] += 1
+-            stats["service_rows"] += len(ends)
+-            return self.service_components(total, targets, ends, data)
+-
+-        baseline = components(totals, np.minimum(endpoints, native), endpoints)
+-        baseline_time, baseline_active, baseline_restore = (
+-            float(values @ weights) for values in baseline)
+-        empty = LayoutOption(
+-            (), (), 0, empty_action, baseline_active, baseline_active,
+-            baseline_restore, empty_action, 0)
+-        count = len(sites)
+-        max_states = min(count, cap // 8)
+-        if max_states < 1:
+-            return remember([empty])
+-
+-        # rows() sorts by (endpoint, suffix), so every interval is contiguous.
+-        starts = np.searchsorted(endpoints, sites, side="left")
+-        bounds = (*map(int, starts), len(rows))
+-
+-        def cumulative(values, w):
+-            result = np.empty((3, len(w) + 1), dtype=float)
+-            result[:, 0] = 0.0
+-            for destination, component in zip(result, values):
+-                np.cumsum(component * w, out=destination[1:])
+-            return result
+-
+-        baseline_prefix = cumulative(baseline, weights)
+-        services, prefixes = [], []
+-        single_actions = tuple(action((source,)) for source in sites)
+-        deltas = tuple(value - empty_action for value in single_actions)
+-        for source, start in zip(sites, starts):
+-            e = endpoints[start:]
+-            values = components(
+-                totals[start:], np.minimum(e, max(source, native)), e)
+-            services.append(values)
+-            prefixes.append(cumulative(values, weights[start:]))
+-
+-        # Bound accumulated prefix/subtraction and path-addition roundoff. Only
+-        # comparisons near AB's tolerance need the original interval reductions.
+-        service_scale = max(
+-            float(np.sum(np.abs(baseline[0] * weights))),
+-            *(float(np.sum(np.abs(values[0] * weights[start:])))
+-              for values, start in zip(services, starts)),
+-        )
+-        action_scale = abs(empty_action) + sum(map(abs, single_actions))
+-        roundoff = (np.finfo(float).eps * 32 * (len(rows) + max_states + 1)
+-                    * max(1.0, abs(future) * service_scale * (max_states + 1)
+-                          + action_scale * (2 * max_states + 1)))
+-        site_index = {source: i for i, source in enumerate(sites)}
+-        exact_paths = {}
+-
+-        def exact_path(states, last):
+-            """Replay AB's reductions and additions, without reevaluating service."""
+-            identity = (states, last)
+-            if identity in exact_paths:
+-                return exact_paths[identity]
+-            stats["exact_path_evaluations"] += 1
+-            first = bounds[site_index[states[0]]]
+-            initial = tuple(float(values[:first] @ weights[:first])
+-                            for values in baseline)
+-            score = future * initial[0] + single_actions[site_index[states[0]]]
+-            active, recovery = initial[1:]
+-            for position, source in enumerate(states):
+-                at_end = position + 1 == len(states)
+-                if at_end and not last:
+-                    break
+-                i = site_index[source]
+-                j = count if at_end else site_index[states[position + 1]]
+-                start, stop = bounds[i], bounds[j]
+-                length = stop - start
+-                costs = tuple(float(values[:length] @ weights[start:stop])
+-                              for values in services[i])
+-                next_action = 0 if j == count else deltas[j]
+-                edge = future * costs[0] + 0.0 + next_action
+-                score = score + edge
+-                active = active + costs[1]
+-                recovery = recovery + costs[2]
+-            result = (score, states, active, recovery)
+-            exact_paths[identity] = result
+-            return result
+-
+-        tables = [dict() for _ in sites]
+-        terminal = {}
+-        for i, source in enumerate(sites):
+-            initial = baseline_prefix[:, bounds[i]]
+-            tables[i][1] = (
+-                future * float(initial[0]) + single_actions[i],
+-                (source,), float(initial[1]), float(initial[2]))
+-
+-        # Preserve AB's i -> j -> insertion-ordered occupancy traversal. A
+-        # future transition never reduces occupancy, so capping K here is exact.
+-        for i, source in enumerate(sites):
+-            for j in range(i + 1, count + 1):
+-                last = j == count
+-                length = bounds[j] - bounds[i]
+-                cost, active, recovery = prefixes[i][:, length]
+-                next_action = 0 if last else deltas[j]
+-                edge = future * float(cost) + 0.0 + next_action
+-                destination = terminal if last else tables[j]
+-                for used, (score, states, active_sum, restore_sum) in tables[i].items():
+-                    units = used + (0 if last else 1)
+-                    if units > max_states:
+-                        continue
+-                    stats["dp_transitions"] += 1
+-                    candidate = (
+-                        score + edge,
+-                        states + (() if last else (sites[j],)),
+-                        active_sum + float(active), restore_sum + float(recovery))
+-                    previous = destination.get(units)
+-                    if previous is not None:
+-                        if abs(candidate[0] - previous[0]) <= 1e-10 + roundoff:
+-                            stats["exact_comparisons"] += 1
+-                            candidate = exact_path(candidate[1], last)
+-                            previous = exact_path(previous[1], last)
+-                            destination[units] = previous
+-                        if not candidate[0] < previous[0] - 1e-10:
+-                            continue
+-                    destination[units] = candidate
+-
+-        result = [empty]
+-        # Global allocation compares raw floats, without AB's local tolerance.
+-        # Reconstruct every returned path in AB's original segment grouping;
+-        # a whole-layout dot or prefix subtraction would change exact ties.
+-        for units, entry in sorted(terminal.items()):
+-            score, states, active, recovery = exact_path(entry[1], True)
+-            result.append(LayoutOption(
+-                states, (), float(units), score - future * baseline_time,
+-                baseline_active, active, recovery, action(states), 0))
+-        return remember(result)
++_sys.modules[__name__] = _implementation
+--- a/codex_coding/src/v0.1.20.62/full_factor_state_planner.py
++++ b/codex_coding/src/v0.1.20.62/full_factor_state_planner.py
+@@ -1,138 +1,6 @@
+-"""Pure State-only A-stage menus and frozen-layout scoring for shadow work.
++"""Compatibility import for the core Full Factor planner."""
+ 
+-Coverage is supplied through the inherited set_coverage snapshot API. Planning
+-only reads family/runtime inputs; it does not install or retire inventory.
+-"""
++import sys as _sys
++from sglang.srt.mem_cache.full_factor import full_factor_state_planner as _implementation
+ 
+-import numpy as np
+-
+-from chunk_prefill_planner import ChunkPrefillFactorAwarePlanner
+-from sglang.srt.mem_cache.convreplay_demand_posterior import DemandPosteriorConfig
+-from sglang.srt.mem_cache.convreplay_unified_value import LayoutOption
+-
+-
+-class FullFactorStatePlanner(ChunkPrefillFactorAwarePlanner):
+-    def __init__(self, core, cost_path, recovery_cost_path, prefill_cost_path,
+-                 chain_cost_path=None, *, demand_config=DemandPosteriorConfig()):
+-        if core.config.enable_factors:
+-            raise ValueError("FullFactorStatePlanner requires enable_factors=False")
+-        if not isinstance(demand_config, DemandPosteriorConfig):
+-            raise TypeError("demand_config must be a DemandPosteriorConfig")
+-        super().__init__(core, cost_path, recovery_cost_path, prefill_cost_path,
+-                         chain_cost_path)
+-        # The AB constructor reads env; all subsequent planning uses this value.
+-        self.demand_posterior_config = demand_config
+-
+-    def build_menus(self, inputs, *, budget, current_layouts):
+-        """Return AB's initial A-stage options, before allocation or B/rebuild.
+-
+-        current_layouts is consumed by solve_snapshot's global allocator. It
+-        must not constrain these local menus or make any State mandatory.
+-        """
+-        _validate_budget(budget)
+-        self.demand_posterior_diagnostics = {}
+-        menus = {}
+-        cap = min(budget, self.core.config.max_local_budget_state_equivalents) * 8
+-        for group, (data, runtime) in inputs.items():
+-            rows, native = self.rows(data)
+-            sites = tuple(sorted(
+-                {int(e) // 64 * 64 for e, _, _ in rows if e >= 64}
+-                | {s for s in set(runtime.states) | runtime.pending_states
+-                   if 0 < s <= data.current_prefix_limit and s % 64 == 0}
+-            ))
+-            # Preserve AB's relaxed search, THEN filter, including tie behavior.
+-            ideal = self.menu(rows, native, data, runtime, sites,
+-                              cap=8 * len(sites))
+-            menus[group] = [o for o in ideal if o.resource_eighths <= cap]
+-        self.diagnostics = dict(
+-            groups=len(inputs), cache_entries=len(self.cache),
+-            demand_posterior_diagnostics=dict(self.demand_posterior_diagnostics),
+-        )
+-        return menus
+-
+-
+-def _validate_budget(budget):
+-    if isinstance(budget, bool) or not isinstance(budget, int) or budget < 0:
+-        raise ValueError("global State budget must be a nonnegative integer")
+-
+-
+-def _checked_states(data, states, *, existing_states=()):
+-    states = tuple(states)
+-    if any(isinstance(s, bool) or not isinstance(s, int)
+-           or s <= 0 or s > data.current_prefix_limit
+-           or (s % 64 and s not in existing_states)
+-           for s in states):
+-        raise ValueError("States must be positive 64-aligned sites within prefix")
+-    if states != tuple(sorted(set(states))):
+-        raise ValueError("States must be sorted and unique")
+-    return states
+-
+-
+-def evaluate_layout(solver, data, runtime, states, *,
+-                    allow_existing_nonaligned=False) -> LayoutOption:
+-    """Score a fixed State tuple without running menu DP or changing inventory.
+-
+-    Works with either the mirror ChunkPrefillFactorAwarePlanner or candidate.
+-    The native-history baseline, posterior rows, future multiplier, covered
+-    recovery, and full action cost are identical to those used by menu().
+-    Geometry is checked here; validate_layouts also checks allocation budgets.
+-    """
+-    if solver.core.config.enable_factors:
+-        raise ValueError("State layout evaluation requires enable_factors=False")
+-    existing = (set(runtime.states) | runtime.pending_states
+-                if allow_existing_nonaligned else ())
+-    states = _checked_states(data, states, existing_states=existing)
+-    rows, native = solver.rows(data)
+-    action = solver.core._action_cost(
+-        runtime, states, (), capture_row_available=data.capture_row_available)
+-    if not rows:
+-        return LayoutOption(states, (), len(states), action, 0, 0, 0, action, 0)
+-    endpoints = np.asarray([r[0] for r in rows])
+-    totals = np.asarray([r[0] + r[1] for r in rows])
+-    weights = np.asarray([r[2] for r in rows])
+-    baseline = np.minimum(endpoints, native)
+-    baseline_service, baseline_active, baseline_restore = solver.service_components(
+-        totals, baseline, endpoints, data)
+-    if not states:
+-        return LayoutOption((), (), 0, action, float(baseline_active @ weights),
+-                            float(baseline_active @ weights),
+-                            float(baseline_restore @ weights), action, 0)
+-    # The zero sentinel handles rows preceding every retained State.
+-    sources = np.asarray((0, *states))
+-    targets = np.maximum(baseline, sources[
+-        np.searchsorted(sources, endpoints, side="right") - 1])
+-    service, active, restore = solver.service_components(
+-        totals, targets, endpoints, data)
+-    future = solver.core.config.base_future_consumers + data.effective_sample_size
+-    return LayoutOption(
+-        states, (), len(states),
+-        future * (float(service @ weights) - float(baseline_service @ weights))
+-        + action,
+-        float(baseline_active @ weights), float(active @ weights),
+-        float(restore @ weights), action, 0,
+-    )
+-
+-
+-def validate_layouts(solver, inputs, layouts, *, budget) -> None:
+-    """Raise ValueError for infeasible group -> LayoutOption allocations.
+-
+-    Fixed layouts may use any legal aligned site, not only demand candidates.
+-    Scores are recomputed separately with evaluate_layout for either planner.
+-    """
+-    _validate_budget(budget)
+-    if solver.core.config.enable_factors:
+-        raise ValueError("State layout validation requires enable_factors=False")
+-    if set(layouts) != set(inputs):
+-        raise ValueError("layout groups must exactly match input groups")
+-    total = 0
+-    for group, option in layouts.items():
+-        states = _checked_states(inputs[group][0], option.states)
+-        if option.factors:
+-            raise ValueError("State-only layouts cannot contain Factors")
+-        if option.resource_state_equivalents != len(states):
+-            raise ValueError("layout resource count must equal State count")
+-        if len(states) > solver.core.config.max_local_budget_state_equivalents:
+-            raise ValueError("layout exceeds local State budget")
+-        total += len(states)
+-    if total > budget:
+-        raise ValueError("layouts exceed global State budget")
++_sys.modules[__name__] = _implementation
+--- a/codex_coding/src/v0.1.20.62/chunk_prefill_planner.py
++++ b/codex_coding/src/v0.1.20.62/chunk_prefill_planner.py
+@@ -1,117 +1,6 @@
+-"""Factor-aware valuation with a prefix-aware chunked prefill cost curve."""
++"""Compatibility import for the core Full Factor planner."""
+ 
+-import functools
+-from dataclasses import replace
+-import os
+-import traceback
++import sys as _sys
++from sglang.srt.mem_cache.full_factor import chunk_prefill_planner as _implementation
+ 
+-import numpy as np
+-
+-import factor_aware_value
+-from factor_aware_async import worker as _factor_worker
+-from factor_aware_value import FactorAwareABPlanner as _FactorAwareABPlanner
+-
+-
+-def _linear_hull_worker(requests, results, config, cost_path, *, state_prior_config=None):
+-    """Run the State-only linear-hull planner with the formal async schema."""
+-    try:
+-        import torch
+-
+-        torch.set_num_threads(1)
+-        from linear_planner_job import create_solver, solve_job
+-
+-        solver = create_solver(
+-            config, cost_path, state_prior_config=state_prior_config,
+-        )
+-        while True:
+-            job = requests.get()
+-            if job is None:
+-                return
+-            results.put(solve_job(solver, job))
+-    except BaseException:
+-        results.put(dict(error=traceback.format_exc()))
+-
+-
+-class ChunkPrefillFactorAwarePlanner(_FactorAwareABPlanner):
+-    def __init__(self, core, cost_path, recovery_cost_path, prefill_cost_path,
+-                 chain_cost_path=None):
+-        from sglang.srt.mem_cache.convreplay_unified_value import UnifiedValuePlanner
+-
+-        # 2026-10-09: The legacy early-stage prior does not fit the Full Factor
+-        # route, which supplies cold-start coverage. Keep shared/SPC cores intact.
+-        # The shared demand posterior is separate from this suppressed legacy
+-        # prior; its explicit frequency mode preserves the prior=0 behavior.
+-        core = UnifiedValuePlanner(restore_table=core.restore_table,
+-                                   config=replace(core.config, prior_strength=0.0))
+-        super().__init__(core, cost_path, recovery_cost_path)
+-        from chunk_prefill_cost import ChunkPrefillCost
+-
+-        self.prefill = ChunkPrefillCost(prefill_cost_path)
+-        self.chain_restore = None
+-        if chain_cost_path is not None:
+-            from chunk_restore_cost import ChunkRestoreCost
+-
+-            self.chain_restore = ChunkRestoreCost(chain_cost_path)
+-
+-    def cost_context(self, data):
+-        context = super().cost_context(data) + ('shared-demand-posterior', self.prefill.key)
+-        if self.chain_restore is not None:
+-            context += (self.chain_restore.key,)
+-        return context
+-
+-    def service_components(self, totals, targets, endpoints, data):
+-        covered = endpoints <= self._coverage.get(data.family.family_id, 0)
+-        cost = np.empty(endpoints.shape, dtype=float)
+-        active = np.empty(endpoints.shape, dtype=float)
+-        recovery_cost = np.zeros(endpoints.shape, dtype=float)
+-        uncovered = ~covered
+-        if np.any(uncovered):
+-            active[uncovered] = totals[uncovered] - targets[uncovered]
+-            cost[uncovered] = self.prefill.cost(
+-                active[uncovered], targets[uncovered]
+-            )
+-        if np.any(covered):
+-            distance = endpoints[covered] - targets[covered]
+-            if self.chain_restore is not None:
+-                recovery = self.chain_restore.cost(distance)
+-            else:
+-                if np.any(distance < 0) or np.any(distance > self.restore_buckets[-1]):
+-                    raise ValueError("covered recovery distance exceeds calibrated range")
+-                recovery = np.full(distance.shape, self.physical_state_ms)
+-                positive = distance > 0
+-                recovery[positive] = self.restore_values[
+-                    np.searchsorted(self.restore_buckets, distance[positive])
+-                ]
+-            active[covered] = totals[covered] - endpoints[covered]
+-            recovery_cost[covered] = recovery
+-            cost[covered] = self.prefill.cost(
+-                active[covered], endpoints[covered]
+-            ) + recovery
+-        return cost, active, recovery_cost
+-
+-
+-def install(prefill_cost_path, chain_cost_path=None):
+-    """Adapt the existing worker's three-argument constructor in this process."""
+-    factor_aware_value.FactorAwareABPlanner = functools.partial(
+-        ChunkPrefillFactorAwarePlanner, prefill_cost_path=prefill_cost_path,
+-        chain_cost_path=chain_cost_path
+-    )
+-
+-
+-def worker(requests, results, config, cost_path, *, state_prior_config=None):
+-    """Spawn-safe entrypoint; install before the original worker imports its solver."""
+-    if os.environ.get("FULL_FACTOR_STATE_PLANNER", "ab") == "linear_hull":
+-        _linear_hull_worker(requests, results, config, cost_path,
+-                            state_prior_config=state_prior_config)
+-        return
+-    if state_prior_config is not None and state_prior_config.mode != "none":
+-        results.put(dict(error="State tail prior requires the linear_hull worker"))
+-        return
+-    previous = factor_aware_value.FactorAwareABPlanner
+-    try:
+-        install(os.environ["PREFILL_CHUNK_COST"], os.environ.get("FACTOR_CHAIN_COST"))
+-        _factor_worker(requests, results, config, cost_path)
+-    except BaseException:
+-        results.put(dict(error=traceback.format_exc()))
+-    finally:
+-        factor_aware_value.FactorAwareABPlanner = previous
++_sys.modules[__name__] = _implementation
+--- a/codex_coding/src/v0.1.20.62/factor_aware_value.py
++++ b/codex_coding/src/v0.1.20.62/factor_aware_value.py
+@@ -1,105 +1,6 @@
+-"""CPU-only counterfactual A/B service cost with externally supplied Factor coverage.
++"""Compatibility import for the core Full Factor planner."""
+ 
+-Recovery JSON contract::
++import sys as _sys
++from sglang.srt.mem_cache.full_factor import factor_aware_value as _implementation
+ 
+-    {"restore_ms": {"16": ..., "32": ..., "64": ..., "128": ...,
+-                    "256": ..., "512": ..., "1024": ..., "2048": ...,
+-                    "4096": ..., "8192": ...},
+-     "physical_state_ms": 0.0, "provenance": "measurement identifier",
+-     "samples": [...]}  # Additional calibration metadata is allowed.
+-
+-Positive distances use the smallest calibrated upper bucket (recover plus final
+-State transfer). Zero distance uses physical_state_ms. No interpolation or
+-extrapolation. Coverage is a continuous prefix [0, depth] of the family's
+-planning prefix, supplied afresh for each job, not inferred from runtime history.
+-"""
+-
+-from collections.abc import Mapping
+-import json
+-import math
+-
+-import numpy as np
+-
+-from sglang.srt.mem_cache.convreplay_ab_planner import ABIntervalPlanner
+-
+-
+-RESTORE_BUCKETS = (16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192)
+-
+-
+-class FactorAwareABPlanner(ABIntervalPlanner):
+-    def __init__(self, core, cost_path, recovery_cost_path):
+-        if core.config.enable_factors:
+-            raise ValueError("Factor-aware A/B requires enable_factors=False")
+-        super().__init__(core, cost_path)
+-        with open(recovery_cost_path) as stream:
+-            curve = json.load(stream)
+-        if not isinstance(curve, dict) or not {
+-            "restore_ms", "physical_state_ms", "provenance"
+-        } <= set(curve):
+-            raise ValueError("recovery curve requires restore_ms, physical_state_ms, provenance")
+-        restore = curve["restore_ms"]
+-        if not isinstance(restore, dict) or set(restore) != {
+-            str(bucket) for bucket in RESTORE_BUCKETS
+-        }:
+-            raise ValueError("recovery curve requires all buckets through 8192")
+-        values = [restore[str(bucket)] for bucket in RESTORE_BUCKETS]
+-        physical = curve["physical_state_ms"]
+-        if any(
+-            isinstance(value, bool)
+-            or not isinstance(value, (int, float))
+-            or not math.isfinite(value)
+-            or value < 0
+-            for value in (*values, physical)
+-        ):
+-            raise ValueError("recovery costs must be finite nonnegative numbers")
+-        if not isinstance(curve["provenance"], (str, dict)) or not curve["provenance"]:
+-            raise ValueError("recovery curve requires nonempty provenance")
+-        self.restore_buckets = np.asarray(RESTORE_BUCKETS)
+-        self.restore_values = np.asarray(values, dtype=float)
+-        self.physical_state_ms = float(physical)
+-        self.curve_key = (tuple(map(float, values)), float(physical))
+-        self._coverage = {}
+-
+-    def set_coverage(self, coverage):
+-        """Replace this job's family-id -> continuous covered-prefix depth snapshot."""
+-        if not isinstance(coverage, Mapping) or any(
+-            not isinstance(group, str)
+-            or not group
+-            or isinstance(depth, bool)
+-            or not isinstance(depth, int)
+-            or depth < 0
+-            for group, depth in coverage.items()
+-        ):
+-            raise ValueError("coverage must map family ids to nonnegative integer depths")
+-        self._coverage = dict(coverage)
+-
+-    def cost_context(self, data):
+-        family_id = data.family.family_id
+-        return (family_id, self._coverage.get(family_id, 0), self.curve_key)
+-
+-    def service_components(self, totals, targets, endpoints, data):
+-        covered = endpoints <= self._coverage.get(data.family.family_id, 0)
+-        if not np.any(covered):
+-            return super().service_components(totals, targets, endpoints, data)
+-        cost = np.empty(endpoints.shape, dtype=float)
+-        active = np.empty(endpoints.shape, dtype=float)
+-        recovery_cost = np.zeros(endpoints.shape, dtype=float)
+-        uncovered = ~covered
+-        if np.any(uncovered):
+-            original_cost, original_active, _ = super().service_components(
+-                totals[uncovered], targets[uncovered], endpoints[uncovered], data
+-            )
+-            cost[uncovered] = original_cost
+-            active[uncovered] = original_active
+-        distance = endpoints[covered] - targets[covered]
+-        if np.any(distance < 0) or np.any(distance > self.restore_buckets[-1]):
+-            raise ValueError("covered recovery distance exceeds calibrated range")
+-        recovery = np.full(distance.shape, self.physical_state_ms)
+-        positive = distance > 0
+-        recovery[positive] = self.restore_values[
+-            np.searchsorted(self.restore_buckets, distance[positive])
+-        ]
+-        active[covered] = totals[covered] - endpoints[covered]
+-        recovery_cost[covered] = recovery
+-        cost[covered] = self.service(active[covered]) + recovery
+-        return cost, active, recovery_cost
++_sys.modules[__name__] = _implementation
+--- a/codex_coding/src/v0.1.20.62/factor_aware_async.py
++++ b/codex_coding/src/v0.1.20.62/factor_aware_async.py
+@@ -1,38 +1,6 @@
+-"""CPU worker for the opt-in covered-prefix State valuation experiment."""
++"""Compatibility import for the core Full Factor planner."""
+ 
+-import os
+-import traceback
++import sys as _sys
++from sglang.srt.mem_cache.full_factor import factor_aware_async as _implementation
+ 
+-
+-def worker(requests, results, config, cost_path):
+-    try:
+-        import torch
+-        torch.set_num_threads(1)
+-        from sglang.srt.mem_cache.convreplay_ab_planner import ABIntervalPlanner
+-        from sglang.srt.mem_cache.convreplay_async_planner import solve_snapshot
+-        from sglang.srt.mem_cache.convreplay_unified_value import RESTORE_CURVE, UnifiedValuePlanner
+-
+-        mode = os.environ["FACTOR_AWARE_MODE"]
+-        core = UnifiedValuePlanner(restore_table=RESTORE_CURVE, config=config)
+-        if mode == "factor":
+-            from factor_aware_value import FactorAwareABPlanner
+-            solver = FactorAwareABPlanner(core, cost_path, os.environ["FACTOR_AWARE_RECOVERY_COST"])
+-        elif mode == "prefill":
+-            solver = ABIntervalPlanner(core, cost_path)
+-        else:
+-            raise ValueError(mode)
+-        while True:
+-            job = requests.get()
+-            if job is None:
+-                return
+-            if mode == "factor":
+-                solver.set_coverage(job["factor_coverage"])
+-            result = solve_snapshot(solver, job)
+-            result.update(factor_coverage=job["factor_coverage"],
+-                          coverage_witnesses=job["coverage_witnesses"],
+-                          factor_aware_mode=mode,
+-                          demand_posterior_diagnostics=dict(
+-                              solver.demand_posterior_diagnostics))
+-            results.put(result)
+-    except BaseException:
+-        results.put(dict(error=traceback.format_exc()))
++_sys.modules[__name__] = _implementation
+--- a/codex_coding/src/v0.1.20.62/runtime_plan_reuse.py
++++ b/codex_coding/src/v0.1.20.62/runtime_plan_reuse.py
+@@ -1,131 +1,6 @@
+-"""Opt-in, per-planner reuse of immutable unified runtime plan templates.
++"""Compatibility import for the core Full Factor planner."""
+ 
+-Call ``install(ConvReplayOnlinePlanner)`` before creating planners. This wraps
+-only plan construction and async invalidation; acceptance, prefix checks, and
+-allocation remain in the original planner. No runtime plan is installed here.
+-"""
++import sys as _sys
++from sglang.srt.mem_cache.full_factor import runtime_plan_reuse as _implementation
+ 
+-from dataclasses import dataclass, replace
+-from functools import wraps
+-
+-from sglang.srt.mem_cache.convreplay_runtime_plan import (
+-    ConvReplayExpectedBenefit,
+-    stable_plan_id,
+-)
+-
+-
+-@dataclass(frozen=True)
+-class _Entry:
+-    key: tuple
+-    plan: object
+-
+-
+-def _key(planner, family, option, logical_states=None):
+-    anchor = min(logical_states or option.states)
+-    prefix = family.planning_prefix or family.common_prefix
+-    # Only the prefix consumed by _prefix_hash affects the plan. Taking a tuple
+-    # also detects in-place edits; a request count cannot certify immutability.
+-    identity = tuple(prefix[: min(anchor, len(prefix))])
+-    # dict insertion order may cause extra misses, but never a false hit. Avoid
+-    # sorting the large history on every hit as the original builder does.
+-    histogram = tuple(family.endpoint_suffix_counts.items())
+-    factors = tuple(
+-        (item.source, item.stop, item.pages, tuple(item.logical_stops))
+-        for item in option.factors
+-    )
+-    return (family.family_id, identity, tuple(logical_states or option.states),
+-            tuple(option.states), factors, histogram, planner.enable_factors)
+-
+-
+-def _benefit(option):
+-    return ConvReplayExpectedBenefit(
+-        objective_mode="strict-online-unified",
+-        planned_value_ms=abs(float(option.score_ms)),
+-        state_only_value_ms=0.0,
+-        gain_ms=max(0.0, -float(option.score_ms)),
+-        active_tokens=int(option.layout_active_tokens),
+-        restore_once_ms=float(option.restore_ms),
+-    )
+-
+-
+-def prune_removed_groups(planner):
+-    """Drop entries for groups no longer owned by the planner (including frontier)."""
+-    cache = planner._runtime_plan_reuse
+-    frontier = planner._discovered_frontier
+-    keep = set(planner.families)
+-    if frontier is not None:
+-        keep.add(frontier.family_id)
+-    for group in cache["groups"].keys() - keep:
+-        del cache["groups"][group]
+-
+-
+-def get_report(planner):
+-    """Return a fresh snapshot of counters and resident group count."""
+-    cache = planner._runtime_plan_reuse
+-    prune_removed_groups(planner)
+-    return {**cache["stats"], "cachedgroups": len(cache["groups"])}
+-
+-
+-def install(planner_class):
+-    """Install once on a planner class; new planner instances own their caches."""
+-    if planner_class.__dict__.get("_runtime_plan_reuse_installed", False):
+-        return planner_class
+-    original_init = planner_class.__init__
+-    original_build = planner_class._build_unified_plan
+-    original_invalidate = planner_class.invalidate_async
+-
+-    @wraps(original_init)
+-    def initialize(planner, *args, **kwargs):
+-        original_init(planner, *args, **kwargs)
+-        planner._runtime_plan_reuse = {
+-            "groups": {}, "stats": dict(hits=0, misses=0, builds=0, calls=0),
+-        }
+-
+-    @wraps(original_build)
+-    def build(planner, family, option, *, logical_states=None):
+-        cache = planner._runtime_plan_reuse
+-        stats, groups = cache["stats"], cache["groups"]
+-        stats["calls"] += 1
+-        prune_removed_groups(planner)
+-        if not option.states:
+-            stats["misses"] += 1
+-            stats["builds"] += 1
+-            return original_build(planner, family, option)
+-        key = _key(planner, family, option, logical_states)
+-        entry = groups.get(family.family_id)
+-        if entry is not None and entry.key == key:
+-            stats["hits"] += 1
+-            generation = planner.generation + 1
+-            return replace(
+-                entry.plan,
+-                generation=generation,
+-                plan_id=stable_plan_id(
+-                    generation, family.family_id, "strict-online-unified",
+-                    tuple(logical_states or option.states),
+-                    tuple(option.states),
+-                    tuple((item.source, item.stop) for item in option.factors),
+-                ),
+-                expected_benefit=_benefit(option),
+-            )
+-        stats["misses"] += 1
+-        stats["builds"] += 1
+-        plan = original_build(
+-            planner, family, option, logical_states=logical_states
+-        )
+-        if plan is not None:
+-            groups[family.family_id] = _Entry(key, plan)
+-        else:
+-            groups.pop(family.family_id, None)
+-        return plan
+-
+-    @wraps(original_invalidate)
+-    def invalidate(planner, *args, **kwargs):
+-        result = original_invalidate(planner, *args, **kwargs)
+-        planner._runtime_plan_reuse["groups"].clear()
+-        return result
+-
+-    planner_class.__init__ = initialize
+-    planner_class._build_unified_plan = build
+-    planner_class.invalidate_async = invalidate
+-    planner_class._runtime_plan_reuse_installed = True
+-    return planner_class
++_sys.modules[__name__] = _implementation

@@ -1,0 +1,78 @@
+"""Serializable configuration for the selected Deferix integration path."""
+
+from dataclasses import asdict, dataclass
+import json
+import math
+from pathlib import Path
+
+
+@dataclass(frozen=True)
+class DeferixConfig:
+    recovery_cost_path: str
+    prefill_cost_path: str
+    chain_cost_path: str
+    observation_output: str | None = None
+    state_prior_mode: str = "tail"
+    state_prior_strength: float = 2.0
+    demand_mode: str = "frequency"
+    demand_strength: float = 4.0
+    position_bins: int = 16
+    length_bins: int = 4
+    local_state_cap: int = 4
+    reclaim_context: str = "reuse_candidates_eligible"
+    tail_headroom_pages: int = 8
+    cold_strength: float = 1.0
+    profile: str = "selected-v1"
+
+    def __post_init__(self):
+        if self.profile != "selected-v1":
+            raise ValueError("Unsupported Deferix profile")
+        if self.state_prior_mode not in ("none", "tail") or self.demand_mode != "frequency":
+            raise ValueError("Selected Deferix requires frequency demand and a supported State prior")
+        for value in (self.state_prior_strength, self.demand_strength, self.cold_strength):
+            if isinstance(value, bool) or not math.isfinite(value) or value < 0:
+                raise ValueError("Deferix strengths must be finite and nonnegative")
+        for value in (self.position_bins, self.length_bins, self.local_state_cap):
+            if type(value) is not int or value <= 0:
+                raise ValueError("Deferix bins and local capacity must be positive integers")
+        if self.reclaim_context != "reuse_candidates_eligible" or self.tail_headroom_pages != 8:
+            raise ValueError("Selected Deferix retains eligible candidate reuse and tail8")
+        for path in (self.recovery_cost_path, self.prefill_cost_path, self.chain_cost_path):
+            if not isinstance(path, str) or not path:
+                raise ValueError("Deferix cost paths must be explicit")
+
+    @classmethod
+    def load(cls, path):
+        source = Path(path).resolve()
+        data = json.loads(source.read_text())
+        for key in ("recovery_cost_path", "prefill_cost_path", "chain_cost_path", "observation_output"):
+            if data.get(key) is not None:
+                value = Path(data[key])
+                data[key] = str(value if value.is_absolute() else source.parent / value)
+        return cls(**data)
+
+    def planner_settings(self):
+        from .planner_worker import PlannerSettings
+
+        fields = asdict(self)
+        return PlannerSettings(**{key: fields[key] for key in PlannerSettings.__dataclass_fields__})
+
+    def demand_config(self):
+        from sglang.srt.mem_cache.convreplay_demand_posterior import DemandPosteriorConfig
+
+        return DemandPosteriorConfig(mode=self.demand_mode, strength=self.demand_strength,
+                                     position_bins=self.position_bins, length_bins=self.length_bins)
+
+    def validate_server(self, args):
+        expected = dict(enable_convreplay_online_planner=True,
+                        convreplay_online_async_planner=True,
+                        convreplay_online_state_only=True,
+                        convreplay_online_planner_policy="unified",
+                        convreplay_online_global_allocator="dp",
+                        convreplay_state_capture="leftsnap",
+                        disable_overlap_schedule=True)
+        for key, value in expected.items():
+            if getattr(args, key, None) != value:
+                raise ValueError(f"Selected Deferix requires {key}={value!r}")
+        if getattr(args, "convreplay_online_ab_cost_path", None) is None:
+            raise ValueError("Selected Deferix requires the A/B calibration path")

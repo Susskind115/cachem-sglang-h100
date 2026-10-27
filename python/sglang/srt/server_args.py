@@ -1905,6 +1905,11 @@ class ServerArgs:
         "Discover ConvReplay plans from already arrived request prefixes.",
         NS("exec.mamba"),
     ] = False
+    deferix_config_path: A[
+        Optional[str],
+        "Explicit JSON configuration for the selected Deferix Full Factor path.",
+        NS("exec.mamba"),
+    ] = None
     convreplay_mixed_row_capture: A[
         bool,
         "Capture planned Factors from selected rows in mixed prefill batches (experimental).",

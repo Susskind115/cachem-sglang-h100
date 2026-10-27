@@ -1,0 +1,101 @@
+{
+  "unit": "u6_planner",
+  "status": "local_validation_passed_E3_pending",
+  "parent_commit": "3bbf45a784387f9ab8b17aeb13c65b21222d5edf",
+  "runtime_sha256": "2529d4cec90df1bc3996eef5c95e59412c092c0cfd132442a8f8a7685c697ed6",
+  "support_sha256": {
+    "codex_coding/src/v0.1.20.62/linear_planner_job.py": "2d18e67692b62e1f22bc454f2a7f172c6c3797b0cf7c64fa59bfbb347ef3e7bb",
+    "codex_coding/src/v0.1.20.62/linear_state_prior.py": "093a55a03b4c72feaee42afe3c18ec77dcfccbe6c3614191b02315286018c004",
+    "codex_coding/src/v0.1.20.62/full_factor_linear_planner.py": "36bc9f8b7f44863a5278b5585a9e0c5df791749400dceee7f6c2b661a201d1b4",
+    "codex_coding/src/v0.1.20.62/full_factor_grid_planner.py": "addeafde83414e9a0664dda8806721fdc9c3a65a527f0814b6f24e9d6760b73a",
+    "codex_coding/src/v0.1.20.62/full_factor_state_dp.py": "f467f898e024a306f3d80aa9cbe277ad2be01f48bb0b4146431050e798a10171",
+    "codex_coding/src/v0.1.20.62/full_factor_state_planner.py": "350f1eea5019cf491d0daea150e40b524d30d7d599b60b521b5ea375e540e058",
+    "codex_coding/src/v0.1.20.62/chunk_prefill_planner.py": "71c2edbefd402243470f6572bbbc611e37014995f8a1feac710efe04e1eb63a8",
+    "codex_coding/src/v0.1.20.62/factor_aware_value.py": "8a3c64611ea8bc0915a15dec22fc05e544b792c6b979f396b10fa4a2a6e4680a",
+    "codex_coding/src/v0.1.20.62/factor_aware_async.py": "d3c38c41f59d8dab791f868c896fce0d4e1553e92befd27f62a376e3826bdf45",
+    "codex_coding/src/v0.1.20.62/runtime_plan_reuse.py": "36fa9750a65635796bc4bfec11b1fbea49c935ccd7d8eed8b0f14f95ff44b0be",
+    "codex_coding/src/v0.1.20.66/test_explicit_planner_worker.py": "649157d04f0405c93a38135689e82a4a6331406d7195a588633801e970fb3ab4",
+    "codex_coding/src/v0.1.20.66/test_explicit_planner_boundaries.py": "6e145f438c15a3a6bcb0958bdda829cce22ee6b6d87a2dde4d8771b6b9a9b709",
+    "codex_coding/src/v0.1.20.66/test_deferix_config.py": "b95d6ec286501f5fc13ac94f6b9bf7108611d4ec70d0084870e5d127e1704a39",
+    "codex_coding/src/v0.1.20.66/migrate_planner_modules.py": "20351cad67c40c9e83351625d275170a58a45ab2a975958fb6dec3fc1ca55bec",
+    "codex_coding/src/v0.1.20.66/record_lifecycle_integration.py": "3ffef7dede587602b6075600248a33507350238f1b6a23a68d669f8f1d4b98c9"
+  },
+  "external_baselines": {
+    "codex_coding/src/v0.1.20.62/linear_planner_job.py": {
+      "path": "experimental/deferix/checkpoints/v0.1.20.66-deferix-selected-pre-rebind/payload/codex_coding/src/v0.1.20.62/linear_planner_job.py",
+      "sha256": "1a08551f5ef40097cd1bbded9e211428ca3b9974cd7802632cfabdc20ebbc436"
+    },
+    "codex_coding/src/v0.1.20.62/linear_state_prior.py": {
+      "path": "experimental/deferix/checkpoints/v0.1.20.66-deferix-selected-pre-rebind/payload/codex_coding/src/v0.1.20.62/linear_state_prior.py",
+      "sha256": "3d2c80b94baa0092a992d2871bf218173cd097f058acd87c7c6f011fa188faf5"
+    },
+    "codex_coding/src/v0.1.20.62/full_factor_linear_planner.py": {
+      "path": "experimental/deferix/checkpoints/v0.1.20.66-deferix-selected-pre-rebind/payload/codex_coding/src/v0.1.20.62/full_factor_linear_planner.py",
+      "sha256": "a81a45bd5f8d77f0bddc152ea3cd2e99cf4b1f21f40e2fdf7df068b9ae752aa9"
+    },
+    "codex_coding/src/v0.1.20.62/full_factor_grid_planner.py": {
+      "path": "experimental/deferix/checkpoints/v0.1.20.66-deferix-selected-pre-rebind/payload/codex_coding/src/v0.1.20.62/full_factor_grid_planner.py",
+      "sha256": "49166b42565dd38fe02e2fb91d13e104a74b3b4c93e9bb1aeb58cb360283ba3c"
+    },
+    "codex_coding/src/v0.1.20.62/full_factor_state_dp.py": {
+      "path": "experimental/deferix/checkpoints/v0.1.20.66-deferix-selected-pre-rebind/payload/codex_coding/src/v0.1.20.62/full_factor_state_dp.py",
+      "sha256": "6dc1a5131b1b6653e80fe047713c72c05267a06345e72ba9a0b35026b3c802e3"
+    },
+    "codex_coding/src/v0.1.20.62/full_factor_state_planner.py": {
+      "path": "experimental/deferix/checkpoints/v0.1.20.66-deferix-selected-pre-rebind/payload/codex_coding/src/v0.1.20.62/full_factor_state_planner.py",
+      "sha256": "a7cfa806375e1c3ae89f6a38b9fb476e24477b052eff254e04d187d45db04179"
+    },
+    "codex_coding/src/v0.1.20.62/chunk_prefill_planner.py": {
+      "path": "experimental/deferix/checkpoints/v0.1.20.66-deferix-selected-pre-rebind/payload/codex_coding/src/v0.1.20.62/chunk_prefill_planner.py",
+      "sha256": "02ae9204f8c084d75813e19f89a225ee1095e91a34f87d1eea5f01ac1116816d"
+    },
+    "codex_coding/src/v0.1.20.62/factor_aware_value.py": {
+      "path": "experimental/deferix/checkpoints/v0.1.20.66-deferix-selected-pre-rebind/payload/codex_coding/src/v0.1.20.62/factor_aware_value.py",
+      "sha256": "ae1ce35be2757625063cdc3a33f50cefcdbba3bf09f7657c8a5cf5558cee7019"
+    },
+    "codex_coding/src/v0.1.20.62/factor_aware_async.py": {
+      "path": "experimental/deferix/checkpoints/v0.1.20.66-deferix-selected-pre-rebind/payload/codex_coding/src/v0.1.20.62/factor_aware_async.py",
+      "sha256": "b45d3992c5670a5fe5479ef010bdfc3476317c405e207dfa54f450b47a393dda"
+    },
+    "codex_coding/src/v0.1.20.62/runtime_plan_reuse.py": {
+      "path": "experimental/deferix/checkpoints/v0.1.20.66-deferix-selected-pre-rebind/payload/codex_coding/src/v0.1.20.62/runtime_plan_reuse.py",
+      "sha256": "aaaf6b8255cb7a7f99fb4fd7e070b58f73f3b0310e84a1be46ac184297a2a522"
+    }
+  },
+  "reports": {
+    "explicit_and_solver_r2.xml": {
+      "tests": 57,
+      "sha256": "4bfd15b705a87e91e3765e7807a60949dc48a314c23cd3503510beca6966d8d1"
+    },
+    "legacy_posterior.xml": {
+      "tests": 7,
+      "sha256": "ed66318d60a96f608a953c45b6c87a1bc3c2d090837c2e7eed36e2758411988f"
+    },
+    "config.xml": {
+      "tests": 10,
+      "sha256": "42259f493be7b6da36d2796bdd3ef9f6178aadb5bbb1397efa7d636c15c51d03"
+    },
+    "runtime.xml": {
+      "tests": 74,
+      "sha256": "a325c59df3d7e423077c42d360cab6698cc499627fe28caca419c504a70c1f11"
+    }
+  },
+  "evidence_sha256": {
+    "config.log": "76344865e0e0a6cff16112b942a6d2bb8a3b853df7c08849311f56dbad08934d",
+    "config.xml": "42259f493be7b6da36d2796bdd3ef9f6178aadb5bbb1397efa7d636c15c51d03",
+    "explicit_and_solver.log": "c7bdc66236b6ba8827a882325fe7b88db224850ba99d1266c503049c29606717",
+    "explicit_and_solver.xml": "5b9901d398a14b1eb2d3d127d5365bfadd8337a398eb0bc6b2c3258f8b4b6c75",
+    "explicit_and_solver_r2.log": "b3c4c50ccfa496e06ea0bd16c55f487ad602f01e596c972f5e4c21ee32878eba",
+    "explicit_and_solver_r2.xml": "4bfd15b705a87e91e3765e7807a60949dc48a314c23cd3503510beca6966d8d1",
+    "legacy_posterior.log": "5168ec9ba18a5534da9c723bede7c9d1a51ea0e1833e0da8830e60051eba50fd",
+    "legacy_posterior.xml": "ed66318d60a96f608a953c45b6c87a1bc3c2d090837c2e7eed36e2758411988f",
+    "runtime.log": "8856e1df3cfa5259491e3b04a7e2f01b87bf5706af199ef704e89f23780ac957",
+    "runtime.xml": "a325c59df3d7e423077c42d360cab6698cc499627fe28caca419c504a70c1f11",
+    "solver_regressions.log": "9e959c79a8d5529fdf52857e14490504511167eeb981964e0daca63c77d12034",
+    "solver_regressions.xml": "9a7a440192265233785c65c5e4fec3f70ce12b7feb92b408f4dfa68f6f1cc6c8"
+  },
+  "gpu_used": false,
+  "e2_completed": false,
+  "performance_claim": false,
+  "accepted_baseline_replaced": false
+}
