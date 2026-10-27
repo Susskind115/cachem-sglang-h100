@@ -7,6 +7,7 @@ import json
 import time
 import os
 import contextlib
+import copy
 from array import array
 from collections import defaultdict
 from dataclasses import dataclass, replace
@@ -3169,6 +3170,32 @@ class ReplaySSMConvReplayRuntimeManager:
         self._staging_warmed = True
 
     def restore(self, forward_batch) -> None:
+        store = getattr(self, "_full_factor_store", None)
+        if store is None:
+            return self._restore_runtime_batch(forward_batch)
+        try:
+            with contextlib.ExitStack() as readers:
+                store.restore(forward_batch, readers)
+            if forward_batch.convreplay_restore_groups:
+                view = copy.copy(forward_batch)
+                view.convreplay_restore_endpoints = [
+                    None if store.owns(group) else endpoint
+                    for group, endpoint in zip(
+                        forward_batch.convreplay_restore_groups,
+                        forward_batch.convreplay_restore_endpoints,
+                    )
+                ]
+                return self._restore_runtime_batch(view)
+            return self._restore_runtime_batch(forward_batch)
+        except BaseException:
+            for rid in getattr(forward_batch, "rids", ()):
+                self.release_route_lease(rid)
+            raise
+        finally:
+            forward_batch.convreplay_restore_endpoints = None
+            forward_batch.convreplay_restore_groups = None
+
+    def _restore_runtime_batch(self, forward_batch) -> None:
         if not getattr(forward_batch, "convreplay_restore_endpoints", None):
             return
         try:

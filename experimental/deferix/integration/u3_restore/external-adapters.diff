@@ -1,0 +1,81 @@
+--- a/codex_coding/src/v0.1.20.61/launch_full_factor.py
++++ b/codex_coding/src/v0.1.20.61/launch_full_factor.py
+@@ -1,7 +1,5 @@
+ """Isolated full-Factor experiment; the production planner remains unchanged."""
+ 
+-import copy
+-from contextlib import ExitStack
+ import os
+ import sys
+ import logging
+@@ -18,8 +16,9 @@
+ 
+ if not all(hasattr(Runtime, name) for name in (
+     "_prepare_state_capture_batch", "_acquire_runtime_lease", "_release_runtime_lease",
++    "_restore_runtime_batch",
+ )):
+-    raise RuntimeError("Full Factor launcher requires explicit core prepare and lease entries")
++    raise RuntimeError("Full Factor launcher requires explicit core prepare, lease and restore entries")
+ 
+ STORE = None
+ SKIP_LEGACY_INSTALL = os.environ.get("FULL_FACTOR_SKIP_LEGACY_INSTALL") == "1"
+@@ -157,34 +156,6 @@
+ 
+ 
+ Runtime.invalidate_logical_span = invalidate
+-
+-restore_original = Runtime.restore
+-
+-
+-def restore(runtime, batch):
+-    try:
+-        with ExitStack() as readers:
+-            STORE.restore(batch, readers)
+-        if batch.convreplay_restore_groups:
+-            view = copy.copy(batch)
+-            view.convreplay_restore_endpoints = [
+-                None if STORE.owns(g) else e
+-                for g, e in zip(
+-                    batch.convreplay_restore_groups, batch.convreplay_restore_endpoints
+-                )
+-            ]
+-            return restore_original(runtime, view)
+-        return restore_original(runtime, batch)
+-    except BaseException:
+-        for rid in getattr(batch, "rids", ()):
+-            runtime.release_route_lease(rid)
+-        raise
+-    finally:
+-        batch.convreplay_restore_endpoints = None
+-        batch.convreplay_restore_groups = None
+-
+-
+-Runtime.restore = restore
+ 
+ clear_original = Runtime.reset_runtime_state
+ 
+--- a/codex_coding/src/v0.1.20.62/launch_deferix_timing_probe.py
++++ b/codex_coding/src/v0.1.20.62/launch_deferix_timing_probe.py
+@@ -128,7 +128,7 @@
+         setattr(owner, method, call)
+ 
+     # State preparation has an explicit core boundary after U1 integration.
+-    # Frozen launchers keep the saved callable; restore still uses that adapter.
++    # Frozen launchers keep the saved callables; integrated Runtime owns helpers.
+     full = base.full
+     state_owner, state_method = (
+         (hooks.Runtime, "_prepare_state_capture_batch")
+@@ -138,7 +138,12 @@
+     hooks.annotate(state_owner, state_method, "state_prepare",
+                    lambda a, k: [str(req.rid) for req in
+                                  _arg(a, k, 1, "requests")])
+-    hooks.annotate(full, "restore_original", "state_restore",
++    restore_owner, restore_method = (
++        (hooks.Runtime, "_restore_runtime_batch")
++        if hasattr(hooks.Runtime, "_restore_runtime_batch")
++        else (full, "restore_original")
++    )
++    hooks.annotate(restore_owner, restore_method, "state_restore",
+                    lambda a, k: hooks.rids_of(_arg(a, k, 1, "forward_batch")))
+     hooks.annotate(full.FullFactorCache, "prepare", "factor_capture_prepare",
+                    lambda a, k: [str(req.rid) for req in

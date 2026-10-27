@@ -1,0 +1,57 @@
+{
+  "unit": "u3_restore",
+  "status": "local_validation_passed_E2_pending",
+  "parent_commit": "2a1466ad03231b88519c1bb5875716cd996d51ae",
+  "runtime_sha256": "60d06d711fe7b8e1bb7aabd038c26f90b238fc501935fe70a9a28c44eec505ff",
+  "support_sha256": {
+    "codex_coding/src/v0.1.20.61/launch_full_factor.py": "7aa269a620c2b9777a5f9af9ec3ec989143750c69c335088a16d3cf6135f97f1",
+    "codex_coding/src/v0.1.20.62/launch_deferix_timing_probe.py": "09662c94b5fe5593ca7ddaef5d76c96862222e53d381558d546099f7a8b67049",
+    "codex_coding/src/v0.1.20.62/test_deferix_timing_probe.py": "8372791b00a50573ec411aa7f673fdba8b34cb1c9c6fd645f0717088c7ed9f16",
+    "codex_coding/src/v0.1.20.66/test_restore_entry_contract.py": "be59f261dd373e0b574d09268c0629f24b438770fe697bc89059d296a7e31dd7",
+    "codex_coding/src/v0.1.20.66/test_restore_runtime_differential.py": "e5a4ebe5e6ed40e840fb61ab00175d68caaad4ab8b440ddab8b5a2bdce4e349f",
+    "codex_coding/src/v0.1.20.66/validate_restore_integration.sh": "38339e321c1c67b93278446d2915064ccaaeafbd93de417bb3962eab3bff807f",
+    "codex_coding/src/v0.1.20.66/record_lifecycle_integration.py": "a1c5075f4bc00d6d1ad8b14fc16aed9f4deef6f7b7b6df8ec5fb45a6cbc79852"
+  },
+  "external_baselines": {
+    "codex_coding/src/v0.1.20.61/launch_full_factor.py": {
+      "path": "experimental/deferix/integration/u2_leases/support/codex_coding/src/v0.1.20.61/launch_full_factor.py",
+      "sha256": "a9954beb1014fe7e5e716eaf3b1616d5dadbd861824b8fb85631f7fb9fcaf483"
+    },
+    "codex_coding/src/v0.1.20.62/launch_deferix_timing_probe.py": {
+      "path": "experimental/deferix/integration/u1_prepare/support/codex_coding/src/v0.1.20.62/launch_deferix_timing_probe.py",
+      "sha256": "2848715dab5a83d58da6a7ad5a5c05a6975ca69694fb5b6777ec0a007f0d871c"
+    }
+  },
+  "reports": {
+    "restore_regressions.xml": {
+      "tests": 22,
+      "sha256": "a4cd5392bac796048cdef26c3c7763fbec3be79dd9139ac51833794fe6a9ffc8"
+    },
+    "restore_differential.xml": {
+      "tests": 13,
+      "sha256": "3e9004d44e8700fd78aca49748495228232bbd00a83a3819cc92a0505ad65a63"
+    },
+    "u2_regressions/lease_and_prepare.xml": {
+      "tests": 26,
+      "sha256": "0a29721a505c31efbc571f5d4aeea406727b07d7562d969cf555bcddfda87102"
+    },
+    "u2_regressions/runtime_fixture_r2.xml": {
+      "tests": 74,
+      "sha256": "71d01e0c2df0541b270424da3ea88acbe1a183ad53c57efb9d79b46ad158d1a1"
+    }
+  },
+  "evidence_sha256": {
+    "restore_differential.log": "b2e13b4623eae9a209ef7bf2555929f07259881664fa2476b7f37412cc49a352",
+    "restore_differential.xml": "3e9004d44e8700fd78aca49748495228232bbd00a83a3819cc92a0505ad65a63",
+    "restore_regressions.log": "ecf1c8259a6c6a96aff0e630d535312932dea6976e0df1f838d0de940a6d722e",
+    "restore_regressions.xml": "a4cd5392bac796048cdef26c3c7763fbec3be79dd9139ac51833794fe6a9ffc8",
+    "u2_regressions/lease_and_prepare.log": "5b973a759778b459f9a074a12a6f24584f0a3685ee545aa701f51ae76ea9f592",
+    "u2_regressions/lease_and_prepare.xml": "0a29721a505c31efbc571f5d4aeea406727b07d7562d969cf555bcddfda87102",
+    "u2_regressions/runtime_fixture_r2.log": "3421da4ef6d38028b37809fa6ba04e9947da9411b93e1fffca3edb7d2e19e7f2",
+    "u2_regressions/runtime_fixture_r2.xml": "71d01e0c2df0541b270424da3ea88acbe1a183ad53c57efb9d79b46ad158d1a1"
+  },
+  "gpu_used": false,
+  "e2_completed": false,
+  "performance_claim": false,
+  "accepted_baseline_replaced": false
+}
