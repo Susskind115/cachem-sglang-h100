@@ -1,0 +1,51 @@
+{
+  "stage": "U2 explicit lease integration",
+  "status": "local_validation_passed_E2_pending",
+  "reference_core": "87d96fc5a14e8e05a97cbc4cad665668f3a63f53",
+  "parent_commit": "81d8033427796bbbfe59699a555b3a0bb7358a95",
+  "runtime_sha256": "00a2f8ed5442863f1889a8e817126bd39856bd0b6524cc679f637a8277a18281",
+  "support_sha256": {
+    "codex_coding/src/v0.1.20.61/launch_full_factor.py": "a9954beb1014fe7e5e716eaf3b1616d5dadbd861824b8fb85631f7fb9fcaf483",
+    "codex_coding/src/v0.1.20.66/test_lease_entry_contract.py": "fdcaff26c8e6c66a1ff0a0b4a203bea8a1baf8ca4124dacf26ae0df7e2c10966",
+    "codex_coding/src/v0.1.20.66/test_lease_factor_differential.py": "3686e1af256c85152e1aa87cf225e88af0e5bab0e41b71a191e844e17278b8c6",
+    "codex_coding/src/v0.1.20.66/run_runtime_lease_cpu_regressions.py": "f5a6384ddada94fb9c7bc37017c2c3244104a59696322c8c704de1391cb29170",
+    "codex_coding/src/v0.1.20.66/validate_lease_integration.sh": "a3c104e57117dd3999a1ea85b30d213fad4999aa47ab656ba77dbd0690191bdd",
+    "codex_coding/src/v0.1.20.66/record_lease_integration.py": "0d3733046f2f6eb2ec6c2d545fb6cf24de2454cf27a3b0c10513bd326db9409d"
+  },
+  "reference_launcher_sha256": "7dfd0b3d7629eb4bc5648d110e7e04d4ba9358c0ce086a53e82c0943a2d333d2",
+  "reports": {
+    "lease_and_prepare": {
+      "tests": 26,
+      "sha256": "d305b18d28e9a88357cf4e6a29c666b092988f22fcd4e1fc0af6923d5ad5d7af"
+    },
+    "runtime_fixture_r2": {
+      "tests": 74,
+      "sha256": "52b757e91c1e9619d34fd56d8edfb8c7f7e57c140684226191c11581f525611d"
+    }
+  },
+  "evidence_sha256": {
+    "lease_and_prepare.log": "60574f199ba849643266287ac78745878c973a34dc616c125c543c7aff3ba4a9",
+    "lease_and_prepare.xml": "d305b18d28e9a88357cf4e6a29c666b092988f22fcd4e1fc0af6923d5ad5d7af",
+    "runtime_fixture.log": "e29e7c48a4ba19206cae0a53993f770e8d0556fae387cf69bf8c50633bdb963f",
+    "runtime_fixture.xml": "c5087714488be4c5944498a7f98ecded7c91672c708c6ed5353d9cf58c33a80b",
+    "runtime_fixture_r2.log": "73a373664e8017fa0c6e2eb003e3dc38547c482113dcfe19b862ba759374a3b8",
+    "runtime_fixture_r2.xml": "52b757e91c1e9619d34fd56d8edfb8c7f7e57c140684226191c11581f525611d",
+    "runtime_regressions.log": "9362845903cc27e3c7e57f6bd885334ec6b293c03e4114318371b8e8e9ca2c7b",
+    "runtime_regressions.xml": "ea37c3ec863784df4c2e3dc84f67ae8ca374693123b7afe2aba979032dd9fc89",
+    "runtime_regressions_cpu.log": "c58fcac5d1e0041c593c06de8158af47766f899b38030940e858a9e337c98923",
+    "runtime_regressions_cpu.xml": "7759c22dcd4dedcf5e181a1b281aac23595a6f0fd81e03f60d4db04b19f06199",
+    "runtime_regressions_cpu_engine.log": "4e26468f4d6ba604c14cfac2079e276f34386beddea490e752356df09377f2bf",
+    "runtime_regressions_cpu_engine.xml": "200c11ad2e653ed5d98bc91a277a59f84e83c6b931eab0149633f58fddc15d86"
+  },
+  "real_factor_state_checkpoints": 9,
+  "earlier_attempts": {
+    "runtime_regressions": "Collection failed: upstream test_utils indexes empty CUDA_VISIBLE_DEVICES",
+    "runtime_regressions_cpu": "60 passed; 14 fixture failures with no device selected",
+    "runtime_regressions_cpu_engine": "60 passed; 14 fixture failures allocating CUDA speculative scratch",
+    "runtime_fixture": "Collection failed: test harness restored sys.modules too early; corrected in r2"
+  },
+  "gpu_used": false,
+  "e2_completed": false,
+  "performance_claim": false,
+  "accepted_baseline_replaced": false
+}

@@ -1,0 +1,786 @@
+............FF.............................FFFFFFFFFFFF................. [ 97%]
+..                                                                       [100%]
+=================================== FAILURES ===================================
+________ test_real_tree_binding_retirement_and_reader_protection[False] ________
+
+evict_kv = False
+
+    @pytest.mark.parametrize("evict_kv", [False, True])
+    def test_real_tree_binding_retirement_and_reader_protection(evict_kv):
+        from test_unified_radix_cache_unittest import (
+            build_fixture,
+            TestUnifiedMambaPreserveFullKv,
+        )
+    
+>       tree, allocator, tree_pool = build_fixture(TestUnifiedMambaPreserveFullKv.cfg)
+                                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+main_lib/sglang/test/registered/unit/mem_cache/test_convreplay_plan_transition.py:284: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+main_lib/sglang/test/registered/unit/mem_cache/test_unified_radix_cache_unittest.py:293: in build_fixture
+    req_to_token_pool = HybridReqToTokenPool(
+main_lib/sglang/python/sglang/srt/mem_cache/memory_pool.py:1291: in __init__
+    self._init_mamba_pool(
+main_lib/sglang/python/sglang/srt/mem_cache/memory_pool.py:1487: in _init_mamba_pool
+    self.mamba_pool = self.mamba_pool_cls(
+main_lib/sglang/python/sglang/srt/mem_cache/memory_pool.py:778: in __init__
+    intermediate_ssm_state_cache = torch.zeros(
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+    def _lazy_init():
+        global _initialized, _queued_calls
+        if is_initialized() or hasattr(_tls, "is_initializing"):
+            return
+        with _initialization_lock:
+            # We be double-checked locking, boys!  This is OK because
+            # the above test was GIL protected anyway.  The inner test
+            # is for when a thread blocked on some other thread which was
+            # doing the initialization; when they get the lock, they will
+            # find there is nothing left to do.
+            if is_initialized():
+                return
+            # It is important to prevent other threads from entering _lazy_init
+            # immediately, while we are still guaranteed to have the GIL, because some
+            # of the C calls we make below will release the GIL
+            if _is_in_bad_fork():
+                raise RuntimeError(
+                    "Cannot re-initialize CUDA in forked subprocess. To use CUDA with "
+                    "multiprocessing, you must use the 'spawn' start method"
+                )
+            if not hasattr(torch._C, "_cuda_getDeviceCount"):
+                raise AssertionError("Torch not compiled with CUDA enabled")
+            if _cudart is None:
+                raise AssertionError(
+                    "libcudart functions unavailable. It looks like you have a broken build?"
+                )
+            # This function throws if there's a driver initialization error, no GPUs
+            # are found or any other error occurs
+>           torch._C._cuda_init()
+E           RuntimeError: No CUDA GPUs are available
+
+../../miniconda3/envs/cachem/lib/python3.12/site-packages/torch/cuda/__init__.py:529: RuntimeError
+------------------------------ Captured log call -------------------------------
+WARNING  sglang.srt.utils.common:common.py:876 CPU device enabled, using torch native backend, low performance expected.
+________ test_real_tree_binding_retirement_and_reader_protection[True] _________
+
+evict_kv = True
+
+    @pytest.mark.parametrize("evict_kv", [False, True])
+    def test_real_tree_binding_retirement_and_reader_protection(evict_kv):
+        from test_unified_radix_cache_unittest import (
+            build_fixture,
+            TestUnifiedMambaPreserveFullKv,
+        )
+    
+>       tree, allocator, tree_pool = build_fixture(TestUnifiedMambaPreserveFullKv.cfg)
+                                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+main_lib/sglang/test/registered/unit/mem_cache/test_convreplay_plan_transition.py:284: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+main_lib/sglang/test/registered/unit/mem_cache/test_unified_radix_cache_unittest.py:293: in build_fixture
+    req_to_token_pool = HybridReqToTokenPool(
+main_lib/sglang/python/sglang/srt/mem_cache/memory_pool.py:1291: in __init__
+    self._init_mamba_pool(
+main_lib/sglang/python/sglang/srt/mem_cache/memory_pool.py:1487: in _init_mamba_pool
+    self.mamba_pool = self.mamba_pool_cls(
+main_lib/sglang/python/sglang/srt/mem_cache/memory_pool.py:778: in __init__
+    intermediate_ssm_state_cache = torch.zeros(
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+    def _lazy_init():
+        global _initialized, _queued_calls
+        if is_initialized() or hasattr(_tls, "is_initializing"):
+            return
+        with _initialization_lock:
+            # We be double-checked locking, boys!  This is OK because
+            # the above test was GIL protected anyway.  The inner test
+            # is for when a thread blocked on some other thread which was
+            # doing the initialization; when they get the lock, they will
+            # find there is nothing left to do.
+            if is_initialized():
+                return
+            # It is important to prevent other threads from entering _lazy_init
+            # immediately, while we are still guaranteed to have the GIL, because some
+            # of the C calls we make below will release the GIL
+            if _is_in_bad_fork():
+                raise RuntimeError(
+                    "Cannot re-initialize CUDA in forked subprocess. To use CUDA with "
+                    "multiprocessing, you must use the 'spawn' start method"
+                )
+            if not hasattr(torch._C, "_cuda_getDeviceCount"):
+                raise AssertionError("Torch not compiled with CUDA enabled")
+            if _cudart is None:
+                raise AssertionError(
+                    "libcudart functions unavailable. It looks like you have a broken build?"
+                )
+            # This function throws if there's a driver initialization error, no GPUs
+            # are found or any other error occurs
+>           torch._C._cuda_init()
+E           RuntimeError: No CUDA GPUs are available
+
+../../miniconda3/envs/cachem/lib/python3.12/site-packages/torch/cuda/__init__.py:529: RuntimeError
+________ test_payload_is_pending_until_full_kv_and_source_binding_exist ________
+
+    def test_payload_is_pending_until_full_kv_and_source_binding_exist():
+>       manager, _, tree = fixture()
+                           ^^^^^^^^^
+
+main_lib/sglang/test/registered/unit/mem_cache/test_convreplay_factor_transition.py:203: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+main_lib/sglang/test/registered/unit/mem_cache/test_convreplay_factor_transition.py:134: in fixture
+    tree, allocator, tree_pool = tree_fixtures.build_fixture(
+main_lib/sglang/test/registered/unit/mem_cache/test_unified_radix_cache_unittest.py:293: in build_fixture
+    req_to_token_pool = HybridReqToTokenPool(
+main_lib/sglang/python/sglang/srt/mem_cache/memory_pool.py:1291: in __init__
+    self._init_mamba_pool(
+main_lib/sglang/python/sglang/srt/mem_cache/memory_pool.py:1487: in _init_mamba_pool
+    self.mamba_pool = self.mamba_pool_cls(
+main_lib/sglang/python/sglang/srt/mem_cache/memory_pool.py:778: in __init__
+    intermediate_ssm_state_cache = torch.zeros(
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+    def _lazy_init():
+        global _initialized, _queued_calls
+        if is_initialized() or hasattr(_tls, "is_initializing"):
+            return
+        with _initialization_lock:
+            # We be double-checked locking, boys!  This is OK because
+            # the above test was GIL protected anyway.  The inner test
+            # is for when a thread blocked on some other thread which was
+            # doing the initialization; when they get the lock, they will
+            # find there is nothing left to do.
+            if is_initialized():
+                return
+            # It is important to prevent other threads from entering _lazy_init
+            # immediately, while we are still guaranteed to have the GIL, because some
+            # of the C calls we make below will release the GIL
+            if _is_in_bad_fork():
+                raise RuntimeError(
+                    "Cannot re-initialize CUDA in forked subprocess. To use CUDA with "
+                    "multiprocessing, you must use the 'spawn' start method"
+                )
+            if not hasattr(torch._C, "_cuda_getDeviceCount"):
+                raise AssertionError("Torch not compiled with CUDA enabled")
+            if _cudart is None:
+                raise AssertionError(
+                    "libcudart functions unavailable. It looks like you have a broken build?"
+                )
+            # This function throws if there's a driver initialization error, no GPUs
+            # are found or any other error occurs
+>           torch._C._cuda_init()
+E           RuntimeError: No CUDA GPUs are available
+
+../../miniconda3/envs/cachem/lib/python3.12/site-packages/torch/cuda/__init__.py:529: RuntimeError
+_____ test_plan_change_does_not_hide_old_factor_before_explicit_retirement _____
+
+    def test_plan_change_does_not_hide_old_factor_before_explicit_retirement():
+>       manager, _, tree = fixture()
+                           ^^^^^^^^^
+
+main_lib/sglang/test/registered/unit/mem_cache/test_convreplay_factor_transition.py:221: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+main_lib/sglang/test/registered/unit/mem_cache/test_convreplay_factor_transition.py:134: in fixture
+    tree, allocator, tree_pool = tree_fixtures.build_fixture(
+main_lib/sglang/test/registered/unit/mem_cache/test_unified_radix_cache_unittest.py:293: in build_fixture
+    req_to_token_pool = HybridReqToTokenPool(
+main_lib/sglang/python/sglang/srt/mem_cache/memory_pool.py:1291: in __init__
+    self._init_mamba_pool(
+main_lib/sglang/python/sglang/srt/mem_cache/memory_pool.py:1487: in _init_mamba_pool
+    self.mamba_pool = self.mamba_pool_cls(
+main_lib/sglang/python/sglang/srt/mem_cache/memory_pool.py:778: in __init__
+    intermediate_ssm_state_cache = torch.zeros(
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+    def _lazy_init():
+        global _initialized, _queued_calls
+        if is_initialized() or hasattr(_tls, "is_initializing"):
+            return
+        with _initialization_lock:
+            # We be double-checked locking, boys!  This is OK because
+            # the above test was GIL protected anyway.  The inner test
+            # is for when a thread blocked on some other thread which was
+            # doing the initialization; when they get the lock, they will
+            # find there is nothing left to do.
+            if is_initialized():
+                return
+            # It is important to prevent other threads from entering _lazy_init
+            # immediately, while we are still guaranteed to have the GIL, because some
+            # of the C calls we make below will release the GIL
+            if _is_in_bad_fork():
+                raise RuntimeError(
+                    "Cannot re-initialize CUDA in forked subprocess. To use CUDA with "
+                    "multiprocessing, you must use the 'spawn' start method"
+                )
+            if not hasattr(torch._C, "_cuda_getDeviceCount"):
+                raise AssertionError("Torch not compiled with CUDA enabled")
+            if _cudart is None:
+                raise AssertionError(
+                    "libcudart functions unavailable. It looks like you have a broken build?"
+                )
+            # This function throws if there's a driver initialization error, no GPUs
+            # are found or any other error occurs
+>           torch._C._cuda_init()
+E           RuntimeError: No CUDA GPUs are available
+
+../../miniconda3/envs/cachem/lib/python3.12/site-packages/torch/cuda/__init__.py:529: RuntimeError
+______ test_prefix_reuse_detaches_split_nodes_and_drains_existing_readers ______
+
+    def test_prefix_reuse_detaches_split_nodes_and_drains_existing_readers():
+>       manager, states, tree = fixture()
+                                ^^^^^^^^^
+
+main_lib/sglang/test/registered/unit/mem_cache/test_convreplay_factor_transition.py:232: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+main_lib/sglang/test/registered/unit/mem_cache/test_convreplay_factor_transition.py:134: in fixture
+    tree, allocator, tree_pool = tree_fixtures.build_fixture(
+main_lib/sglang/test/registered/unit/mem_cache/test_unified_radix_cache_unittest.py:293: in build_fixture
+    req_to_token_pool = HybridReqToTokenPool(
+main_lib/sglang/python/sglang/srt/mem_cache/memory_pool.py:1291: in __init__
+    self._init_mamba_pool(
+main_lib/sglang/python/sglang/srt/mem_cache/memory_pool.py:1487: in _init_mamba_pool
+    self.mamba_pool = self.mamba_pool_cls(
+main_lib/sglang/python/sglang/srt/mem_cache/memory_pool.py:778: in __init__
+    intermediate_ssm_state_cache = torch.zeros(
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+    def _lazy_init():
+        global _initialized, _queued_calls
+        if is_initialized() or hasattr(_tls, "is_initializing"):
+            return
+        with _initialization_lock:
+            # We be double-checked locking, boys!  This is OK because
+            # the above test was GIL protected anyway.  The inner test
+            # is for when a thread blocked on some other thread which was
+            # doing the initialization; when they get the lock, they will
+            # find there is nothing left to do.
+            if is_initialized():
+                return
+            # It is important to prevent other threads from entering _lazy_init
+            # immediately, while we are still guaranteed to have the GIL, because some
+            # of the C calls we make below will release the GIL
+            if _is_in_bad_fork():
+                raise RuntimeError(
+                    "Cannot re-initialize CUDA in forked subprocess. To use CUDA with "
+                    "multiprocessing, you must use the 'spawn' start method"
+                )
+            if not hasattr(torch._C, "_cuda_getDeviceCount"):
+                raise AssertionError("Torch not compiled with CUDA enabled")
+            if _cudart is None:
+                raise AssertionError(
+                    "libcudart functions unavailable. It looks like you have a broken build?"
+                )
+            # This function throws if there's a driver initialization error, no GPUs
+            # are found or any other error occurs
+>           torch._C._cuda_init()
+E           RuntimeError: No CUDA GPUs are available
+
+../../miniconda3/envs/cachem/lib/python3.12/site-packages/torch/cuda/__init__.py:529: RuntimeError
+_____ test_source_kv_eviction_cascades_but_does_not_release_in_use_source ______
+
+    def test_source_kv_eviction_cascades_but_does_not_release_in_use_source():
+>       manager, states, tree = fixture()
+                                ^^^^^^^^^
+
+main_lib/sglang/test/registered/unit/mem_cache/test_convreplay_factor_transition.py:263: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+main_lib/sglang/test/registered/unit/mem_cache/test_convreplay_factor_transition.py:134: in fixture
+    tree, allocator, tree_pool = tree_fixtures.build_fixture(
+main_lib/sglang/test/registered/unit/mem_cache/test_unified_radix_cache_unittest.py:293: in build_fixture
+    req_to_token_pool = HybridReqToTokenPool(
+main_lib/sglang/python/sglang/srt/mem_cache/memory_pool.py:1291: in __init__
+    self._init_mamba_pool(
+main_lib/sglang/python/sglang/srt/mem_cache/memory_pool.py:1487: in _init_mamba_pool
+    self.mamba_pool = self.mamba_pool_cls(
+main_lib/sglang/python/sglang/srt/mem_cache/memory_pool.py:778: in __init__
+    intermediate_ssm_state_cache = torch.zeros(
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+    def _lazy_init():
+        global _initialized, _queued_calls
+        if is_initialized() or hasattr(_tls, "is_initializing"):
+            return
+        with _initialization_lock:
+            # We be double-checked locking, boys!  This is OK because
+            # the above test was GIL protected anyway.  The inner test
+            # is for when a thread blocked on some other thread which was
+            # doing the initialization; when they get the lock, they will
+            # find there is nothing left to do.
+            if is_initialized():
+                return
+            # It is important to prevent other threads from entering _lazy_init
+            # immediately, while we are still guaranteed to have the GIL, because some
+            # of the C calls we make below will release the GIL
+            if _is_in_bad_fork():
+                raise RuntimeError(
+                    "Cannot re-initialize CUDA in forked subprocess. To use CUDA with "
+                    "multiprocessing, you must use the 'spawn' start method"
+                )
+            if not hasattr(torch._C, "_cuda_getDeviceCount"):
+                raise AssertionError("Torch not compiled with CUDA enabled")
+            if _cudart is None:
+                raise AssertionError(
+                    "libcudart functions unavailable. It looks like you have a broken build?"
+                )
+            # This function throws if there's a driver initialization error, no GPUs
+            # are found or any other error occurs
+>           torch._C._cuda_init()
+E           RuntimeError: No CUDA GPUs are available
+
+../../miniconda3/envs/cachem/lib/python3.12/site-packages/torch/cuda/__init__.py:529: RuntimeError
+___ test_state_budget_includes_factor_pages_and_pending_source_dependencies ____
+
+    def test_state_budget_includes_factor_pages_and_pending_source_dependencies():
+>       manager, states, tree = fixture()
+                                ^^^^^^^^^
+
+main_lib/sglang/test/registered/unit/mem_cache/test_convreplay_factor_transition.py:279: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+main_lib/sglang/test/registered/unit/mem_cache/test_convreplay_factor_transition.py:134: in fixture
+    tree, allocator, tree_pool = tree_fixtures.build_fixture(
+main_lib/sglang/test/registered/unit/mem_cache/test_unified_radix_cache_unittest.py:293: in build_fixture
+    req_to_token_pool = HybridReqToTokenPool(
+main_lib/sglang/python/sglang/srt/mem_cache/memory_pool.py:1291: in __init__
+    self._init_mamba_pool(
+main_lib/sglang/python/sglang/srt/mem_cache/memory_pool.py:1487: in _init_mamba_pool
+    self.mamba_pool = self.mamba_pool_cls(
+main_lib/sglang/python/sglang/srt/mem_cache/memory_pool.py:778: in __init__
+    intermediate_ssm_state_cache = torch.zeros(
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+    def _lazy_init():
+        global _initialized, _queued_calls
+        if is_initialized() or hasattr(_tls, "is_initializing"):
+            return
+        with _initialization_lock:
+            # We be double-checked locking, boys!  This is OK because
+            # the above test was GIL protected anyway.  The inner test
+            # is for when a thread blocked on some other thread which was
+            # doing the initialization; when they get the lock, they will
+            # find there is nothing left to do.
+            if is_initialized():
+                return
+            # It is important to prevent other threads from entering _lazy_init
+            # immediately, while we are still guaranteed to have the GIL, because some
+            # of the C calls we make below will release the GIL
+            if _is_in_bad_fork():
+                raise RuntimeError(
+                    "Cannot re-initialize CUDA in forked subprocess. To use CUDA with "
+                    "multiprocessing, you must use the 'spawn' start method"
+                )
+            if not hasattr(torch._C, "_cuda_getDeviceCount"):
+                raise AssertionError("Torch not compiled with CUDA enabled")
+            if _cudart is None:
+                raise AssertionError(
+                    "libcudart functions unavailable. It looks like you have a broken build?"
+                )
+            # This function throws if there's a driver initialization error, no GPUs
+            # are found or any other error occurs
+>           torch._C._cuda_init()
+E           RuntimeError: No CUDA GPUs are available
+
+../../miniconda3/envs/cachem/lib/python3.12/site-packages/torch/cuda/__init__.py:529: RuntimeError
+_____ test_pressure_can_release_obsolete_factor_before_new_source_is_ready _____
+
+    def test_pressure_can_release_obsolete_factor_before_new_source_is_ready():
+>       manager, states, tree = fixture()
+                                ^^^^^^^^^
+
+main_lib/sglang/test/registered/unit/mem_cache/test_convreplay_factor_transition.py:301: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+main_lib/sglang/test/registered/unit/mem_cache/test_convreplay_factor_transition.py:134: in fixture
+    tree, allocator, tree_pool = tree_fixtures.build_fixture(
+main_lib/sglang/test/registered/unit/mem_cache/test_unified_radix_cache_unittest.py:293: in build_fixture
+    req_to_token_pool = HybridReqToTokenPool(
+main_lib/sglang/python/sglang/srt/mem_cache/memory_pool.py:1291: in __init__
+    self._init_mamba_pool(
+main_lib/sglang/python/sglang/srt/mem_cache/memory_pool.py:1487: in _init_mamba_pool
+    self.mamba_pool = self.mamba_pool_cls(
+main_lib/sglang/python/sglang/srt/mem_cache/memory_pool.py:778: in __init__
+    intermediate_ssm_state_cache = torch.zeros(
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+    def _lazy_init():
+        global _initialized, _queued_calls
+        if is_initialized() or hasattr(_tls, "is_initializing"):
+            return
+        with _initialization_lock:
+            # We be double-checked locking, boys!  This is OK because
+            # the above test was GIL protected anyway.  The inner test
+            # is for when a thread blocked on some other thread which was
+            # doing the initialization; when they get the lock, they will
+            # find there is nothing left to do.
+            if is_initialized():
+                return
+            # It is important to prevent other threads from entering _lazy_init
+            # immediately, while we are still guaranteed to have the GIL, because some
+            # of the C calls we make below will release the GIL
+            if _is_in_bad_fork():
+                raise RuntimeError(
+                    "Cannot re-initialize CUDA in forked subprocess. To use CUDA with "
+                    "multiprocessing, you must use the 'spawn' start method"
+                )
+            if not hasattr(torch._C, "_cuda_getDeviceCount"):
+                raise AssertionError("Torch not compiled with CUDA enabled")
+            if _cudart is None:
+                raise AssertionError(
+                    "libcudart functions unavailable. It looks like you have a broken build?"
+                )
+            # This function throws if there's a driver initialization error, no GPUs
+            # are found or any other error occurs
+>           torch._C._cuda_init()
+E           RuntimeError: No CUDA GPUs are available
+
+../../miniconda3/envs/cachem/lib/python3.12/site-packages/torch/cuda/__init__.py:529: RuntimeError
+_________ test_stale_graph_completion_does_not_touch_replacement_pages _________
+
+    def test_stale_graph_completion_does_not_touch_replacement_pages():
+>       manager, _, tree = fixture()
+                           ^^^^^^^^^
+
+main_lib/sglang/test/registered/unit/mem_cache/test_convreplay_factor_transition.py:319: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+main_lib/sglang/test/registered/unit/mem_cache/test_convreplay_factor_transition.py:134: in fixture
+    tree, allocator, tree_pool = tree_fixtures.build_fixture(
+main_lib/sglang/test/registered/unit/mem_cache/test_unified_radix_cache_unittest.py:293: in build_fixture
+    req_to_token_pool = HybridReqToTokenPool(
+main_lib/sglang/python/sglang/srt/mem_cache/memory_pool.py:1291: in __init__
+    self._init_mamba_pool(
+main_lib/sglang/python/sglang/srt/mem_cache/memory_pool.py:1487: in _init_mamba_pool
+    self.mamba_pool = self.mamba_pool_cls(
+main_lib/sglang/python/sglang/srt/mem_cache/memory_pool.py:778: in __init__
+    intermediate_ssm_state_cache = torch.zeros(
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+    def _lazy_init():
+        global _initialized, _queued_calls
+        if is_initialized() or hasattr(_tls, "is_initializing"):
+            return
+        with _initialization_lock:
+            # We be double-checked locking, boys!  This is OK because
+            # the above test was GIL protected anyway.  The inner test
+            # is for when a thread blocked on some other thread which was
+            # doing the initialization; when they get the lock, they will
+            # find there is nothing left to do.
+            if is_initialized():
+                return
+            # It is important to prevent other threads from entering _lazy_init
+            # immediately, while we are still guaranteed to have the GIL, because some
+            # of the C calls we make below will release the GIL
+            if _is_in_bad_fork():
+                raise RuntimeError(
+                    "Cannot re-initialize CUDA in forked subprocess. To use CUDA with "
+                    "multiprocessing, you must use the 'spawn' start method"
+                )
+            if not hasattr(torch._C, "_cuda_getDeviceCount"):
+                raise AssertionError("Torch not compiled with CUDA enabled")
+            if _cudart is None:
+                raise AssertionError(
+                    "libcudart functions unavailable. It looks like you have a broken build?"
+                )
+            # This function throws if there's a driver initialization error, no GPUs
+            # are found or any other error occurs
+>           torch._C._cuda_init()
+E           RuntimeError: No CUDA GPUs are available
+
+../../miniconda3/envs/cachem/lib/python3.12/site-packages/torch/cuda/__init__.py:529: RuntimeError
+_____________ test_publication_covers_existing_interior_tree_nodes _____________
+
+    def test_publication_covers_existing_interior_tree_nodes():
+>       manager, _, tree = fixture()
+                           ^^^^^^^^^
+
+main_lib/sglang/test/registered/unit/mem_cache/test_convreplay_factor_transition.py:341: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+main_lib/sglang/test/registered/unit/mem_cache/test_convreplay_factor_transition.py:134: in fixture
+    tree, allocator, tree_pool = tree_fixtures.build_fixture(
+main_lib/sglang/test/registered/unit/mem_cache/test_unified_radix_cache_unittest.py:293: in build_fixture
+    req_to_token_pool = HybridReqToTokenPool(
+main_lib/sglang/python/sglang/srt/mem_cache/memory_pool.py:1291: in __init__
+    self._init_mamba_pool(
+main_lib/sglang/python/sglang/srt/mem_cache/memory_pool.py:1487: in _init_mamba_pool
+    self.mamba_pool = self.mamba_pool_cls(
+main_lib/sglang/python/sglang/srt/mem_cache/memory_pool.py:778: in __init__
+    intermediate_ssm_state_cache = torch.zeros(
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+    def _lazy_init():
+        global _initialized, _queued_calls
+        if is_initialized() or hasattr(_tls, "is_initializing"):
+            return
+        with _initialization_lock:
+            # We be double-checked locking, boys!  This is OK because
+            # the above test was GIL protected anyway.  The inner test
+            # is for when a thread blocked on some other thread which was
+            # doing the initialization; when they get the lock, they will
+            # find there is nothing left to do.
+            if is_initialized():
+                return
+            # It is important to prevent other threads from entering _lazy_init
+            # immediately, while we are still guaranteed to have the GIL, because some
+            # of the C calls we make below will release the GIL
+            if _is_in_bad_fork():
+                raise RuntimeError(
+                    "Cannot re-initialize CUDA in forked subprocess. To use CUDA with "
+                    "multiprocessing, you must use the 'spawn' start method"
+                )
+            if not hasattr(torch._C, "_cuda_getDeviceCount"):
+                raise AssertionError("Torch not compiled with CUDA enabled")
+            if _cudart is None:
+                raise AssertionError(
+                    "libcudart functions unavailable. It looks like you have a broken build?"
+                )
+            # This function throws if there's a driver initialization error, no GPUs
+            # are found or any other error occurs
+>           torch._C._cuda_init()
+E           RuntimeError: No CUDA GPUs are available
+
+../../miniconda3/envs/cachem/lib/python3.12/site-packages/torch/cuda/__init__.py:529: RuntimeError
+____________ test_longer_replacement_waits_for_old_endpoint_readers ____________
+
+    def test_longer_replacement_waits_for_old_endpoint_readers():
+>       manager, _, tree = fixture()
+                           ^^^^^^^^^
+
+main_lib/sglang/test/registered/unit/mem_cache/test_convreplay_factor_transition.py:361: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+main_lib/sglang/test/registered/unit/mem_cache/test_convreplay_factor_transition.py:134: in fixture
+    tree, allocator, tree_pool = tree_fixtures.build_fixture(
+main_lib/sglang/test/registered/unit/mem_cache/test_unified_radix_cache_unittest.py:293: in build_fixture
+    req_to_token_pool = HybridReqToTokenPool(
+main_lib/sglang/python/sglang/srt/mem_cache/memory_pool.py:1291: in __init__
+    self._init_mamba_pool(
+main_lib/sglang/python/sglang/srt/mem_cache/memory_pool.py:1487: in _init_mamba_pool
+    self.mamba_pool = self.mamba_pool_cls(
+main_lib/sglang/python/sglang/srt/mem_cache/memory_pool.py:778: in __init__
+    intermediate_ssm_state_cache = torch.zeros(
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+    def _lazy_init():
+        global _initialized, _queued_calls
+        if is_initialized() or hasattr(_tls, "is_initializing"):
+            return
+        with _initialization_lock:
+            # We be double-checked locking, boys!  This is OK because
+            # the above test was GIL protected anyway.  The inner test
+            # is for when a thread blocked on some other thread which was
+            # doing the initialization; when they get the lock, they will
+            # find there is nothing left to do.
+            if is_initialized():
+                return
+            # It is important to prevent other threads from entering _lazy_init
+            # immediately, while we are still guaranteed to have the GIL, because some
+            # of the C calls we make below will release the GIL
+            if _is_in_bad_fork():
+                raise RuntimeError(
+                    "Cannot re-initialize CUDA in forked subprocess. To use CUDA with "
+                    "multiprocessing, you must use the 'spawn' start method"
+                )
+            if not hasattr(torch._C, "_cuda_getDeviceCount"):
+                raise AssertionError("Torch not compiled with CUDA enabled")
+            if _cudart is None:
+                raise AssertionError(
+                    "libcudart functions unavailable. It looks like you have a broken build?"
+                )
+            # This function throws if there's a driver initialization error, no GPUs
+            # are found or any other error occurs
+>           torch._C._cuda_init()
+E           RuntimeError: No CUDA GPUs are available
+
+../../miniconda3/envs/cachem/lib/python3.12/site-packages/torch/cuda/__init__.py:529: RuntimeError
+________ test_failed_restore_withdraws_binding_and_releases_after_lease ________
+
+    def test_failed_restore_withdraws_binding_and_releases_after_lease():
+>       manager, _, tree = fixture()
+                           ^^^^^^^^^
+
+main_lib/sglang/test/registered/unit/mem_cache/test_convreplay_factor_transition.py:383: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+main_lib/sglang/test/registered/unit/mem_cache/test_convreplay_factor_transition.py:134: in fixture
+    tree, allocator, tree_pool = tree_fixtures.build_fixture(
+main_lib/sglang/test/registered/unit/mem_cache/test_unified_radix_cache_unittest.py:293: in build_fixture
+    req_to_token_pool = HybridReqToTokenPool(
+main_lib/sglang/python/sglang/srt/mem_cache/memory_pool.py:1291: in __init__
+    self._init_mamba_pool(
+main_lib/sglang/python/sglang/srt/mem_cache/memory_pool.py:1487: in _init_mamba_pool
+    self.mamba_pool = self.mamba_pool_cls(
+main_lib/sglang/python/sglang/srt/mem_cache/memory_pool.py:778: in __init__
+    intermediate_ssm_state_cache = torch.zeros(
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+    def _lazy_init():
+        global _initialized, _queued_calls
+        if is_initialized() or hasattr(_tls, "is_initializing"):
+            return
+        with _initialization_lock:
+            # We be double-checked locking, boys!  This is OK because
+            # the above test was GIL protected anyway.  The inner test
+            # is for when a thread blocked on some other thread which was
+            # doing the initialization; when they get the lock, they will
+            # find there is nothing left to do.
+            if is_initialized():
+                return
+            # It is important to prevent other threads from entering _lazy_init
+            # immediately, while we are still guaranteed to have the GIL, because some
+            # of the C calls we make below will release the GIL
+            if _is_in_bad_fork():
+                raise RuntimeError(
+                    "Cannot re-initialize CUDA in forked subprocess. To use CUDA with "
+                    "multiprocessing, you must use the 'spawn' start method"
+                )
+            if not hasattr(torch._C, "_cuda_getDeviceCount"):
+                raise AssertionError("Torch not compiled with CUDA enabled")
+            if _cudart is None:
+                raise AssertionError(
+                    "libcudart functions unavailable. It looks like you have a broken build?"
+                )
+            # This function throws if there's a driver initialization error, no GPUs
+            # are found or any other error occurs
+>           torch._C._cuda_init()
+E           RuntimeError: No CUDA GPUs are available
+
+../../miniconda3/envs/cachem/lib/python3.12/site-packages/torch/cuda/__init__.py:529: RuntimeError
+_____ test_factor_capture_considers_shared_frontier_for_current_family_row _____
+
+    def test_factor_capture_considers_shared_frontier_for_current_family_row():
+>       manager, _, tree = fixture()
+                           ^^^^^^^^^
+
+main_lib/sglang/test/registered/unit/mem_cache/test_convreplay_factor_transition.py:400: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+main_lib/sglang/test/registered/unit/mem_cache/test_convreplay_factor_transition.py:134: in fixture
+    tree, allocator, tree_pool = tree_fixtures.build_fixture(
+main_lib/sglang/test/registered/unit/mem_cache/test_unified_radix_cache_unittest.py:293: in build_fixture
+    req_to_token_pool = HybridReqToTokenPool(
+main_lib/sglang/python/sglang/srt/mem_cache/memory_pool.py:1291: in __init__
+    self._init_mamba_pool(
+main_lib/sglang/python/sglang/srt/mem_cache/memory_pool.py:1487: in _init_mamba_pool
+    self.mamba_pool = self.mamba_pool_cls(
+main_lib/sglang/python/sglang/srt/mem_cache/memory_pool.py:778: in __init__
+    intermediate_ssm_state_cache = torch.zeros(
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+    def _lazy_init():
+        global _initialized, _queued_calls
+        if is_initialized() or hasattr(_tls, "is_initializing"):
+            return
+        with _initialization_lock:
+            # We be double-checked locking, boys!  This is OK because
+            # the above test was GIL protected anyway.  The inner test
+            # is for when a thread blocked on some other thread which was
+            # doing the initialization; when they get the lock, they will
+            # find there is nothing left to do.
+            if is_initialized():
+                return
+            # It is important to prevent other threads from entering _lazy_init
+            # immediately, while we are still guaranteed to have the GIL, because some
+            # of the C calls we make below will release the GIL
+            if _is_in_bad_fork():
+                raise RuntimeError(
+                    "Cannot re-initialize CUDA in forked subprocess. To use CUDA with "
+                    "multiprocessing, you must use the 'spawn' start method"
+                )
+            if not hasattr(torch._C, "_cuda_getDeviceCount"):
+                raise AssertionError("Torch not compiled with CUDA enabled")
+            if _cudart is None:
+                raise AssertionError(
+                    "libcudart functions unavailable. It looks like you have a broken build?"
+                )
+            # This function throws if there's a driver initialization error, no GPUs
+            # are found or any other error occurs
+>           torch._C._cuda_init()
+E           RuntimeError: No CUDA GPUs are available
+
+../../miniconda3/envs/cachem/lib/python3.12/site-packages/torch/cuda/__init__.py:529: RuntimeError
+_____ test_physical_state_lease_survives_retiring_factor_at_same_endpoint ______
+
+    def test_physical_state_lease_survives_retiring_factor_at_same_endpoint():
+>       manager, states, tree = fixture()
+                                ^^^^^^^^^
+
+main_lib/sglang/test/registered/unit/mem_cache/test_convreplay_factor_transition.py:424: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+main_lib/sglang/test/registered/unit/mem_cache/test_convreplay_factor_transition.py:134: in fixture
+    tree, allocator, tree_pool = tree_fixtures.build_fixture(
+main_lib/sglang/test/registered/unit/mem_cache/test_unified_radix_cache_unittest.py:293: in build_fixture
+    req_to_token_pool = HybridReqToTokenPool(
+main_lib/sglang/python/sglang/srt/mem_cache/memory_pool.py:1291: in __init__
+    self._init_mamba_pool(
+main_lib/sglang/python/sglang/srt/mem_cache/memory_pool.py:1487: in _init_mamba_pool
+    self.mamba_pool = self.mamba_pool_cls(
+main_lib/sglang/python/sglang/srt/mem_cache/memory_pool.py:778: in __init__
+    intermediate_ssm_state_cache = torch.zeros(
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+    def _lazy_init():
+        global _initialized, _queued_calls
+        if is_initialized() or hasattr(_tls, "is_initializing"):
+            return
+        with _initialization_lock:
+            # We be double-checked locking, boys!  This is OK because
+            # the above test was GIL protected anyway.  The inner test
+            # is for when a thread blocked on some other thread which was
+            # doing the initialization; when they get the lock, they will
+            # find there is nothing left to do.
+            if is_initialized():
+                return
+            # It is important to prevent other threads from entering _lazy_init
+            # immediately, while we are still guaranteed to have the GIL, because some
+            # of the C calls we make below will release the GIL
+            if _is_in_bad_fork():
+                raise RuntimeError(
+                    "Cannot re-initialize CUDA in forked subprocess. To use CUDA with "
+                    "multiprocessing, you must use the 'spawn' start method"
+                )
+            if not hasattr(torch._C, "_cuda_getDeviceCount"):
+                raise AssertionError("Torch not compiled with CUDA enabled")
+            if _cudart is None:
+                raise AssertionError(
+                    "libcudart functions unavailable. It looks like you have a broken build?"
+                )
+            # This function throws if there's a driver initialization error, no GPUs
+            # are found or any other error occurs
+>           torch._C._cuda_init()
+E           RuntimeError: No CUDA GPUs are available
+
+../../miniconda3/envs/cachem/lib/python3.12/site-packages/torch/cuda/__init__.py:529: RuntimeError
+=============================== warnings summary ===============================
+<frozen importlib._bootstrap>:488
+  <frozen importlib._bootstrap>:488: DeprecationWarning: builtin type SwigPyPacked has no __module__ attribute
+
+<frozen importlib._bootstrap>:488
+  <frozen importlib._bootstrap>:488: DeprecationWarning: builtin type SwigPyObject has no __module__ attribute
+
+../../miniconda3/envs/cachem/lib/python3.12/site-packages/torch/jit/_script.py:365: 14 warnings
+  /home/wuhang/miniconda3/envs/cachem/lib/python3.12/site-packages/torch/jit/_script.py:365: DeprecationWarning: `torch.jit.script_method` is deprecated. Please switch to `torch.compile` or `torch.export`.
+    warnings.warn(
+
+main_lib/sglang/python/sglang/srt/layers/quantization/awq/awq.py:52
+  /home/wuhang/wuhang/cachem_wh/main_lib/sglang/python/sglang/srt/layers/quantization/awq/awq.py:52: UserWarning: Only CUDA, HIP and XPU support AWQ currently.
+    warnings.warn(f"Only CUDA, HIP and XPU support AWQ currently.")
+
+main_lib/sglang/python/sglang/srt/layers/quantization/gguf.py:69
+  /home/wuhang/wuhang/cachem_wh/main_lib/sglang/python/sglang/srt/layers/quantization/gguf.py:69: UserWarning: Only CUDA, MUSA and NPU support GGUF quantization currently.
+    warnings.warn(f"Only CUDA, MUSA and NPU support GGUF quantization currently.")
+
+main_lib/sglang/python/sglang/kernels/ops/attention/fla/utils.py:233
+  /home/wuhang/wuhang/cachem_wh/main_lib/sglang/python/sglang/kernels/ops/attention/fla/utils.py:233: UserWarning: Triton is not supported on current platform, roll back to CPU.
+    warnings.warn(
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED main_lib/sglang/test/registered/unit/mem_cache/test_convreplay_plan_transition.py::test_real_tree_binding_retirement_and_reader_protection[False]
+FAILED main_lib/sglang/test/registered/unit/mem_cache/test_convreplay_plan_transition.py::test_real_tree_binding_retirement_and_reader_protection[True]
+FAILED main_lib/sglang/test/registered/unit/mem_cache/test_convreplay_factor_transition.py::test_payload_is_pending_until_full_kv_and_source_binding_exist
+FAILED main_lib/sglang/test/registered/unit/mem_cache/test_convreplay_factor_transition.py::test_plan_change_does_not_hide_old_factor_before_explicit_retirement
+FAILED main_lib/sglang/test/registered/unit/mem_cache/test_convreplay_factor_transition.py::test_prefix_reuse_detaches_split_nodes_and_drains_existing_readers
+FAILED main_lib/sglang/test/registered/unit/mem_cache/test_convreplay_factor_transition.py::test_source_kv_eviction_cascades_but_does_not_release_in_use_source
+FAILED main_lib/sglang/test/registered/unit/mem_cache/test_convreplay_factor_transition.py::test_state_budget_includes_factor_pages_and_pending_source_dependencies
+FAILED main_lib/sglang/test/registered/unit/mem_cache/test_convreplay_factor_transition.py::test_pressure_can_release_obsolete_factor_before_new_source_is_ready
+FAILED main_lib/sglang/test/registered/unit/mem_cache/test_convreplay_factor_transition.py::test_stale_graph_completion_does_not_touch_replacement_pages
+FAILED main_lib/sglang/test/registered/unit/mem_cache/test_convreplay_factor_transition.py::test_publication_covers_existing_interior_tree_nodes
+FAILED main_lib/sglang/test/registered/unit/mem_cache/test_convreplay_factor_transition.py::test_longer_replacement_waits_for_old_endpoint_readers
+FAILED main_lib/sglang/test/registered/unit/mem_cache/test_convreplay_factor_transition.py::test_failed_restore_withdraws_binding_and_releases_after_lease
+FAILED main_lib/sglang/test/registered/unit/mem_cache/test_convreplay_factor_transition.py::test_factor_capture_considers_shared_frontier_for_current_family_row
+FAILED main_lib/sglang/test/registered/unit/mem_cache/test_convreplay_factor_transition.py::test_physical_state_lease_survives_retiring_factor_at_same_endpoint
+14 failed, 60 passed, 19 warnings in 14.36s
+sys:1: DeprecationWarning: builtin type swigvarlink has no __module__ attribute

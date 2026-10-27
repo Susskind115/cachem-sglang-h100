@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="1" failures="0" skipped="0" tests="1" time="10.855" timestamp="2026-10-27T05:22:08.955289+00:00" hostname="master"><testcase classname="" name="registered.unit.mem_cache.test_convreplay_factor_transition" time="0.000"><error message="collection failure">main_lib/sglang/test/registered/unit/mem_cache/test_convreplay_factor_transition.py:39: in &lt;module&gt;
+    import test_unified_radix_cache_unittest as tree_fixtures
+&lt;frozen importlib._bootstrap&gt;:1360: in _find_and_load
+    ???
+&lt;frozen importlib._bootstrap&gt;:1331: in _find_and_load_unlocked
+    ???
+&lt;frozen importlib._bootstrap&gt;:935: in _load_unlocked
+    ???
+../../miniconda3/envs/cachem/lib/python3.12/site-packages/_pytest/assertion/rewrite.py:188: in exec_module
+    exec(co, module.__dict__)
+main_lib/sglang/test/registered/unit/mem_cache/test_unified_radix_cache_unittest.py:92: in &lt;module&gt;
+    from sglang.test.test_utils import CustomTestCase
+&lt;frozen importlib._bootstrap&gt;:1360: in _find_and_load
+    ???
+&lt;frozen importlib._bootstrap&gt;:1331: in _find_and_load_unlocked
+    ???
+&lt;frozen importlib._bootstrap&gt;:935: in _load_unlocked
+    ???
+../../miniconda3/envs/cachem/lib/python3.12/site-packages/_pytest/assertion/rewrite.py:188: in exec_module
+    exec(co, module.__dict__)
+main_lib/sglang/python/sglang/test/test_utils.py:250: in &lt;module&gt;
+    20000 + int(os.environ.get("CUDA_VISIBLE_DEVICES", "0")[0]) * 1000
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E   IndexError: string index out of range</error></testcase></testsuite></testsuites>

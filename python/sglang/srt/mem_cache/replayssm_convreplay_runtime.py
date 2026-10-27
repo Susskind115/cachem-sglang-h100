@@ -253,6 +253,15 @@ class ReplaySSMConvReplayRuntimeManager:
     def acquire_route_lease(
         self, request_id, group: str | None, endpoint: int
     ) -> bool:
+        """Dispatch owned Full Factor routes before the Runtime lease path."""
+        store = getattr(self, "_full_factor_store", None)
+        if store is not None and store.owns(group):
+            return store.acquire(request_id, group, endpoint)
+        return self._acquire_runtime_lease(request_id, group, endpoint)
+
+    def _acquire_runtime_lease(
+        self, request_id, group: str | None, endpoint: int
+    ) -> bool:
         if request_id in self._active_route_leases:
             return True
         route = self._route_key(group, endpoint)
@@ -291,6 +300,13 @@ class ReplaySSMConvReplayRuntimeManager:
         return True
 
     def release_route_lease(self, request_id) -> None:
+        """Release Full Factor readers before Runtime readers and transitions."""
+        store = getattr(self, "_full_factor_store", None)
+        if store is not None:
+            store.release(request_id)
+        return self._release_runtime_lease(request_id)
+
+    def _release_runtime_lease(self, request_id) -> None:
         lease = self._active_route_leases.pop(request_id, None)
         if lease is None:
             return

@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="3" failures="0" skipped="0" tests="3" time="0.322" timestamp="2026-10-27T05:29:57.732467+00:00" hostname="master"><testcase classname="" name="registered.unit.mem_cache.test_convreplay_plan_transition" time="0.000"><error message="collection failure">ImportError while importing test module '/home/wuhang/wuhang/cachem_wh/main_lib/sglang/test/registered/unit/mem_cache/test_convreplay_plan_transition.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+../../miniconda3/envs/cachem/lib/python3.12/importlib/__init__.py:90: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+main_lib/sglang/test/registered/unit/mem_cache/test_convreplay_plan_transition.py:10: in &lt;module&gt;
+    from sglang.srt.mem_cache.base_prefix_cache import (
+main_lib/sglang/python/sglang/__init__.py:37: in &lt;module&gt;
+    from sglang.srt.utils.hf_transformers_patches import apply_all as _apply_hf_patches
+main_lib/sglang/python/sglang/srt/utils/__init__.py:2: in &lt;module&gt;
+    from sglang.srt.utils.common import *
+main_lib/sglang/python/sglang/srt/utils/common.py:87: in &lt;module&gt;
+    import triton
+../../miniconda3/envs/cachem/lib/python3.12/site-packages/triton/__init__.py:22: in &lt;module&gt;
+    from .compiler import compile, CompilationError
+../../miniconda3/envs/cachem/lib/python3.12/site-packages/triton/compiler/__init__.py:1: in &lt;module&gt;
+    from .compiler import CompiledKernel, ASTSource, IRSource, compile, make_backend, LazyDict, get_cache_key, max_shared_mem
+../../miniconda3/envs/cachem/lib/python3.12/site-packages/triton/compiler/compiler.py:12: in &lt;module&gt;
+    from ..tools.disasm import get_sass
+../../miniconda3/envs/cachem/lib/python3.12/site-packages/triton/tools/__init__.py:1: in &lt;module&gt;
+    from triton._C.libtriton.linear_layout import LinearLayout
+E   ModuleNotFoundError: No module named 'triton._C.libtriton.linear_layout'; 'triton._C.libtriton' is not a package</error></testcase><testcase classname="" name="registered.unit.mem_cache.test_convreplay_factor_transition" time="0.000"><error message="collection failure">main_lib/sglang/test/registered/unit/mem_cache/test_convreplay_factor_transition.py:11: in &lt;module&gt;
+    from sglang.srt.mem_cache.base_prefix_cache import (
+&lt;frozen importlib._bootstrap&gt;:1360: in _find_and_load
+    ???
+&lt;frozen importlib._bootstrap&gt;:1322: in _find_and_load_unlocked
+    ???
+&lt;frozen importlib._bootstrap&gt;:1262: in _find_spec
+    ???
+&lt;frozen importlib._bootstrap_external&gt;:1532: in find_spec
+    ???
+&lt;frozen importlib._bootstrap_external&gt;:1501: in _get_spec
+    ???
+&lt;frozen importlib._bootstrap_external&gt;:1372: in __iter__
+    ???
+&lt;frozen importlib._bootstrap_external&gt;:1359: in _recalculate
+    ???
+&lt;frozen importlib._bootstrap_external&gt;:1355: in _get_parent_path
+    ???
+E   KeyError: 'sglang'</error></testcase><testcase classname="" name="registered.unit.mem_cache.test_convreplay_online_planner" time="0.000"><error message="collection failure">main_lib/sglang/test/registered/unit/mem_cache/test_convreplay_online_planner.py:7: in &lt;module&gt;
+    from sglang.srt.mem_cache.convreplay_online_planner import ConvReplayOnlinePlanner
+&lt;frozen importlib._bootstrap&gt;:1360: in _find_and_load
+    ???
+&lt;frozen importlib._bootstrap&gt;:1322: in _find_and_load_unlocked
+    ???
+&lt;frozen importlib._bootstrap&gt;:1262: in _find_spec
+    ???
+&lt;frozen importlib._bootstrap_external&gt;:1532: in find_spec
+    ???
+&lt;frozen importlib._bootstrap_external&gt;:1501: in _get_spec
+    ???
+&lt;frozen importlib._bootstrap_external&gt;:1372: in __iter__
+    ???
+&lt;frozen importlib._bootstrap_external&gt;:1359: in _recalculate
+    ???
+&lt;frozen importlib._bootstrap_external&gt;:1355: in _get_parent_path
+    ???
+E   KeyError: 'sglang'</error></testcase></testsuite></testsuites>

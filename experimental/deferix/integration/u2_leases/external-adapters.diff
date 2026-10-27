@@ -1,0 +1,45 @@
+--- a/codex_coding/src/v0.1.20.61/launch_full_factor.py
++++ b/codex_coding/src/v0.1.20.61/launch_full_factor.py
+@@ -16,8 +16,10 @@
+ )
+ from sglang.srt.model_executor import gdn_prefill_graph as gdn
+ 
+-if not hasattr(Runtime, "_prepare_state_capture_batch"):
+-    raise RuntimeError("Full Factor launcher requires the explicit core prepare entry")
++if not all(hasattr(Runtime, name) for name in (
++    "_prepare_state_capture_batch", "_acquire_runtime_lease", "_release_runtime_lease",
++)):
++    raise RuntimeError("Full Factor launcher requires explicit core prepare and lease entries")
+ 
+ STORE = None
+ SKIP_LEGACY_INSTALL = os.environ.get("FULL_FACTOR_SKIP_LEGACY_INSTALL") == "1"
+@@ -155,29 +157,6 @@
+ 
+ 
+ Runtime.invalidate_logical_span = invalidate
+-
+-acquire_original = Runtime.acquire_route_lease
+-
+-
+-def acquire(runtime, rid, group, endpoint):
+-    return (
+-        STORE.acquire(rid, group, endpoint)
+-        if STORE.owns(group)
+-        else acquire_original(runtime, rid, group, endpoint)
+-    )
+-
+-
+-Runtime.acquire_route_lease = acquire
+-
+-release_original = Runtime.release_route_lease
+-
+-
+-def release(runtime, rid):
+-    STORE.release(rid)
+-    return release_original(runtime, rid)
+-
+-
+-Runtime.release_route_lease = release
+ 
+ restore_original = Runtime.restore
+ 
