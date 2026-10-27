@@ -1,8 +1,9 @@
 # U1: explicit Full Factor prepare entry
 
-Status: local CPU validation passed; E1 original-load serving validation pending.
-The accepted pre-rebind baseline is unchanged. This is a structural change, not
-a performance optimization or full-runtime equivalence certification.
+Status: E1 completed and accepted by the user for continued integration on
+2026-10-27; see `e1_user_acceptance.json` for retained limitations. The immutable
+pre-rebind baseline remains available. This is a structural change, not a
+performance optimization or full-runtime equivalence certification.
 
 The core Runtime now invokes its unchanged State preparation body and then its
 attached Full Factor store. The external constructor binds the existing store
@@ -50,5 +51,6 @@ performance test. One disabled no-hash native-tree test has a pre-existing
 descriptor keyword incompatibility, reproduced with the frozen State entry; it
 is retained in the report and not fixed as part of U1.
 
-Review `validation.json`, the JUnit results and `pressure_differential.txt` before
-E1. No GPU serving or TTFT measurement has been performed for this candidate.
+`validation.json`, the JUnit results and `pressure_differential.txt` preserve the
+initial local-only acceptance. Later E1 evidence is linked in
+`e1_user_acceptance.json`; it does not certify numerical accuracy or stable speedup.

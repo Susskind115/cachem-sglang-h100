@@ -1,0 +1,18 @@
+{
+  "unit": "U1 prepare integration",
+  "accepted_for_continued_integration_by_user": true,
+  "user_instruction": "这个结果应该是没问题的。那么请你开始按这样的模式，推进U2",
+  "date": "2026-10-27",
+  "candidate_commit": "87d96fc5a14e8e05a97cbc4cad665668f3a63f53",
+  "experiment": "codex_coding/results/v0.1.20.66/e1_prepare_20261027_gpu0_3_r3",
+  "tp": 4,
+  "gpus": [0, 1, 2, 3],
+  "baseline_mean_ttft_ms": 101.64449327963997,
+  "candidate_mean_ttft_ms": 99.49011640326881,
+  "known_output_difference": "life_state_36: [198] vs [248046]; same RID/token pair as the deferred 2026-10-23 finding",
+  "cache_timing_difference": "life_state_19: 5184 vs 4928; batching, inventory and async consumption windows differ",
+  "precision_certified": false,
+  "stable_speedup_claim": false,
+  "candidate_continuous_gpu_isolation_certified": false,
+  "next_step": "U2 local validation; E2 serving validation after U2-U4"
+}
