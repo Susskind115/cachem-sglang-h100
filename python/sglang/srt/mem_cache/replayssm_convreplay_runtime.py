@@ -329,6 +329,34 @@ class ReplaySSMConvReplayRuntimeManager:
     def register_tree_spans_for_request(
         self, tree_cache, request, token_ids, *, insert_result=None
     ) -> None:
+        self._register_runtime_tree_spans(
+            tree_cache, request, token_ids, insert_result=insert_result
+        )
+        store = getattr(self, "_full_factor_store", None)
+        if store is not None and not getattr(
+            store, "requires_native_insert_result", False
+        ):
+            store.publish(tree_cache, request, token_ids)
+
+    def on_full_factor_insert_result(self, tree_cache, request, token_ids, result):
+        store = getattr(self, "_full_factor_store", None)
+        if (
+            store is not None
+            and store.runtime is self
+            and getattr(store, "requires_native_insert_result", False)
+        ):
+            store.publish_from_insert(tree_cache, request, token_ids, result)
+
+    def on_full_factor_node_split(self, new_parent, child):
+        store = getattr(self, "_full_factor_store", None)
+        if store is not None and store.runtime is self:
+            on_split = getattr(store, "on_node_split", None)
+            if on_split is not None:
+                on_split(new_parent, child)
+
+    def _register_runtime_tree_spans(
+        self, tree_cache, request, token_ids, *, insert_result=None
+    ) -> None:
         custom = getattr(request.sampling_params, "custom_params", None)
         if not isinstance(custom, dict):
             return
@@ -1806,6 +1834,14 @@ class ReplaySSMConvReplayRuntimeManager:
         self._state_prefix_targets.pop(ticket.route, None)
 
     def finish_state_installs(self, request_id):
+        result = self._finish_runtime_state_installs(request_id)
+        store = getattr(self, "_full_factor_store", None)
+        finish = getattr(store, "finish", None)
+        if finish is not None:
+            finish(request_id)
+        return result
+
+    def _finish_runtime_state_installs(self, request_id):
         """Cancel unpublished work after the request's last tree insertion."""
         if self._factor_transition is not None:
             self._factor_transition.cancel_owner(request_id)
@@ -2744,6 +2780,12 @@ class ReplaySSMConvReplayRuntimeManager:
         return True
 
     def reset_runtime_state(self) -> None:
+        self._reset_runtime_state()
+        store = getattr(self, "_full_factor_store", None)
+        if store is not None:
+            store.clear()
+
+    def _reset_runtime_state(self) -> None:
         """Drop idle ConvReplay objects when the backing prefix cache is flushed.
 
         A cache flush removes radix-owned Full-KV dependencies.  Leaving READY

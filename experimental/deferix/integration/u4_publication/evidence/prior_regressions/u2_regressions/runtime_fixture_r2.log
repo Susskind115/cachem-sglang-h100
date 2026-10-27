@@ -1,0 +1,24 @@
+W1027 05:56:15.599000 2050251 site-packages/torch/utils/_pytree.py:630] <enum 'KernelPreference'> is an Enum subclass and is now natively supported by torch.compile as an opaque value type. Calling register_constant() on Enum subclasses is deprecated and will be an error in a future release.
+W1027 05:56:15.620000 2050251 site-packages/torch/utils/_pytree.py:630] <enum 'ScaleCalculationMode'> is an Enum subclass and is now natively supported by torch.compile as an opaque value type. Calling register_constant() on Enum subclasses is deprecated and will be an error in a future release.
+/home/wuhang/wuhang/cachem_wh/main_lib/sglang/python/sglang/kernels/ops/attention/fla/utils.py:233: UserWarning: Triton is not supported on current platform, roll back to CPU.
+  warnings.warn(
+/home/wuhang/wuhang/cachem_wh/main_lib/sglang/python/sglang/srt/layers/quantization/awq/awq.py:52: UserWarning: Only CUDA, HIP and XPU support AWQ currently.
+  warnings.warn(f"Only CUDA, HIP and XPU support AWQ currently.")
+/home/wuhang/wuhang/cachem_wh/main_lib/sglang/python/sglang/srt/layers/quantization/gguf.py:69: UserWarning: Only CUDA, MUSA and NPU support GGUF quantization currently.
+  warnings.warn(f"Only CUDA, MUSA and NPU support GGUF quantization currently.")
+W1027 05:56:17.994000 2050251 site-packages/torch/utils/cpp_extension.py:178] No CUDA runtime is found, using CUDA_HOME='/usr/local/cuda'
+........................................................................ [ 97%]
+..                                                                       [100%]/home/wuhang/miniconda3/envs/cachem/lib/python3.12/unittest/mock.py:1965: DeprecationWarning: builtin type swigvarlink has no __module__ attribute
+  in_dict.clear()
+
+=============================== warnings summary ===============================
+../../miniconda3/envs/cachem/lib/python3.12/site-packages/_pytest/config/__init__.py:1345
+  /home/wuhang/miniconda3/envs/cachem/lib/python3.12/site-packages/_pytest/config/__init__.py:1345: PytestAssertRewriteWarning: Module already imported so cannot be rewritten; anyio
+    self._mark_plugins_for_rewrite(hook, disable_autoload)
+
+main_lib/sglang/python/sglang/kernels/ops/attention/fla/utils.py:233
+  /home/wuhang/wuhang/cachem_wh/main_lib/sglang/python/sglang/kernels/ops/attention/fla/utils.py:233: UserWarning: Triton is not supported on current platform, roll back to CPU.
+    warnings.warn(
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+74 passed, 2 warnings in 1.11s

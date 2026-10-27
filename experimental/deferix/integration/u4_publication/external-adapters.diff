@@ -1,0 +1,128 @@
+--- a/codex_coding/src/v0.1.20.61/launch_full_factor.py
++++ b/codex_coding/src/v0.1.20.61/launch_full_factor.py
+@@ -17,8 +17,9 @@
+ if not all(hasattr(Runtime, name) for name in (
+     "_prepare_state_capture_batch", "_acquire_runtime_lease", "_release_runtime_lease",
+     "_restore_runtime_batch",
++    "_register_runtime_tree_spans", "_finish_runtime_state_installs", "_reset_runtime_state",
+ )):
+-    raise RuntimeError("Full Factor launcher requires explicit core prepare, lease and restore entries")
++    raise RuntimeError("Full Factor launcher requires explicit core lifecycle entries U1-U4")
+ 
+ STORE = None
+ SKIP_LEGACY_INSTALL = os.environ.get("FULL_FACTOR_SKIP_LEGACY_INSTALL") == "1"
+@@ -107,17 +108,6 @@
+ 
+ linear_attn.RadixLinearAttention.forward = linear
+ 
+-publish_original = Runtime.register_tree_spans_for_request
+-
+-
+-def publish(runtime, tree, req, tokens):
+-    publish_original(runtime, tree, req, tokens)
+-    if not getattr(STORE, "requires_native_insert_result", False):
+-        STORE.publish(tree, req, tokens)
+-
+-
+-Runtime.register_tree_spans_for_request = publish
+-
+ has_original = Runtime.has_logical_span
+ 
+ 
+@@ -156,16 +146,6 @@
+ 
+ 
+ Runtime.invalidate_logical_span = invalidate
+-
+-clear_original = Runtime.reset_runtime_state
+-
+-
+-def clear(runtime):
+-    clear_original(runtime)
+-    STORE.clear()
+-
+-
+-Runtime.reset_runtime_state = clear
+ 
+ snapshot_original = hooks.snapshot
+ 
+--- a/codex_coding/src/v0.1.20.61/launch_online_lifecycle.py
++++ b/codex_coding/src/v0.1.20.61/launch_online_lifecycle.py
+@@ -175,7 +175,15 @@
+     ("register_tree_spans_for_request","tree_bind"), ("finish_state_installs","finish_installs"),
+     ("release_route_lease","release_lease"),
+ ):
+-    annotate(Runtime,method,name)
++    # Keep historical State/Runtime spans inside the explicit Factor dispatch.
++    state_method = {
++        "prepare_state_only_batch": "_prepare_state_capture_batch",
++        "restore": "_restore_runtime_batch",
++        "register_tree_spans_for_request": "_register_runtime_tree_spans",
++        "finish_state_installs": "_finish_runtime_state_installs",
++        "release_route_lease": "_release_runtime_lease",
++    }.get(method, method)
++    annotate(Runtime, state_method if hasattr(Runtime, state_method) else method, name)
+ annotate(ModelRunner,"forward","forward",lambda a,k:rids_of(a[1]),batch_detail)
+ annotate(GDNPrefillGraphMetadata,"fill","gdn_metadata")
+ annotate(FlashInferAttnBackend,"init_forward_metadata_out_graph","fa_metadata")
+--- a/codex_coding/src/v0.1.20.62/launch_toolmind_paged_full.py
++++ b/codex_coding/src/v0.1.20.62/launch_toolmind_paged_full.py
+@@ -37,15 +37,6 @@
+     else:
+         raise ValueError("Unknown Full Factor reclaim mode")
+     import launch_chunk_prefill_planner as configured
+-
+-    original_finish = full.Runtime.finish_state_installs
+-
+-    def finish(runtime, request_id):
+-        result = original_finish(runtime, request_id)
+-        full.STORE.finish(request_id)
+-        return result
+-
+-    full.Runtime.finish_state_installs = finish
+ 
+ import launch_quality_full_baseline as budget
+ 
+--- a/codex_coding/src/v0.1.20.62/launch_tree_factor.py
++++ b/codex_coding/src/v0.1.20.62/launch_tree_factor.py
+@@ -7,15 +7,6 @@
+ 
+ if not base.IS_FULL or os.environ.get("FULL_FACTOR_RECLAIM_MODE") != "tree":
+     raise ValueError("Tree Factor launcher requires the tree policy")
+-
+-
+-def split(runtime, new_parent, child):
+-    store = base.full.STORE
+-    if store is not None and store.runtime is runtime:
+-        store.on_node_split(new_parent, child)
+-
+-
+-base.full.Runtime.on_full_factor_node_split = split
+ 
+ 
+ if __name__ == "__main__":
+--- a/codex_coding/src/v0.1.20.65/launch_native_information_reuse.py
++++ b/codex_coding/src/v0.1.20.65/launch_native_information_reuse.py
+@@ -56,7 +56,7 @@
+ 
+     features = parse_features(options.native_information_features)
+     full = entry.base.full
+-    if full.STORE is not None or hasattr(full.Runtime, "on_full_factor_insert_result"):
++    if full.STORE is not None:
+         raise ValueError("Select native information reuse before runtime construction")
+     NativeInformationFullFactorCache.default_information_features = features
+     full.FullFactorCache = NativeInformationFullFactorCache
+@@ -67,13 +67,6 @@
+             if store is not None and store.runtime is runtime:
+                 store.observe_match(tree, request, result)
+         full.Runtime.on_full_factor_request_match = matched
+-
+-    if "publish" in features:
+-        def inserted(runtime, tree, request, tokens, result):
+-            store = full.STORE
+-            if store is not None and store.runtime is runtime:
+-                store.publish_from_insert(tree, request, tokens, result)
+-        full.Runtime.on_full_factor_insert_result = inserted
+ 
+     original = entry.base.budget.accounting.memory_snapshot
+ 
