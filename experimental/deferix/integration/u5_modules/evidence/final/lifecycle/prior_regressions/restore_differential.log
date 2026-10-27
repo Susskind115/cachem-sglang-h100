@@ -1,0 +1,27 @@
+.............                      [100%]
+=============================== warnings summary ===============================
+codex_coding/src/v0.1.20.66/test_restore_runtime_differential.py::RestoreRuntimeDifferential::test_original_runtime_body_preserved
+  <frozen importlib._bootstrap>:488: DeprecationWarning: builtin type SwigPyPacked has no __module__ attribute
+
+codex_coding/src/v0.1.20.66/test_restore_runtime_differential.py::RestoreRuntimeDifferential::test_original_runtime_body_preserved
+  <frozen importlib._bootstrap>:488: DeprecationWarning: builtin type SwigPyObject has no __module__ attribute
+
+codex_coding/src/v0.1.20.66/test_restore_runtime_differential.py: 14 warnings
+  /home/wuhang/miniconda3/envs/cachem/lib/python3.12/site-packages/torch/jit/_script.py:365: DeprecationWarning: `torch.jit.script_method` is deprecated. Please switch to `torch.compile` or `torch.export`.
+    warnings.warn(
+
+codex_coding/src/v0.1.20.66/test_restore_runtime_differential.py::RestoreRuntimeDifferential::test_original_runtime_body_preserved
+  /home/wuhang/wuhang/cachem_wh/main_lib/sglang/python/sglang/srt/layers/quantization/awq/awq.py:52: UserWarning: Only CUDA, HIP and XPU support AWQ currently.
+    warnings.warn(f"Only CUDA, HIP and XPU support AWQ currently.")
+
+codex_coding/src/v0.1.20.66/test_restore_runtime_differential.py::RestoreRuntimeDifferential::test_original_runtime_body_preserved
+  /home/wuhang/wuhang/cachem_wh/main_lib/sglang/python/sglang/srt/layers/quantization/gguf.py:69: UserWarning: Only CUDA, MUSA and NPU support GGUF quantization currently.
+    warnings.warn(f"Only CUDA, MUSA and NPU support GGUF quantization currently.")
+
+codex_coding/src/v0.1.20.66/test_restore_runtime_differential.py::RestoreRuntimeDifferential::test_original_runtime_body_preserved
+  /home/wuhang/wuhang/cachem_wh/main_lib/sglang/python/sglang/kernels/ops/attention/fla/utils.py:233: UserWarning: Triton is not supported on current platform, roll back to CPU.
+    warnings.warn(
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+13 passed, 19 warnings, 38 subtests passed in 11.06s
+sys:1: DeprecationWarning: builtin type swigvarlink has no __module__ attribute

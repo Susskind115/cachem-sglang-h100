@@ -1,0 +1,456 @@
+....................................................... [ 25%]
+...............................FFF.FF.FF.FF.F..F..F [ 48%]
+FFFF........................................................ [ 75%]
+.........................................F...........                                      [100%]
+=================================== FAILURES ===================================
+_ TreeFactorFactsTests.test_canonical_edge_uses_receipt_int_objects_without_key_iteration _
+
+self = <test_tree_factor_facts.TreeFactorFactsTests testMethod=test_canonical_edge_uses_receipt_int_objects_without_key_iteration>
+
+    def test_canonical_edge_uses_receipt_int_objects_without_key_iteration(self):
+        _, record, _, _ = self.fixture.cold(tokens=tuple(range(10000, 14096)))
+        with patch.object(fixtures.RadixKey, "__iter__",
+                          side_effect=AssertionError("reboxed canonical key")):
+            facts = self.build()
+        edge = facts._edges[facts._records[id(record)].edge]
+        self.assertIs(edge.tokens, record.tokens)
+        self.assertTrue(all(actual is expected for actual, expected
+                            in zip(edge.tokens, record.tokens)))
+>       self.assertEqual(facts.prefix_identity(record.tokens, len(record.tokens)),
+                         identity(record.tokens))
+E       AssertionError: 'sha256:7529eefb1661211773b2110746309da3e47c41a90779ec59c66c1809ff62b60a' != 'sha256:dc8bcbda25ae3c2f5889097f1ab854ebc4252212851136d21ee4ed3d212cad0c'
+E       - sha256:7529eefb1661211773b2110746309da3e47c41a90779ec59c66c1809ff62b60a
+E       + sha256:dc8bcbda25ae3c2f5889097f1ab854ebc4252212851136d21ee4ed3d212cad0c
+
+codex_coding/src/v0.1.20.62/test_tree_factor_facts.py:331: AssertionError
+________ TreeFactorFactsTests.test_empty_store_root_and_unknown_records ________
+
+self = <test_tree_factor_facts.TreeFactorFactsTests testMethod=test_empty_store_root_and_unknown_records>
+
+    def test_empty_store_root_and_unknown_records(self):
+        facts = self.build()
+        root = self.tree.tree_core.root_node
+        self.assertEqual(facts.matching_lengths((), ()), ())
+        self.assertEqual(facts.matching_lengths((1,), ()), ())
+        self.assertIsNone(facts.prefix_identity((), 0))
+        unknown = Record("unknown", (), (), 1, valid=True)
+        self.assertIsNone(facts.valid_record(unknown))
+        self.assertIsNone(facts.matching_lengths((1,), (unknown,)))
+        self.assertIsNone(facts.valid_record(root))
+        # Root FULL does not participate in legacy _path validity.
+        self.fixture.cold()
+        root.component_data[ComponentType.FULL].value = None
+>       self.assert_differential(self.build(), ((), tuple(range(64))))
+
+codex_coding/src/v0.1.20.62/test_tree_factor_facts.py:91: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+codex_coding/src/v0.1.20.62/test_tree_factor_facts.py:73: in assert_differential
+    self.assertEqual(actual, identity(prefix[:position]))
+E   AssertionError: 'sha256:fea7b32778ecbdd7adee1941e98c89cf96bbc762f5f1beb0be24e36a456fbbc5' != 'sha256:7a4644928f3a08db905254fd7e5e53ef19a46d932a2ecd372b45462413a82619'
+E   - sha256:fea7b32778ecbdd7adee1941e98c89cf96bbc762f5f1beb0be24e36a456fbbc5
+E   + sha256:7a4644928f3a08db905254fd7e5e53ef19a46d932a2ecd372b45462413a82619
+_ TreeFactorFactsTests.test_endpoint_identity_only_reads_candidates_at_position _
+
+self = <test_tree_factor_facts.TreeFactorFactsTests testMethod=test_endpoint_identity_only_reads_candidates_at_position>
+
+    def test_endpoint_identity_only_reads_candidates_at_position(self):
+        case = self.fork()
+        facts = self.build()
+        scan = Mock(side_effect=AssertionError("scanned records"))
+        candidates = {stop: rows if stop == 80 else (object(),)
+                      for stop, rows in facts._records_by_stop.items()}
+        guarded = replace(facts, _records=SimpleNamespace(values=scan),
+                          _records_by_stop=candidates)
+        expected = identity(case.a_tokens)
+>       self.assertEqual(guarded.prefix_identity(case.a_tokens, 80), expected)
+E       AssertionError: 'sha256:bd4afa54cbf5713176c09d62e78f5333953fad6545573a4d0047c5deca6145c8' != 'sha256:c8160ed519660b7bddbf8682689a71f98218ec61d4cede930102ab58ff45e061'
+E       - sha256:bd4afa54cbf5713176c09d62e78f5333953fad6545573a4d0047c5deca6145c8
+E       + sha256:c8160ed519660b7bddbf8682689a71f98218ec61d4cede930102ab58ff45e061
+
+codex_coding/src/v0.1.20.62/test_tree_factor_facts.py:307: AssertionError
+_ TreeFactorFactsTests.test_fake_store_unindexed_record_and_pending_are_unsupported _
+
+self = <test_tree_factor_facts.TreeFactorFactsTests testMethod=test_fake_store_unindexed_record_and_pending_are_unsupported>
+
+    def test_fake_store_unindexed_record_and_pending_are_unsupported(self):
+        self.assertIsNone(build_tree_factor_facts(None))
+        self.assertIsNone(build_tree_factor_facts(SimpleNamespace(records={}, _node_records={})))
+        case = self.fork()
+        self.cache.records.pop(case.a.group)
+        self.assertIsNone(build_tree_factor_facts(self.cache))
+        self.cache.records[case.a.group] = case.a
+        pending = Record("pending", case.a_tokens, range(80), 100, valid=False)
+        self.cache.records[pending.group] = pending
+        facts = self.build()
+        self.assertIsNone(facts.valid_record(pending))
+>       self.assert_differential(facts, (case.a_tokens,))
+
+codex_coding/src/v0.1.20.62/test_tree_factor_facts.py:519: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+codex_coding/src/v0.1.20.62/test_tree_factor_facts.py:73: in assert_differential
+    self.assertEqual(actual, identity(prefix[:position]))
+E   AssertionError: 'sha256:1e767793061af18bb39b3d8d931b564ddcdbce13d47c4c542fe8cbbf32df9aff' != 'sha256:3a769b546b52d0c3f05c1e24bbe23ca0cdfe2817022881ea5eae861b454f8e2d'
+E   - sha256:1e767793061af18bb39b3d8d931b564ddcdbce13d47c4c542fe8cbbf32df9aff
+E   + sha256:3a769b546b52d0c3f05c1e24bbe23ca0cdfe2817022881ea5eae861b454f8e2d
+_ TreeFactorFactsTests.test_full_holes_rebuild_even_with_same_ownership_version _
+
+self = <test_tree_factor_facts.TreeFactorFactsTests testMethod=test_full_holes_rebuild_even_with_same_ownership_version>
+
+    def test_full_holes_rebuild_even_with_same_ownership_version(self):
+        case = self.fork()
+        first = self.build()
+        version = self.cache._ownership_version
+        full = case.parent.component_data[ComponentType.FULL]
+        saved = full.value
+        full.value = None
+        second = self.build()
+        self.assertEqual(second.static_cache_hits, len(self.cache._node_records))
+        self.assertEqual(self.cache._ownership_version, version)
+        self.assertEqual(first.ownership_version, second.ownership_version)
+        self.assertTrue(first.valid_record(case.a))
+        self.assertFalse(second.valid_record(case.a))
+        self.assertFalse(second.valid_record(case.b))
+>       self.assert_differential(second, (case.a_tokens, case.b_tokens))
+
+codex_coding/src/v0.1.20.62/test_tree_factor_facts.py:389: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+codex_coding/src/v0.1.20.62/test_tree_factor_facts.py:73: in assert_differential
+    self.assertEqual(actual, identity(prefix[:position]))
+E   AssertionError: 'sha256:1e767793061af18bb39b3d8d931b564ddcdbce13d47c4c542fe8cbbf32df9aff' != 'sha256:3a769b546b52d0c3f05c1e24bbe23ca0cdfe2817022881ea5eae861b454f8e2d'
+E   - sha256:1e767793061af18bb39b3d8d931b564ddcdbce13d47c4c542fe8cbbf32df9aff
+E   + sha256:3a769b546b52d0c3f05c1e24bbe23ca0cdfe2817022881ea5eae861b454f8e2d
+__ TreeFactorFactsTests.test_leaf_hole_and_invalid_or_missing_factor_ancestor __
+
+self = <test_tree_factor_facts.TreeFactorFactsTests testMethod=test_leaf_hole_and_invalid_or_missing_factor_ancestor>
+
+    def test_leaf_hole_and_invalid_or_missing_factor_ancestor(self):
+        case = self.fork()
+        case.a_leaf.component_data[ComponentType.FULL].value = None
+        facts = self.build()
+        self.assertFalse(facts.valid_record(case.a))
+        self.assertTrue(facts.valid_record(case.b))
+>       self.assert_differential(facts, (case.a_tokens, case.b_tokens))
+
+codex_coding/src/v0.1.20.62/test_tree_factor_facts.py:401: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+codex_coding/src/v0.1.20.62/test_tree_factor_facts.py:73: in assert_differential
+    self.assertEqual(actual, identity(prefix[:position]))
+E   AssertionError: 'sha256:1e767793061af18bb39b3d8d931b564ddcdbce13d47c4c542fe8cbbf32df9aff' != 'sha256:3a769b546b52d0c3f05c1e24bbe23ca0cdfe2817022881ea5eae861b454f8e2d'
+E   - sha256:1e767793061af18bb39b3d8d931b564ddcdbce13d47c4c542fe8cbbf32df9aff
+E   + sha256:3a769b546b52d0c3f05c1e24bbe23ca0cdfe2817022881ea5eae861b454f8e2d
+____ TreeFactorFactsTests.test_long_edge_full_partial_and_interior_mismatch ____
+
+self = <test_tree_factor_facts.TreeFactorFactsTests testMethod=test_long_edge_full_partial_and_interior_mismatch>
+
+    def test_long_edge_full_partial_and_interior_mismatch(self):
+        tokens = tuple(range(4096))
+        req, record, _, _ = self.fixture.cold(tokens=tokens)
+        self.cache.finish(req.rid)
+        facts = self.build()
+        prefixes = (tokens, tokens[:2049], tokens + (12345,),
+                    (100000,) + tokens[1:], tokens[:3073] + (100000,) + tokens[3074:])
+>       self.assert_differential(facts, prefixes)
+
+codex_coding/src/v0.1.20.62/test_tree_factor_facts.py:464: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+codex_coding/src/v0.1.20.62/test_tree_factor_facts.py:73: in assert_differential
+    self.assertEqual(actual, identity(prefix[:position]))
+E   AssertionError: 'sha256:6b0751ba5e64fc9c13ddfb44778fa7d6a1f7d7aa9d6a5e38a1f0a1502c3fb9e3' != 'sha256:b83e23eb1db808bf694ae4894d62b50c9840bcd869ba7ac2456f40ddf0530bf3'
+E   - sha256:6b0751ba5e64fc9c13ddfb44778fa7d6a1f7d7aa9d6a5e38a1f0a1502c3fb9e3
+E   + sha256:b83e23eb1db808bf694ae4894d62b50c9840bcd869ba7ac2456f40ddf0530bf3
+_ TreeFactorFactsTests.test_missing_key_receipt_and_replaced_key_revalidate_content _
+
+self = <test_tree_factor_facts.TreeFactorFactsTests testMethod=test_missing_key_receipt_and_replaced_key_revalidate_content>
+
+    def test_missing_key_receipt_and_replaced_key_revalidate_content(self):
+        _, record, child, _ = self.fixture.cold(tokens=tuple(range(10000, 10064)))
+        old = self.build()
+        original_key = record._tree_edge_key
+        original_iter = fixtures.RadixKey.__iter__
+        del record._tree_edge_key
+        with patch.object(fixtures.RadixKey, "__iter__", autospec=True,
+                          side_effect=original_iter) as walk:
+            facts = self.build()
+        walk.assert_called_once_with(original_key)
+>       self.assert_differential(facts, (record.tokens,))
+
+codex_coding/src/v0.1.20.62/test_tree_factor_facts.py:346: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+codex_coding/src/v0.1.20.62/test_tree_factor_facts.py:73: in assert_differential
+    self.assertEqual(actual, identity(prefix[:position]))
+E   AssertionError: 'sha256:1d507b9c18c72f3bce37cd7c49ce357930aedd14fff365985fa4204d78ce4a9f' != 'sha256:caecc25cca780fd2fa10588ce2ee2a8ba6fa6afad9f61703db68840f29421be1'
+E   - sha256:1d507b9c18c72f3bce37cd7c49ce357930aedd14fff365985fa4204d78ce4a9f
+E   + sha256:caecc25cca780fd2fa10588ce2ee2a8ba6fa6afad9f61703db68840f29421be1
+____ TreeFactorFactsTests.test_namespaced_tree_and_mixed_namespace_fallback ____
+
+self = <test_tree_factor_facts.TreeFactorFactsTests testMethod=test_namespaced_tree_and_mixed_namespace_fallback>
+
+    def test_namespaced_tree_and_mixed_namespace_fallback(self):
+        req, record, _, _ = self.fixture.cold(namespace="salt")
+        self.cache.finish(req.rid)
+        facts = self.build()
+        self.assertEqual(facts.namespace, "salt")
+>       self.assert_differential(facts, (record.tokens, record.tokens[:11]))
+
+codex_coding/src/v0.1.20.62/test_tree_factor_facts.py:471: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+codex_coding/src/v0.1.20.62/test_tree_factor_facts.py:73: in assert_differential
+    self.assertEqual(actual, identity(prefix[:position]))
+E   AssertionError: 'sha256:fea7b32778ecbdd7adee1941e98c89cf96bbc762f5f1beb0be24e36a456fbbc5' != 'sha256:7a4644928f3a08db905254fd7e5e53ef19a46d932a2ecd372b45462413a82619'
+E   - sha256:fea7b32778ecbdd7adee1941e98c89cf96bbc762f5f1beb0be24e36a456fbbc5
+E   + sha256:7a4644928f3a08db905254fd7e5e53ef19a46d932a2ecd372b45462413a82619
+_ TreeFactorFactsTests.test_partial_prefix_edge_fork_namespace_and_uint64_le_identity _
+
+self = <test_tree_factor_facts.TreeFactorFactsTests testMethod=test_partial_prefix_edge_fork_namespace_and_uint64_le_identity>
+
+    def test_partial_prefix_edge_fork_namespace_and_uint64_le_identity(self):
+        case = self.fork()
+        prefixes = ((), (999,), case.a_tokens[:17], case.a_tokens[:31],
+                    case.a_tokens[:45], case.b_tokens[:48], case.a_tokens,
+                    case.b_tokens, case.b_tokens + (888,), case.a_tokens[:40] + (777,))
+        facts = self.build()
+>       self.assert_differential(facts, prefixes)
+
+codex_coding/src/v0.1.20.62/test_tree_factor_facts.py:367: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+codex_coding/src/v0.1.20.62/test_tree_factor_facts.py:73: in assert_differential
+    self.assertEqual(actual, identity(prefix[:position]))
+E   AssertionError: 'sha256:1e767793061af18bb39b3d8d931b564ddcdbce13d47c4c542fe8cbbf32df9aff' != 'sha256:3a769b546b52d0c3f05c1e24bbe23ca0cdfe2817022881ea5eae861b454f8e2d'
+E   - sha256:1e767793061af18bb39b3d8d931b564ddcdbce13d47c4c542fe8cbbf32df9aff
+E   + sha256:3a769b546b52d0c3f05c1e24bbe23ca0cdfe2817022881ea5eae861b454f8e2d
+___ TreeFactorFactsTests.test_randomized_lcp_and_validity_against_real_tree ____
+
+self = <test_tree_factor_facts.TreeFactorFactsTests testMethod=test_randomized_lcp_and_validity_against_real_tree>
+
+    def test_randomized_lcp_and_validity_against_real_tree(self):
+        case = self.fork()
+        # A second maintenance split introduces an ancestor with no endpoint
+        # State, and exercises both parent and original-child record receipts.
+        self.tree.split_node_for_maintenance(case.a_leaf.id, 17)
+        facts = self.build()
+        rng = random.Random(2062)
+        prefixes = []
+        for _ in range(120):
+            base = rng.choice((case.a_tokens, case.b_tokens))
+            cut = rng.randrange(len(base) + 1)
+            prefix = base[:cut]
+            if rng.randrange(2):
+                prefix += (rng.randrange(200000, 300000),)
+            prefixes.append(prefix)
+>       self.assert_differential(facts, prefixes)
+
+codex_coding/src/v0.1.20.62/test_tree_factor_facts.py:576: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+codex_coding/src/v0.1.20.62/test_tree_factor_facts.py:73: in assert_differential
+    self.assertEqual(actual, identity(prefix[:position]))
+E   AssertionError: 'sha256:1e767793061af18bb39b3d8d931b564ddcdbce13d47c4c542fe8cbbf32df9aff' != 'sha256:3a769b546b52d0c3f05c1e24bbe23ca0cdfe2817022881ea5eae861b454f8e2d'
+E   - sha256:1e767793061af18bb39b3d8d931b564ddcdbce13d47c4c542fe8cbbf32df9aff
+E   + sha256:3a769b546b52d0c3f05c1e24bbe23ca0cdfe2817022881ea5eae861b454f8e2d
+_ TreeFactorFactsTests.test_record_rebuild_uses_object_identity_not_group_or_generation _
+
+self = <test_tree_factor_facts.TreeFactorFactsTests testMethod=test_record_rebuild_uses_object_identity_not_group_or_generation>
+
+    def test_record_rebuild_uses_object_identity_not_group_or_generation(self):
+        case = self.fork()
+        old = self.build()
+        original = case.a
+        rebuilt = replace(original)
+        rebuilt.__dict__.update(original.__dict__)
+        self.cache.records[original.group] = rebuilt
+        self.cache._node_records[original.node_id] = rebuilt
+        current = self.build()
+        self.assertIsNone(current.valid_record(original))
+        self.assertIsNone(old.valid_record(rebuilt))
+        self.assertTrue(current.valid_record(rebuilt))
+>       self.assert_differential(current, (case.a_tokens, case.b_tokens))
+
+codex_coding/src/v0.1.20.62/test_tree_factor_facts.py:489: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+codex_coding/src/v0.1.20.62/test_tree_factor_facts.py:73: in assert_differential
+    self.assertEqual(actual, identity(prefix[:position]))
+E   AssertionError: 'sha256:1e767793061af18bb39b3d8d931b564ddcdbce13d47c4c542fe8cbbf32df9aff' != 'sha256:3a769b546b52d0c3f05c1e24bbe23ca0cdfe2817022881ea5eae861b454f8e2d'
+E   - sha256:1e767793061af18bb39b3d8d931b564ddcdbce13d47c4c542fe8cbbf32df9aff
+E   + sha256:3a769b546b52d0c3f05c1e24bbe23ca0cdfe2817022881ea5eae861b454f8e2d
+_ TreeFactorFactsTests.test_same_stop_candidates_require_matching_branch_and_old_sha _
+
+self = <test_tree_factor_facts.TreeFactorFactsTests testMethod=test_same_stop_candidates_require_matching_branch_and_old_sha>
+
+    def test_same_stop_candidates_require_matching_branch_and_old_sha(self):
+        case = self.fixture.fork(a_length=80, b_length=80, fork=31)
+        facts = self.build()
+        self.assertEqual(len(facts._records_by_stop[80]), 2)
+        for prefix in (case.a_tokens, case.b_tokens):
+>           self.assertEqual(facts.prefix_identity(prefix, 80), identity(prefix))
+E           AssertionError: 'sha256:bd4afa54cbf5713176c09d62e78f5333953fad6545573a4d0047c5deca6145c8' != 'sha256:c8160ed519660b7bddbf8682689a71f98218ec61d4cede930102ab58ff45e061'
+E           - sha256:bd4afa54cbf5713176c09d62e78f5333953fad6545573a4d0047c5deca6145c8
+E           + sha256:c8160ed519660b7bddbf8682689a71f98218ec61d4cede930102ab58ff45e061
+
+codex_coding/src/v0.1.20.62/test_tree_factor_facts.py:319: AssertionError
+_ TreeFactorFactsTests.test_split_keeps_old_child_and_hash_on_current_parent_path _
+
+self = <test_tree_factor_facts.TreeFactorFactsTests testMethod=test_split_keeps_old_child_and_hash_on_current_parent_path>
+
+    def test_split_keeps_old_child_and_hash_on_current_parent_path(self):
+        req, record, child, _ = self.fixture.cold(tokens=tuple(range(80)))
+        self.cache.finish(req.rid)
+        old = self.build()
+        old_static = record._tree_fact_static_cache
+        original_tokens, original_id, original_key = record.tokens, child.id, child.key
+        self.assertIs(record._tree_edge_key, original_key)
+        parent_id = self.tree.split_node_for_maintenance(child.id, 32)
+        self.assertEqual(child.id, original_id)
+        self.assertIs(record.tokens, original_tokens)
+        self.assertEqual(record.span_start, 32)
+        parent = self.tree.tree_core.node_by_id(parent_id)
+        self.assertIs(child.parent, parent)
+        self.assertIsNot(child.key, original_key)
+        self.assertIs(record._tree_edge_key, child.key)
+        self.assertIs(self.cache._node_records[parent_id]._tree_edge_key, parent.key)
+        with patch.object(fixtures.RadixKey, "__iter__",
+                          side_effect=AssertionError("reboxed split key")):
+            facts = self.build()
+        self.assertEqual((facts.static_cache_hits, facts.static_cache_misses), (0, 2))
+        self.assertIsNot(record._tree_fact_static_cache, old_static)
+        self.assertEqual(record._tree_fact_static_cache.edge_tokens, original_tokens[32:])
+        self.assertEqual(record._tree_fact_static_cache.start, 32)
+        self.assertIs(record._tree_fact_static_cache.prefix_tokens, original_tokens)
+        prefixes = ((), record.tokens, record.tokens[:31], record.tokens[:32],
+                    record.tokens[:47], record.tokens + (900,), (0, 1, 999))
+>       self.assert_differential(facts, prefixes)
+
+codex_coding/src/v0.1.20.62/test_tree_factor_facts.py:119: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+codex_coding/src/v0.1.20.62/test_tree_factor_facts.py:73: in assert_differential
+    self.assertEqual(actual, identity(prefix[:position]))
+E   AssertionError: 'sha256:afbc67011b6f94a508935ad8edcbdd3c9b56c4db336f8d3847a8a1815183828f' != 'sha256:bcc9bcfc670935c6018dc26a74956a373b655f8930dd55ab074d816d7d233780'
+E   - sha256:afbc67011b6f94a508935ad8edcbdd3c9b56c4db336f8d3847a8a1815183828f
+E   + sha256:bcc9bcfc670935c6018dc26a74956a373b655f8930dd55ab074d816d7d233780
+_ TreeFactorFactsTests.test_static_cache_hits_reuse_slices_identity_and_int_objects _
+
+self = <test_tree_factor_facts.TreeFactorFactsTests testMethod=test_static_cache_hits_reuse_slices_identity_and_int_objects>
+
+    def test_static_cache_hits_reuse_slices_identity_and_int_objects(self):
+        case = self.fork()
+        first = self.build()
+        records = tuple(self.cache._node_records.values())
+        cached = tuple(record._tree_fact_static_cache for record in records)
+        token_refs = sum(record.span_stop - record.span_start for record in records)
+        self.assertEqual((first.static_cache_hits, first.static_cache_misses,
+                          first.static_cache_tokens), (0, len(records), token_refs))
+        with (patch.object(fact_module, "_endpoint_identity",
+                           side_effect=AssertionError("rescanned endpoint format")),
+              patch.object(fixtures.RadixKey, "__iter__",
+                           side_effect=AssertionError("reboxed key"))):
+            second = self.build()
+        self.assertEqual((second.static_cache_hits, second.static_cache_misses,
+                          second.static_cache_tokens), (len(records), 0, token_refs))
+        for record, memo in zip(records, cached):
+            self.assertIs(record._tree_fact_static_cache, memo)
+            edge = second._edges[second._records[id(record)].edge]
+            self.assertIs(edge.tokens, memo.edge_tokens)
+            self.assertIs(memo.prefix_tokens, record.tokens)
+            self.assertIs(memo.endpoint, record.ref.stop)
+            self.assertTrue(all(actual is expected for actual, expected in
+                                zip(edge.tokens, record.tokens[edge.start:edge.stop])))
+            with self.assertRaises(FrozenInstanceError):
+                memo.identity = None
+>       self.assert_differential(second, (case.a_tokens, case.b_tokens))
+
+codex_coding/src/v0.1.20.62/test_tree_factor_facts.py:152: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+codex_coding/src/v0.1.20.62/test_tree_factor_facts.py:73: in assert_differential
+    self.assertEqual(actual, identity(prefix[:position]))
+E   AssertionError: 'sha256:1e767793061af18bb39b3d8d931b564ddcdbce13d47c4c542fe8cbbf32df9aff' != 'sha256:3a769b546b52d0c3f05c1e24bbe23ca0cdfe2817022881ea5eae861b454f8e2d'
+E   - sha256:1e767793061af18bb39b3d8d931b564ddcdbce13d47c4c542fe8cbbf32df9aff
+E   + sha256:3a769b546b52d0c3f05c1e24bbe23ca0cdfe2817022881ea5eae861b454f8e2d
+_ TreeFactorFactsTests.test_switch_off_preserves_legacy_path_and_writes_no_record_cache _
+
+self = <test_tree_factor_facts.TreeFactorFactsTests testMethod=test_switch_off_preserves_legacy_path_and_writes_no_record_cache>
+
+    def test_switch_off_preserves_legacy_path_and_writes_no_record_cache(self):
+        case = self.fork()
+        with patch.object(fact_module, "use_record_fact_cache", False):
+            with patch.object(fact_module, "_endpoint_identity",
+                              wraps=fact_module._endpoint_identity) as validate:
+                legacy = self.build()
+            self.assertEqual(validate.call_count, len(self.cache._node_records))
+        self.assertTrue(all(not hasattr(record, "_tree_fact_static_cache")
+                            for record in self.cache._node_records.values()))
+        self.assertEqual((legacy.static_cache_hits, legacy.static_cache_misses,
+                          legacy.static_cache_tokens), (0, 0, 0))
+        self.build()
+        cached = {id(record): record._tree_fact_static_cache
+                  for record in self.cache._node_records.values()}
+        with patch.object(fact_module, "use_record_fact_cache", False):
+            disabled = self.build()
+        for record in self.cache._node_records.values():
+            self.assertIs(record._tree_fact_static_cache, cached[id(record)])
+        enabled = self.build()
+        self.assertEqual(disabled._edges, enabled._edges)
+        self.assertEqual(disabled._records, enabled._records)
+        self.assertEqual(disabled._records_by_stop, enabled._records_by_stop)
+>       self.assert_differential(enabled, (case.a_tokens, case.b_tokens))
+
+codex_coding/src/v0.1.20.62/test_tree_factor_facts.py:177: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+codex_coding/src/v0.1.20.62/test_tree_factor_facts.py:73: in assert_differential
+    self.assertEqual(actual, identity(prefix[:position]))
+E   AssertionError: 'sha256:1e767793061af18bb39b3d8d931b564ddcdbce13d47c4c542fe8cbbf32df9aff' != 'sha256:3a769b546b52d0c3f05c1e24bbe23ca0cdfe2817022881ea5eae861b454f8e2d'
+E   - sha256:1e767793061af18bb39b3d8d931b564ddcdbce13d47c4c542fe8cbbf32df9aff
+E   + sha256:3a769b546b52d0c3f05c1e24bbe23ca0cdfe2817022881ea5eae861b454f8e2d
+_ NativeInformationValueTests.test_default_off_no_added_allocations_against_original_source _
+
+self = <test_native_information_value.NativeInformationValueTests testMethod=test_default_off_no_added_allocations_against_original_source>
+
+    def test_default_off_no_added_allocations_against_original_source(self):
+        baseline = OUTPUT / "baseline_sources"
+        for filename in ("tree_factor_facts.py",):
+            current = ROOT / "codex_coding/src/v0.1.20.62" / filename
+>           self.assertEqual(current.read_bytes(), (baseline / filename).read_bytes())
+E           AssertionError: b'"""Compatibility import for the core Full Fa[170 chars]on\n' != b'"""Tree-read-only facts for one serving-thre[44413 chars]ne\n'
+
+codex_coding/src/v0.1.20.65/test_native_information_value.py:194: AssertionError
+=============================== warnings summary ===============================
+<frozen importlib._bootstrap>:488
+  <frozen importlib._bootstrap>:488: DeprecationWarning: builtin type SwigPyPacked has no __module__ attribute
+
+<frozen importlib._bootstrap>:488
+  <frozen importlib._bootstrap>:488: DeprecationWarning: builtin type SwigPyObject has no __module__ attribute
+
+../../miniconda3/envs/cachem/lib/python3.12/site-packages/torch/jit/_script.py:365: 14 warnings
+  /home/wuhang/miniconda3/envs/cachem/lib/python3.12/site-packages/torch/jit/_script.py:365: DeprecationWarning: `torch.jit.script_method` is deprecated. Please switch to `torch.compile` or `torch.export`.
+    warnings.warn(
+
+main_lib/sglang/python/sglang/srt/layers/quantization/awq/awq.py:52
+  /home/wuhang/wuhang/cachem_wh/main_lib/sglang/python/sglang/srt/layers/quantization/awq/awq.py:52: UserWarning: Only CUDA, HIP and XPU support AWQ currently.
+    warnings.warn(f"Only CUDA, HIP and XPU support AWQ currently.")
+
+main_lib/sglang/python/sglang/srt/layers/quantization/gguf.py:69
+  /home/wuhang/wuhang/cachem_wh/main_lib/sglang/python/sglang/srt/layers/quantization/gguf.py:69: UserWarning: Only CUDA, MUSA and NPU support GGUF quantization currently.
+    warnings.warn(f"Only CUDA, MUSA and NPU support GGUF quantization currently.")
+
+main_lib/sglang/python/sglang/kernels/ops/attention/fla/utils.py:233
+  /home/wuhang/wuhang/cachem_wh/main_lib/sglang/python/sglang/kernels/ops/attention/fla/utils.py:233: UserWarning: Triton is not supported on current platform, roll back to CPU.
+    warnings.warn(
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED codex_coding/src/v0.1.20.62/test_tree_factor_facts.py::TreeFactorFactsTests::test_canonical_edge_uses_receipt_int_objects_without_key_iteration
+FAILED codex_coding/src/v0.1.20.62/test_tree_factor_facts.py::TreeFactorFactsTests::test_empty_store_root_and_unknown_records
+FAILED codex_coding/src/v0.1.20.62/test_tree_factor_facts.py::TreeFactorFactsTests::test_endpoint_identity_only_reads_candidates_at_position
+FAILED codex_coding/src/v0.1.20.62/test_tree_factor_facts.py::TreeFactorFactsTests::test_fake_store_unindexed_record_and_pending_are_unsupported
+FAILED codex_coding/src/v0.1.20.62/test_tree_factor_facts.py::TreeFactorFactsTests::test_full_holes_rebuild_even_with_same_ownership_version
+FAILED codex_coding/src/v0.1.20.62/test_tree_factor_facts.py::TreeFactorFactsTests::test_leaf_hole_and_invalid_or_missing_factor_ancestor
+FAILED codex_coding/src/v0.1.20.62/test_tree_factor_facts.py::TreeFactorFactsTests::test_long_edge_full_partial_and_interior_mismatch
+FAILED codex_coding/src/v0.1.20.62/test_tree_factor_facts.py::TreeFactorFactsTests::test_missing_key_receipt_and_replaced_key_revalidate_content
+FAILED codex_coding/src/v0.1.20.62/test_tree_factor_facts.py::TreeFactorFactsTests::test_namespaced_tree_and_mixed_namespace_fallback
+FAILED codex_coding/src/v0.1.20.62/test_tree_factor_facts.py::TreeFactorFactsTests::test_partial_prefix_edge_fork_namespace_and_uint64_le_identity
+FAILED codex_coding/src/v0.1.20.62/test_tree_factor_facts.py::TreeFactorFactsTests::test_randomized_lcp_and_validity_against_real_tree
+FAILED codex_coding/src/v0.1.20.62/test_tree_factor_facts.py::TreeFactorFactsTests::test_record_rebuild_uses_object_identity_not_group_or_generation
+FAILED codex_coding/src/v0.1.20.62/test_tree_factor_facts.py::TreeFactorFactsTests::test_same_stop_candidates_require_matching_branch_and_old_sha
+FAILED codex_coding/src/v0.1.20.62/test_tree_factor_facts.py::TreeFactorFactsTests::test_split_keeps_old_child_and_hash_on_current_parent_path
+FAILED codex_coding/src/v0.1.20.62/test_tree_factor_facts.py::TreeFactorFactsTests::test_static_cache_hits_reuse_slices_identity_and_int_objects
+FAILED codex_coding/src/v0.1.20.62/test_tree_factor_facts.py::TreeFactorFactsTests::test_switch_off_preserves_legacy_path_and_writes_no_record_cache
+FAILED codex_coding/src/v0.1.20.65/test_native_information_value.py::NativeInformationValueTests::test_default_off_no_added_allocations_against_original_source
+17 failed, 202 passed, 19 warnings, 104 subtests passed in 66.82s (0:01:06)
+sys:1: DeprecationWarning: builtin type swigvarlink has no __module__ attribute

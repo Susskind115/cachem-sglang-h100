@@ -1,0 +1,11 @@
+uu.uuu.uuuuuuuuuuu.uu.uu..uuuuu..uu.uu.W1027 08:07:35.825000 2492065 site-packages/torch/utils/_pytree.py:630] <enum 'KernelPreference'> is an Enum subclass and is now natively supported by torch.compile as an opaque value type. Calling register_constant() on Enum subclasses is deprecated and will be an error in a future release.
+W1027 08:07:36.035000 2492065 site-packages/torch/utils/_pytree.py:630] <enum 'ScaleCalculationMode'> is an Enum subclass and is now natively supported by torch.compile as an opaque value type. Calling register_constant() on Enum subclasses is deprecated and will be an error in a future release.
+uuuuuuuuuPASS: 9 real CPU FullFactor lease states; State real CPU pool not covered; contract/existing unit coverage only
+.uu.uu.uuuuuuuu..uu..uuuuuuuuuuuu..frozen-wrapper: capacity_pages=40, reclaimed_tokens=624, pressure={'snapshot_captures': 1, 'reclaim_calls': 1, 'fallback_calls': 1, 'fallback_selections': 1, 'known_losses': 0, 'snapshot_reason': 'no_online_observer', 'unknown_reasons': {'no_online_observer': 1}}, assert_drained=PASS
+runtime-entry: capacity_pages=40, reclaimed_tokens=624, pressure={'snapshot_captures': 1, 'reclaim_calls': 1, 'fallback_calls': 1, 'fallback_selections': 1, 'known_losses': 0, 'snapshot_reason': 'no_online_observer', 'unknown_reasons': {'no_online_observer': 1}}, assert_drained=PASS
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu.....CPU bootstrap: False explicit targets 0
+CPU bootstrap: False inherited targets 0
+CPU bootstrap: True explicit targets 48
+CPU bootstrap: True inherited targets 48
+.uuuuuuuuu.
+26 passed, 149 subtests passed in 111.78s (0:01:51)

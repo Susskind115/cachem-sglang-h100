@@ -1,0 +1,299 @@
+{
+  "chunk_prefill_cost": {
+    "original_path": "codex_coding/src/v0.1.20.62/chunk_prefill_cost.py",
+    "original_sha256": "f94a7d83287cd454911a1baa27877f7037bda4e6f2bd2cc3dd17a0a1d82adfdc",
+    "core_path": "main_lib/sglang/python/sglang/srt/mem_cache/full_factor/chunk_prefill_cost.py",
+    "core_sha256": "f94a7d83287cd454911a1baa27877f7037bda4e6f2bd2cc3dd17a0a1d82adfdc",
+    "shim_sha256": "ce0ae825f40e69fc97ec551d61178d5bad22f768346f3832ff138e4753f8857d",
+    "import_edits": 0,
+    "normalized_ast_equal": true
+  },
+  "chunk_restore_cost": {
+    "original_path": "codex_coding/src/v0.1.20.62/chunk_restore_cost.py",
+    "original_sha256": "cb2c59090b8bab83936cf3e85cbf422824e95ece5d98b4dad2b1238e3f9e110b",
+    "core_path": "main_lib/sglang/python/sglang/srt/mem_cache/full_factor/chunk_restore_cost.py",
+    "core_sha256": "6ea93f4df29a546bbdba0e318d9d99441c87f54000480155932775fdd70ac184",
+    "shim_sha256": "cee0f445fe0188fe90ecbe087958049a1eec3000c455734511c35f7cc8b0b01d",
+    "import_edits": 1,
+    "normalized_ast_equal": true
+  },
+  "cold_tail_value": {
+    "original_path": "codex_coding/src/v0.1.20.62/cold_tail_value.py",
+    "original_sha256": "f5d774ed5edff9683873e9aafd656b4cdea3b7d671a0af99680b484d043d0494",
+    "core_path": "main_lib/sglang/python/sglang/srt/mem_cache/full_factor/cold_tail_value.py",
+    "core_sha256": "bce3730ed72ffbe0e70ee19bca8c607f8d698787822ffba9b2dddc7407eee6a7",
+    "shim_sha256": "2c3f26995da57604cd9049572c8187b8de4e85eee6874c2a3f63ebccc1932de6",
+    "import_edits": 3,
+    "normalized_ast_equal": true
+  },
+  "factor_aware_coverage": {
+    "original_path": "codex_coding/src/v0.1.20.62/factor_aware_coverage.py",
+    "original_sha256": "d3805f7c0d0759ac7ef6412fd965a5d2890b848e78f0dc8d6d37b08382fe9f66",
+    "core_path": "main_lib/sglang/python/sglang/srt/mem_cache/full_factor/factor_aware_coverage.py",
+    "core_sha256": "d3805f7c0d0759ac7ef6412fd965a5d2890b848e78f0dc8d6d37b08382fe9f66",
+    "shim_sha256": "cb8f85bd41ebaa5144dde4833909cae4d8d857f10310d9fedd5788172b78b6e3",
+    "import_edits": 0,
+    "normalized_ast_equal": true
+  },
+  "factor_coverage_view": {
+    "original_path": "codex_coding/src/v0.1.20.62/factor_coverage_view.py",
+    "original_sha256": "0b24d60fc83f25d980bacf3fc03faacbcb7ea97213929d22ce111364fd166349",
+    "core_path": "main_lib/sglang/python/sglang/srt/mem_cache/full_factor/factor_coverage_view.py",
+    "core_sha256": "dcb68969e609e680f227693bc61db54c5b3b53d4c69bfd3c2defdef85e8c90fb",
+    "shim_sha256": "4cbd53881378e27bc357d1c6230bbc54b28fb67fd5677d997e84c912a20c8e05",
+    "import_edits": 1,
+    "normalized_ast_equal": true
+  },
+  "factor_leaf_frontier": {
+    "original_path": "codex_coding/src/v0.1.20.62/factor_leaf_frontier.py",
+    "original_sha256": "30f546b1081b1c67fdb841319c699057152cbdbf2bf1b44d89c09fccd905400a",
+    "core_path": "main_lib/sglang/python/sglang/srt/mem_cache/full_factor/factor_leaf_frontier.py",
+    "core_sha256": "30f546b1081b1c67fdb841319c699057152cbdbf2bf1b44d89c09fccd905400a",
+    "shim_sha256": "0d126879d0a674c775c8896bdb7ce37e308c4c4c3aace814bab96efc36a77426",
+    "import_edits": 0,
+    "normalized_ast_equal": true
+  },
+  "factor_physical_eligibility": {
+    "original_path": "codex_coding/src/v0.1.20.62/factor_physical_eligibility.py",
+    "original_sha256": "d883d2726195c49fbe199d13d214da37ea14f68ecd7721b3b006f9128d669990",
+    "core_path": "main_lib/sglang/python/sglang/srt/mem_cache/full_factor/factor_physical_eligibility.py",
+    "core_sha256": "8f90674897da0f1d9c4b762fc0b054a47284e7fd386790f14f2b928327ce900a",
+    "shim_sha256": "7a68b42dc697996147c3fa2a667f8be4afda411e8e44163bcf11808634af0d57",
+    "import_edits": 1,
+    "normalized_ast_equal": true
+  },
+  "factor_reclaim_candidates": {
+    "original_path": "codex_coding/src/v0.1.20.62/factor_reclaim_candidates.py",
+    "original_sha256": "e2312f668b206e2f9834555d3262292e19793d45773b7a039a3de640cf48df44",
+    "core_path": "main_lib/sglang/python/sglang/srt/mem_cache/full_factor/factor_reclaim_candidates.py",
+    "core_sha256": "e2312f668b206e2f9834555d3262292e19793d45773b7a039a3de640cf48df44",
+    "shim_sha256": "830b6dcfbdf06785441ef04d4f32cdd8915ebfb16c4b055fd36c0acec42138ab",
+    "import_edits": 0,
+    "normalized_ast_equal": true
+  },
+  "factor_reclaim_policy": {
+    "original_path": "codex_coding/src/v0.1.20.61/factor_reclaim_policy.py",
+    "original_sha256": "baaad7100e08374ad0028b8077bb8cc40d91cf33572c9ad73d29a71fc905332d",
+    "core_path": "main_lib/sglang/python/sglang/srt/mem_cache/full_factor/factor_reclaim_policy.py",
+    "core_sha256": "baaad7100e08374ad0028b8077bb8cc40d91cf33572c9ad73d29a71fc905332d",
+    "shim_sha256": "6bb025663b8d8c171712f601ce6623ed93d4527fa94176149e17b1af6144520d",
+    "import_edits": 0,
+    "normalized_ast_equal": true
+  },
+  "factor_reclaim_value": {
+    "original_path": "codex_coding/src/v0.1.20.62/factor_reclaim_value.py",
+    "original_sha256": "3b7560035b6643b65a867f61ec41a1b2b27af5b6f7f3e385038b4cd58d607e33",
+    "core_path": "main_lib/sglang/python/sglang/srt/mem_cache/full_factor/factor_reclaim_value.py",
+    "core_sha256": "1f1d33dd0a78da120613ca3d44c94de1aac390be8dd1d8f14272a75f84792d2f",
+    "shim_sha256": "ca6b5b0433cf7bf0a98bb0bb163617324981829289a1f1269bb3805772d1bf31",
+    "import_edits": 16,
+    "normalized_ast_equal": true
+  },
+  "factor_restore_segments": {
+    "original_path": "codex_coding/src/v0.1.20.62/factor_restore_segments.py",
+    "original_sha256": "c398f4012688a2867a69363bffdd1533287017b47c1d4b7dc0572bab967b8bf4",
+    "core_path": "main_lib/sglang/python/sglang/srt/mem_cache/full_factor/factor_restore_segments.py",
+    "core_sha256": "c398f4012688a2867a69363bffdd1533287017b47c1d4b7dc0572bab967b8bf4",
+    "shim_sha256": "1a91ac9e01557aff6ab92d8430e8a0ff0311cc1f8eedf37a255bde0062a07779",
+    "import_edits": 0,
+    "normalized_ast_equal": true
+  },
+  "full_factor_cache": {
+    "original_path": "codex_coding/src/v0.1.20.61/full_factor_cache.py",
+    "original_sha256": "5ca932cd921bdd538f38151b5f4c85652b59695e6cb65900758fd1b617316418",
+    "core_path": "main_lib/sglang/python/sglang/srt/mem_cache/full_factor/full_factor_cache.py",
+    "core_sha256": "9681767b0fe4622c481769205cfc49c0f87a5a55880aa483c7c266eb5287ce78",
+    "shim_sha256": "a89cb0ad2024b125fee185b6881f573aa14a63c3376f5e2b822a29682fa26642",
+    "import_edits": 3,
+    "normalized_ast_equal": true
+  },
+  "full_factor_paged_cache": {
+    "original_path": "codex_coding/src/v0.1.20.62/full_factor_paged_cache.py",
+    "original_sha256": "6353037c47ac73c782965cadb24536add0a5d7567acdabdd627f789fb3690aef",
+    "core_path": "main_lib/sglang/python/sglang/srt/mem_cache/full_factor/full_factor_paged_cache.py",
+    "core_sha256": "77af55e65272cbca90308bc8ee110df6e07cd5d0e9b69a5bfb45521749ae4777",
+    "shim_sha256": "c64fbd4dedcb7858ed3be3464bb3e8aef38f3642f3ff4dc339dd9a86e0b9dfd2",
+    "import_edits": 1,
+    "normalized_ast_equal": true
+  },
+  "native_information_full_factor": {
+    "original_path": "codex_coding/src/v0.1.20.65/native_information_full_factor.py",
+    "original_sha256": "1dbe94594177d38dde66a768e5ba1775c060e181ebbe6bff68c2580c9d6d5d1c",
+    "core_path": "main_lib/sglang/python/sglang/srt/mem_cache/full_factor/native_information_full_factor.py",
+    "core_sha256": "ee9d33acfb90e4910d7e2e008c9000e83faa7f101d7a8dec605b7fe67d562557",
+    "shim_sha256": "36650cad44084eadc1bc591abcff1ae3116d8a53a263731476ce28595cb3f2d9",
+    "import_edits": 3,
+    "normalized_ast_equal": true
+  },
+  "native_information_identity": {
+    "original_path": "codex_coding/src/v0.1.20.65/native_information_identity.py",
+    "original_sha256": "40b2806867370ba1a7830940ec72b699b6b40b4bfcb4982421baa19c803daea9",
+    "core_path": "main_lib/sglang/python/sglang/srt/mem_cache/full_factor/native_information_identity.py",
+    "core_sha256": "40b2806867370ba1a7830940ec72b699b6b40b4bfcb4982421baa19c803daea9",
+    "shim_sha256": "b68a70034870af4a5e16293d6cbc4e611804b8810398fc9c44a24938f729c1c1",
+    "import_edits": 0,
+    "normalized_ast_equal": true
+  },
+  "native_information_prepare": {
+    "original_path": "codex_coding/src/v0.1.20.65/native_information_prepare.py",
+    "original_sha256": "e57f0d0dec9b0d71cfbc8174bdc9888146e718a076cbc96319b63c24d98a7e8b",
+    "core_path": "main_lib/sglang/python/sglang/srt/mem_cache/full_factor/native_information_prepare.py",
+    "core_sha256": "21e1b28d97efed12e20561afadd54058e8f0c1485f13d5bb49b65059cbc1106d",
+    "shim_sha256": "d403f5500fd7a4d574914d0c01341895a28b01454b233f7f76150dc423023d55",
+    "import_edits": 3,
+    "normalized_ast_equal": true
+  },
+  "native_information_tree": {
+    "original_path": "codex_coding/src/v0.1.20.65/native_information_tree.py",
+    "original_sha256": "ed2f1e1981381cab546fd2768a022e5731df927d67f3a89326a6ad2589e8fb3e",
+    "core_path": "main_lib/sglang/python/sglang/srt/mem_cache/full_factor/native_information_tree.py",
+    "core_sha256": "2a3ca74d57be0408f5cb75c4a514a4612695b139bcc80630d60ee77d1e0a140e",
+    "shim_sha256": "fea3f36b83ed717ce7fdeae72462da1359919418ffc281c4399bad6c6ce82d1d",
+    "import_edits": 2,
+    "normalized_ast_equal": true
+  },
+  "radix_fact_view": {
+    "original_path": "codex_coding/src/v0.1.20.62/radix_fact_view.py",
+    "original_sha256": "c90afa59d681cf5fc9b1e603d5a582ae2b2fe49b34473e6895f34debbc3a6bc8",
+    "core_path": "main_lib/sglang/python/sglang/srt/mem_cache/full_factor/radix_fact_view.py",
+    "core_sha256": "c90afa59d681cf5fc9b1e603d5a582ae2b2fe49b34473e6895f34debbc3a6bc8",
+    "shim_sha256": "63142953ad6054e9c0220545f42d3d5130404482d4de75eb799e6a55ce449493",
+    "import_edits": 0,
+    "normalized_ast_equal": true
+  },
+  "reclaim_candidate_reuse": {
+    "original_path": "codex_coding/src/v0.1.20.62/reclaim_candidate_reuse.py",
+    "original_sha256": "eb7ece493827e34be64858e463812e512eb624d188a46c07c458e134ee624b10",
+    "core_path": "main_lib/sglang/python/sglang/srt/mem_cache/full_factor/reclaim_candidate_reuse.py",
+    "core_sha256": "fe7721f5845e8f5e043ebac43b8c3d61b6d4ba2b46f2aa337fbd5299890c7124",
+    "shim_sha256": "24bc5c145b039d4ec243fd71790db57cf9c840226880acbe2875e0f260c184b8",
+    "import_edits": 6,
+    "normalized_ast_equal": true
+  },
+  "reclaim_cold_inputs": {
+    "original_path": "codex_coding/src/v0.1.20.62/reclaim_cold_inputs.py",
+    "original_sha256": "13374a2000cc3042611df19a22c3137bb7418473cd3e79fc851550a8145353c2",
+    "core_path": "main_lib/sglang/python/sglang/srt/mem_cache/full_factor/reclaim_cold_inputs.py",
+    "core_sha256": "13374a2000cc3042611df19a22c3137bb7418473cd3e79fc851550a8145353c2",
+    "shim_sha256": "d1885532c08f47a20c33f9eb13a7fde4e7dc58eec6df7343864b7cf29f799554",
+    "import_edits": 0,
+    "normalized_ast_equal": true
+  },
+  "reclaim_fact_events": {
+    "original_path": "codex_coding/src/v0.1.20.62/reclaim_fact_events.py",
+    "original_sha256": "c8b9e4b64725e0dafe88d9cfc86ee73c65a501bf26fb8498d0a9033ab92a95fa",
+    "core_path": "main_lib/sglang/python/sglang/srt/mem_cache/full_factor/reclaim_fact_events.py",
+    "core_sha256": "c8b9e4b64725e0dafe88d9cfc86ee73c65a501bf26fb8498d0a9033ab92a95fa",
+    "shim_sha256": "13d61b5d92669a6f1dca7081a7fddabb0e6089946716af8e50e98588735c1ff6",
+    "import_edits": 0,
+    "normalized_ast_equal": true
+  },
+  "reclaim_group_reuse": {
+    "original_path": "codex_coding/src/v0.1.20.62/reclaim_group_reuse.py",
+    "original_sha256": "5315cdf07c906331ab1c98ae5e4d1f99e1ee31078e7256bfb7b4a302c18793ea",
+    "core_path": "main_lib/sglang/python/sglang/srt/mem_cache/full_factor/reclaim_group_reuse.py",
+    "core_sha256": "bc379a30c4b9b853eff11923e427769ef434fb02386e2263e8dce6d90230fc05",
+    "shim_sha256": "0970cf806e72d9f68660b38e5172967f0e8412e23b5d303cc8792bdaa96bcdc9",
+    "import_edits": 4,
+    "normalized_ast_equal": true
+  },
+  "reclaim_incremental_records": {
+    "original_path": "codex_coding/src/v0.1.20.62/reclaim_incremental_records.py",
+    "original_sha256": "260eb362753bc63cda950391a29464e334d0eecc2b582452d5577057fdd0a799",
+    "core_path": "main_lib/sglang/python/sglang/srt/mem_cache/full_factor/reclaim_incremental_records.py",
+    "core_sha256": "639af47c4d099b97931efc3379cbfbc764682fb64decb5440a466aa922156c64",
+    "shim_sha256": "2cd77b7811cf61e7b011bf1a271f018c5d9c094a79b955caf35ee582398792b5",
+    "import_edits": 14,
+    "normalized_ast_equal": true
+  },
+  "reclaim_local_coverage": {
+    "original_path": "codex_coding/src/v0.1.20.62/reclaim_local_coverage.py",
+    "original_sha256": "25cf646997a1b281b6a4c207e444b2d802180db3c71ae20c4265ebbbf8f50617",
+    "core_path": "main_lib/sglang/python/sglang/srt/mem_cache/full_factor/reclaim_local_coverage.py",
+    "core_sha256": "7ab9068dd8381c8f8a222202790c7d38e874e797393558031de744dcc2d20623",
+    "shim_sha256": "536fc5c7f0aeea3ebd7a66d5439700c15d719124724395cbb278d577fc29d71b",
+    "import_edits": 2,
+    "normalized_ast_equal": true
+  },
+  "reclaim_record_events": {
+    "original_path": "codex_coding/src/v0.1.20.62/reclaim_record_events.py",
+    "original_sha256": "3eacc798e3f3d6a1657e51853cd9e328cdb1fa1557884110660eac32fcaf0522",
+    "core_path": "main_lib/sglang/python/sglang/srt/mem_cache/full_factor/reclaim_record_events.py",
+    "core_sha256": "672b736787d5a30b0ec945e885854c61e80e3724249733ed10ceda7225d2d597",
+    "shim_sha256": "aeca9d496564ceab3b5cce036945ba64f544e2db0705a700153e00f59a5d76e0",
+    "import_edits": 3,
+    "normalized_ast_equal": true
+  },
+  "reclaim_snapshot_reuse": {
+    "original_path": "codex_coding/src/v0.1.20.65/reclaim_snapshot_reuse.py",
+    "original_sha256": "7958b5135441b6d76e9c27f5d663ec84712f213eb7bc63f524eb886611fbc538",
+    "core_path": "main_lib/sglang/python/sglang/srt/mem_cache/full_factor/reclaim_snapshot_reuse.py",
+    "core_sha256": "4711d2fdc3036829356691b67209507ac254a11b636468fa958f7fde1a8b2607",
+    "shim_sha256": "35809bfd3ffe824010c5fb2b00aecadf1e652bfd0bc1a25f1b6d85fa105cff94",
+    "import_edits": 5,
+    "normalized_ast_equal": true
+  },
+  "reclaim_static_facts": {
+    "original_path": "codex_coding/src/v0.1.20.62/reclaim_static_facts.py",
+    "original_sha256": "05201f3707075bca7deb24a2663459ac6b43840f4a78f8478249cedb7ee4527e",
+    "core_path": "main_lib/sglang/python/sglang/srt/mem_cache/full_factor/reclaim_static_facts.py",
+    "core_sha256": "a294e568db37677cab74939508381ed647971e8da9a29215af3af3e03e14b5a8",
+    "shim_sha256": "08cf412d4e9e7e9be5e8b60b6337db38390b588d9b877f7b8293275d2a6c6c84",
+    "import_edits": 4,
+    "normalized_ast_equal": true
+  },
+  "reclaim_topology_delta": {
+    "original_path": "codex_coding/src/v0.1.20.62/reclaim_topology_delta.py",
+    "original_sha256": "9836c5b2ab10bc32e33f068fbe21ccdf8b14d6015dbeff92bb54d5ae9a52c31e",
+    "core_path": "main_lib/sglang/python/sglang/srt/mem_cache/full_factor/reclaim_topology_delta.py",
+    "core_sha256": "510cd95780e230d629b7f62d8923408a5260e553930b4c59e234a6e52d48ffa2",
+    "shim_sha256": "bf4934e2ef325f1ccffcc69e482d525ae6a9082b67c5a53b56e56980c8698c75",
+    "import_edits": 2,
+    "normalized_ast_equal": true
+  },
+  "reclaim_tree_facts": {
+    "original_path": "codex_coding/src/v0.1.20.62/reclaim_tree_facts.py",
+    "original_sha256": "199aae2091fa9c0c7735742b6b35764354fc253051de0c6643b9dbee3e278556",
+    "core_path": "main_lib/sglang/python/sglang/srt/mem_cache/full_factor/reclaim_tree_facts.py",
+    "core_sha256": "67ba0fc7a81ef11b02df111e7f83fda0de806baf9edf8725622099d4ab106f5e",
+    "shim_sha256": "cdf97df7e7bfddf21891f6341ea02f10ff293e2bceb4f379f4e5c8cda2cf9e7e",
+    "import_edits": 2,
+    "normalized_ast_equal": true
+  },
+  "reclaim_validation": {
+    "original_path": "codex_coding/src/v0.1.20.62/reclaim_validation.py",
+    "original_sha256": "c303cba93f1b1a79a6130f323f7bb13f8431a131e7bae64e2193c56263360af7",
+    "core_path": "main_lib/sglang/python/sglang/srt/mem_cache/full_factor/reclaim_validation.py",
+    "core_sha256": "4ac0d3bae5842dba95bcf7ef6de50bf5ad8769839d4c0f82196bbfb2538960e3",
+    "shim_sha256": "73edf0ad492195757e5570cc8aeda5665766c51439968e93f87622f2cb307518",
+    "import_edits": 7,
+    "normalized_ast_equal": true
+  },
+  "token_restore_probe": {
+    "original_path": "codex_coding/src/v0.1.20.61/token_restore_probe.py",
+    "original_sha256": "1e618516fe7ab4e0a2356d8199dcf70c929b908d71fb26b41dc689c3b3b0fcf9",
+    "core_path": "main_lib/sglang/python/sglang/srt/mem_cache/full_factor/token_restore_probe.py",
+    "core_sha256": "1e618516fe7ab4e0a2356d8199dcf70c929b908d71fb26b41dc689c3b3b0fcf9",
+    "shim_sha256": "558f3d45e477bfe25792d791527f92d8afcab65c859caf50638da38f24e3468b",
+    "import_edits": 0,
+    "normalized_ast_equal": true
+  },
+  "tree_factor_cache": {
+    "original_path": "codex_coding/src/v0.1.20.62/tree_factor_cache.py",
+    "original_sha256": "5866cbea9a4167c142ba72d2ae4725f6c95c52bbeb40155a8104c9865164d19b",
+    "core_path": "main_lib/sglang/python/sglang/srt/mem_cache/full_factor/tree_factor_cache.py",
+    "core_sha256": "1f39ecd2bcd1ee56d402e954607b303a7d4b3e6106dbf2744ccae5dae5a98974",
+    "shim_sha256": "cccc592092a1e4c76c378df10e55314911954b8755b8b07e24452e921e4ec00a",
+    "import_edits": 11,
+    "normalized_ast_equal": true
+  },
+  "tree_factor_facts": {
+    "original_path": "codex_coding/src/v0.1.20.62/tree_factor_facts.py",
+    "original_sha256": "f951af0ab464e1cb2d895d8c007fccb992d2a63953e60e075da11a0b74896f7b",
+    "core_path": "main_lib/sglang/python/sglang/srt/mem_cache/full_factor/tree_factor_facts.py",
+    "core_sha256": "a13f3910d6ac09b1faca5bbdeb58a7fda5338c21ed7ea706dbcfee4f8472a0ca",
+    "shim_sha256": "cd0bcbafd632287c40175a05032a186146eb0b0bd3a74e028cdeb34bdb866260",
+    "import_edits": 5,
+    "normalized_ast_equal": true
+  }
+}

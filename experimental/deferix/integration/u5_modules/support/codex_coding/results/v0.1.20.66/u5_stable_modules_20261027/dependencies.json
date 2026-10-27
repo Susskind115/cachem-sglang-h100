@@ -1,0 +1,694 @@
+{
+  "roots": [
+    "native_information_full_factor",
+    "factor_reclaim_candidates",
+    "factor_reclaim_value"
+  ],
+  "modules": {
+    "chunk_prefill_cost": {
+      "path": "codex_coding/src/v0.1.20.62/chunk_prefill_cost.py",
+      "sha256": "f94a7d83287cd454911a1baa27877f7037bda4e6f2bd2cc3dd17a0a1d82adfdc",
+      "lines": 164,
+      "dependencies": []
+    },
+    "chunk_restore_cost": {
+      "path": "codex_coding/src/v0.1.20.62/chunk_restore_cost.py",
+      "sha256": "cb2c59090b8bab83936cf3e85cbf422824e95ece5d98b4dad2b1238e3f9e110b",
+      "lines": 75,
+      "dependencies": [
+        {
+          "module": "factor_restore_segments",
+          "line": 12,
+          "top_level": true
+        }
+      ]
+    },
+    "cold_tail_value": {
+      "path": "codex_coding/src/v0.1.20.62/cold_tail_value.py",
+      "sha256": "f5d774ed5edff9683873e9aafd656b4cdea3b7d671a0af99680b484d043d0494",
+      "lines": 261,
+      "dependencies": [
+        {
+          "module": "factor_reclaim_value",
+          "line": 9,
+          "top_level": true
+        },
+        {
+          "module": "reclaim_cold_inputs",
+          "line": 38,
+          "top_level": false
+        },
+        {
+          "module": "reclaim_local_coverage",
+          "line": 134,
+          "top_level": false
+        }
+      ]
+    },
+    "factor_aware_coverage": {
+      "path": "codex_coding/src/v0.1.20.62/factor_aware_coverage.py",
+      "sha256": "d3805f7c0d0759ac7ef6412fd965a5d2890b848e78f0dc8d6d37b08382fe9f66",
+      "lines": 193,
+      "dependencies": []
+    },
+    "factor_coverage_view": {
+      "path": "codex_coding/src/v0.1.20.62/factor_coverage_view.py",
+      "sha256": "0b24d60fc83f25d980bacf3fc03faacbcb7ea97213929d22ce111364fd166349",
+      "lines": 130,
+      "dependencies": [
+        {
+          "module": "factor_aware_coverage",
+          "line": 12,
+          "top_level": true
+        }
+      ]
+    },
+    "factor_leaf_frontier": {
+      "path": "codex_coding/src/v0.1.20.62/factor_leaf_frontier.py",
+      "sha256": "30f546b1081b1c67fdb841319c699057152cbdbf2bf1b44d89c09fccd905400a",
+      "lines": 153,
+      "dependencies": []
+    },
+    "factor_physical_eligibility": {
+      "path": "codex_coding/src/v0.1.20.62/factor_physical_eligibility.py",
+      "sha256": "d883d2726195c49fbe199d13d214da37ea14f68ecd7721b3b006f9128d669990",
+      "lines": 237,
+      "dependencies": [
+        {
+          "module": "reclaim_fact_events",
+          "line": 10,
+          "top_level": true
+        }
+      ]
+    },
+    "factor_reclaim_candidates": {
+      "path": "codex_coding/src/v0.1.20.62/factor_reclaim_candidates.py",
+      "sha256": "e2312f668b206e2f9834555d3262292e19793d45773b7a039a3de640cf48df44",
+      "lines": 359,
+      "dependencies": []
+    },
+    "factor_reclaim_policy": {
+      "path": "codex_coding/src/v0.1.20.61/factor_reclaim_policy.py",
+      "sha256": "baaad7100e08374ad0028b8077bb8cc40d91cf33572c9ad73d29a71fc905332d",
+      "lines": 37,
+      "dependencies": []
+    },
+    "factor_reclaim_value": {
+      "path": "codex_coding/src/v0.1.20.62/factor_reclaim_value.py",
+      "sha256": "3b7560035b6643b65a867f61ec41a1b2b27af5b6f7f3e385038b4cd58d607e33",
+      "lines": 1433,
+      "dependencies": [
+        {
+          "module": "reclaim_group_reuse",
+          "line": 335,
+          "top_level": false
+        },
+        {
+          "module": "chunk_prefill_cost",
+          "line": 523,
+          "top_level": false
+        },
+        {
+          "module": "chunk_restore_cost",
+          "line": 526,
+          "top_level": false
+        },
+        {
+          "module": "full_factor_cache",
+          "line": 634,
+          "top_level": false
+        },
+        {
+          "module": "reclaim_validation",
+          "line": 692,
+          "top_level": false
+        },
+        {
+          "module": "tree_factor_facts",
+          "line": 693,
+          "top_level": false
+        },
+        {
+          "module": "reclaim_tree_facts",
+          "line": 708,
+          "top_level": false
+        },
+        {
+          "module": "tree_factor_facts",
+          "line": 709,
+          "top_level": false
+        },
+        {
+          "module": "reclaim_validation",
+          "line": 886,
+          "top_level": false
+        },
+        {
+          "module": "reclaim_validation",
+          "line": 1062,
+          "top_level": false
+        },
+        {
+          "module": "full_factor_cache",
+          "line": 753,
+          "top_level": false
+        },
+        {
+          "module": "reclaim_tree_facts",
+          "line": 666,
+          "top_level": false
+        },
+        {
+          "module": "tree_factor_facts",
+          "line": 667,
+          "top_level": false
+        },
+        {
+          "module": "tree_factor_facts",
+          "line": 813,
+          "top_level": false
+        },
+        {
+          "module": "reclaim_validation",
+          "line": 675,
+          "top_level": false
+        },
+        {
+          "module": "reclaim_local_coverage",
+          "line": 1221,
+          "top_level": false
+        }
+      ]
+    },
+    "factor_restore_segments": {
+      "path": "codex_coding/src/v0.1.20.62/factor_restore_segments.py",
+      "sha256": "c398f4012688a2867a69363bffdd1533287017b47c1d4b7dc0572bab967b8bf4",
+      "lines": 16,
+      "dependencies": []
+    },
+    "full_factor_cache": {
+      "path": "codex_coding/src/v0.1.20.61/full_factor_cache.py",
+      "sha256": "5ca932cd921bdd538f38151b5f4c85652b59695e6cb65900758fd1b617316418",
+      "lines": 662,
+      "dependencies": [
+        {
+          "module": "factor_reclaim_policy",
+          "line": 10,
+          "top_level": true
+        },
+        {
+          "module": "token_restore_probe",
+          "line": 212,
+          "top_level": false
+        },
+        {
+          "module": "native_information_identity",
+          "line": 512,
+          "top_level": false
+        }
+      ]
+    },
+    "full_factor_paged_cache": {
+      "path": "codex_coding/src/v0.1.20.62/full_factor_paged_cache.py",
+      "sha256": "6353037c47ac73c782965cadb24536add0a5d7567acdabdd627f789fb3690aef",
+      "lines": 595,
+      "dependencies": [
+        {
+          "module": "full_factor_cache",
+          "line": 10,
+          "top_level": true
+        }
+      ]
+    },
+    "native_information_full_factor": {
+      "path": "codex_coding/src/v0.1.20.65/native_information_full_factor.py",
+      "sha256": "1dbe94594177d38dde66a768e5ba1775c060e181ebbe6bff68c2580c9d6d5d1c",
+      "lines": 40,
+      "dependencies": [
+        {
+          "module": "tree_factor_cache",
+          "line": 5,
+          "top_level": true
+        },
+        {
+          "module": "native_information_prepare",
+          "line": 6,
+          "top_level": true
+        },
+        {
+          "module": "native_information_tree",
+          "line": 7,
+          "top_level": true
+        }
+      ]
+    },
+    "native_information_identity": {
+      "path": "codex_coding/src/v0.1.20.65/native_information_identity.py",
+      "sha256": "40b2806867370ba1a7830940ec72b699b6b40b4bfcb4982421baa19c803daea9",
+      "lines": 66,
+      "dependencies": []
+    },
+    "native_information_prepare": {
+      "path": "codex_coding/src/v0.1.20.65/native_information_prepare.py",
+      "sha256": "e57f0d0dec9b0d71cfbc8174bdc9888146e718a076cbc96319b63c24d98a7e8b",
+      "lines": 195,
+      "dependencies": [
+        {
+          "module": "full_factor_cache",
+          "line": 13,
+          "top_level": true
+        },
+        {
+          "module": "full_factor_paged_cache",
+          "line": 14,
+          "top_level": true
+        },
+        {
+          "module": "native_information_identity",
+          "line": 21,
+          "top_level": true
+        }
+      ]
+    },
+    "native_information_tree": {
+      "path": "codex_coding/src/v0.1.20.65/native_information_tree.py",
+      "sha256": "ed2f1e1981381cab546fd2768a022e5731df927d67f3a89326a6ad2589e8fb3e",
+      "lines": 315,
+      "dependencies": [
+        {
+          "module": "full_factor_cache",
+          "line": 17,
+          "top_level": true
+        },
+        {
+          "module": "full_factor_paged_cache",
+          "line": 18,
+          "top_level": true
+        }
+      ]
+    },
+    "radix_fact_view": {
+      "path": "codex_coding/src/v0.1.20.62/radix_fact_view.py",
+      "sha256": "c90afa59d681cf5fc9b1e603d5a582ae2b2fe49b34473e6895f34debbc3a6bc8",
+      "lines": 88,
+      "dependencies": []
+    },
+    "reclaim_candidate_reuse": {
+      "path": "codex_coding/src/v0.1.20.62/reclaim_candidate_reuse.py",
+      "sha256": "eb7ece493827e34be64858e463812e512eb624d188a46c07c458e134ee624b10",
+      "lines": 431,
+      "dependencies": [
+        {
+          "module": "cold_tail_value",
+          "line": 17,
+          "top_level": true
+        },
+        {
+          "module": "factor_reclaim_candidates",
+          "line": 18,
+          "top_level": true
+        },
+        {
+          "module": "factor_reclaim_value",
+          "line": 19,
+          "top_level": true
+        },
+        {
+          "module": "reclaim_validation",
+          "line": 20,
+          "top_level": true
+        },
+        {
+          "module": "factor_leaf_frontier",
+          "line": 42,
+          "top_level": false
+        },
+        {
+          "module": "factor_physical_eligibility",
+          "line": 43,
+          "top_level": false
+        }
+      ]
+    },
+    "reclaim_cold_inputs": {
+      "path": "codex_coding/src/v0.1.20.62/reclaim_cold_inputs.py",
+      "sha256": "13374a2000cc3042611df19a22c3137bb7418473cd3e79fc851550a8145353c2",
+      "lines": 215,
+      "dependencies": []
+    },
+    "reclaim_fact_events": {
+      "path": "codex_coding/src/v0.1.20.62/reclaim_fact_events.py",
+      "sha256": "c8b9e4b64725e0dafe88d9cfc86ee73c65a501bf26fb8498d0a9033ab92a95fa",
+      "lines": 267,
+      "dependencies": []
+    },
+    "reclaim_group_reuse": {
+      "path": "codex_coding/src/v0.1.20.62/reclaim_group_reuse.py",
+      "sha256": "5315cdf07c906331ab1c98ae5e4d1f99e1ee31078e7256bfb7b4a302c18793ea",
+      "lines": 454,
+      "dependencies": [
+        {
+          "module": "factor_reclaim_value",
+          "line": 16,
+          "top_level": true
+        },
+        {
+          "module": "factor_reclaim_value",
+          "line": 134,
+          "top_level": false
+        },
+        {
+          "module": "factor_reclaim_value",
+          "line": 271,
+          "top_level": false
+        },
+        {
+          "module": "reclaim_local_coverage",
+          "line": 216,
+          "top_level": false
+        }
+      ]
+    },
+    "reclaim_incremental_records": {
+      "path": "codex_coding/src/v0.1.20.62/reclaim_incremental_records.py",
+      "sha256": "260eb362753bc63cda950391a29464e334d0eecc2b582452d5577057fdd0a799",
+      "lines": 400,
+      "dependencies": [
+        {
+          "module": "factor_reclaim_value",
+          "line": 12,
+          "top_level": true
+        },
+        {
+          "module": "reclaim_group_reuse",
+          "line": 13,
+          "top_level": true
+        },
+        {
+          "module": "reclaim_local_coverage",
+          "line": 14,
+          "top_level": true
+        },
+        {
+          "module": "tree_factor_cache",
+          "line": 15,
+          "top_level": true
+        },
+        {
+          "module": "tree_factor_facts",
+          "line": 16,
+          "top_level": true
+        },
+        {
+          "module": "factor_physical_eligibility",
+          "line": 17,
+          "top_level": true
+        },
+        {
+          "module": "factor_leaf_frontier",
+          "line": 18,
+          "top_level": true
+        },
+        {
+          "module": "factor_aware_coverage",
+          "line": 19,
+          "top_level": true
+        },
+        {
+          "module": "factor_coverage_view",
+          "line": 20,
+          "top_level": true
+        },
+        {
+          "module": "reclaim_record_events",
+          "line": 106,
+          "top_level": false
+        },
+        {
+          "module": "reclaim_record_events",
+          "line": 151,
+          "top_level": false
+        },
+        {
+          "module": "reclaim_validation",
+          "line": 231,
+          "top_level": false
+        },
+        {
+          "module": "reclaim_record_events",
+          "line": 94,
+          "top_level": false
+        },
+        {
+          "module": "reclaim_record_events",
+          "line": 236,
+          "top_level": false
+        }
+      ]
+    },
+    "reclaim_local_coverage": {
+      "path": "codex_coding/src/v0.1.20.62/reclaim_local_coverage.py",
+      "sha256": "25cf646997a1b281b6a4c207e444b2d802180db3c71ae20c4265ebbbf8f50617",
+      "lines": 329,
+      "dependencies": [
+        {
+          "module": "reclaim_tree_facts",
+          "line": 139,
+          "top_level": false
+        },
+        {
+          "module": "tree_factor_facts",
+          "line": 140,
+          "top_level": false
+        }
+      ]
+    },
+    "reclaim_record_events": {
+      "path": "codex_coding/src/v0.1.20.62/reclaim_record_events.py",
+      "sha256": "3eacc798e3f3d6a1657e51853cd9e328cdb1fa1557884110660eac32fcaf0522",
+      "lines": 245,
+      "dependencies": []
+    },
+    "reclaim_snapshot_reuse": {
+      "path": "codex_coding/src/v0.1.20.65/reclaim_snapshot_reuse.py",
+      "sha256": "7958b5135441b6d76e9c27f5d663ec84712f213eb7bc63f524eb886611fbc538",
+      "lines": 219,
+      "dependencies": [
+        {
+          "module": "factor_reclaim_value",
+          "line": 10,
+          "top_level": true
+        },
+        {
+          "module": "cold_tail_value",
+          "line": 11,
+          "top_level": true
+        },
+        {
+          "module": "factor_physical_eligibility",
+          "line": 12,
+          "top_level": true
+        },
+        {
+          "module": "tree_factor_cache",
+          "line": 13,
+          "top_level": true
+        },
+        {
+          "module": "native_information_full_factor",
+          "line": 14,
+          "top_level": true
+        }
+      ]
+    },
+    "reclaim_static_facts": {
+      "path": "codex_coding/src/v0.1.20.62/reclaim_static_facts.py",
+      "sha256": "05201f3707075bca7deb24a2663459ac6b43840f4a78f8478249cedb7ee4527e",
+      "lines": 264,
+      "dependencies": [
+        {
+          "module": "cold_tail_value",
+          "line": 18,
+          "top_level": true
+        },
+        {
+          "module": "factor_reclaim_value",
+          "line": 19,
+          "top_level": true
+        },
+        {
+          "module": "reclaim_tree_facts",
+          "line": 22,
+          "top_level": true
+        },
+        {
+          "module": "tree_factor_facts",
+          "line": 23,
+          "top_level": true
+        }
+      ]
+    },
+    "reclaim_topology_delta": {
+      "path": "codex_coding/src/v0.1.20.62/reclaim_topology_delta.py",
+      "sha256": "9836c5b2ab10bc32e33f068fbe21ccdf8b14d6015dbeff92bb54d5ae9a52c31e",
+      "lines": 145,
+      "dependencies": [
+        {
+          "module": "full_factor_cache",
+          "line": 32,
+          "top_level": false
+        },
+        {
+          "module": "tree_factor_facts",
+          "line": 36,
+          "top_level": false
+        }
+      ]
+    },
+    "reclaim_tree_facts": {
+      "path": "codex_coding/src/v0.1.20.62/reclaim_tree_facts.py",
+      "sha256": "199aae2091fa9c0c7735742b6b35764354fc253051de0c6643b9dbee3e278556",
+      "lines": 328,
+      "dependencies": [
+        {
+          "module": "tree_factor_facts",
+          "line": 16,
+          "top_level": true
+        },
+        {
+          "module": "reclaim_fact_events",
+          "line": 17,
+          "top_level": true
+        }
+      ]
+    },
+    "reclaim_validation": {
+      "path": "codex_coding/src/v0.1.20.62/reclaim_validation.py",
+      "sha256": "c303cba93f1b1a79a6130f323f7bb13f8431a131e7bae64e2193c56263360af7",
+      "lines": 116,
+      "dependencies": [
+        {
+          "module": "cold_tail_value",
+          "line": 74,
+          "top_level": true
+        },
+        {
+          "module": "factor_reclaim_value",
+          "line": 75,
+          "top_level": true
+        },
+        {
+          "module": "reclaim_tree_facts",
+          "line": 76,
+          "top_level": true
+        },
+        {
+          "module": "tree_factor_cache",
+          "line": 77,
+          "top_level": true
+        },
+        {
+          "module": "tree_factor_facts",
+          "line": 79,
+          "top_level": true
+        },
+        {
+          "module": "reclaim_tree_facts",
+          "line": 80,
+          "top_level": true
+        },
+        {
+          "module": "reclaim_record_events",
+          "line": 96,
+          "top_level": false
+        }
+      ]
+    },
+    "token_restore_probe": {
+      "path": "codex_coding/src/v0.1.20.61/token_restore_probe.py",
+      "sha256": "1e618516fe7ab4e0a2356d8199dcf70c929b908d71fb26b41dc689c3b3b0fcf9",
+      "lines": 327,
+      "dependencies": []
+    },
+    "tree_factor_cache": {
+      "path": "codex_coding/src/v0.1.20.62/tree_factor_cache.py",
+      "sha256": "5866cbea9a4167c142ba72d2ae4725f6c95c52bbeb40155a8104c9865164d19b",
+      "lines": 1042,
+      "dependencies": [
+        {
+          "module": "factor_reclaim_candidates",
+          "line": 17,
+          "top_level": true
+        },
+        {
+          "module": "factor_reclaim_value",
+          "line": 18,
+          "top_level": true
+        },
+        {
+          "module": "full_factor_cache",
+          "line": 19,
+          "top_level": true
+        },
+        {
+          "module": "full_factor_paged_cache",
+          "line": 20,
+          "top_level": true
+        },
+        {
+          "module": "reclaim_incremental_records",
+          "line": 1042,
+          "top_level": true
+        },
+        {
+          "module": "reclaim_tree_facts",
+          "line": 271,
+          "top_level": false
+        },
+        {
+          "module": "tree_factor_facts",
+          "line": 439,
+          "top_level": false
+        },
+        {
+          "module": "reclaim_candidate_reuse",
+          "line": 93,
+          "top_level": false
+        },
+        {
+          "module": "reclaim_static_facts",
+          "line": 99,
+          "top_level": false
+        },
+        {
+          "module": "reclaim_snapshot_reuse",
+          "line": 245,
+          "top_level": false
+        }
+      ]
+    },
+    "tree_factor_facts": {
+      "path": "codex_coding/src/v0.1.20.62/tree_factor_facts.py",
+      "sha256": "f951af0ab464e1cb2d895d8c007fccb992d2a63953e60e075da11a0b74896f7b",
+      "lines": 1034,
+      "dependencies": [
+        {
+          "module": "radix_fact_view",
+          "line": 40,
+          "top_level": false
+        },
+        {
+          "module": "full_factor_cache",
+          "line": 696,
+          "top_level": false
+        },
+        {
+          "module": "reclaim_topology_delta",
+          "line": 823,
+          "top_level": false
+        }
+      ]
+    }
+  },
+  "total_lines": 10835
+}

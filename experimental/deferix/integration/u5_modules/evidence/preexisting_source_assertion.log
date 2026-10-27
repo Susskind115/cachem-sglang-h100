@@ -1,0 +1,10 @@
+W1027 07:57:51.947000 2466421 site-packages/torch/utils/_pytree.py:630] <enum 'KernelPreference'> is an Enum subclass and is now natively supported by torch.compile as an opaque value type. Calling register_constant() on Enum subclasses is deprecated and will be an error in a future release.
+W1027 07:57:51.967000 2466421 site-packages/torch/utils/_pytree.py:630] <enum 'ScaleCalculationMode'> is an Enum subclass and is now natively supported by torch.compile as an opaque value type. Calling register_constant() on Enum subclasses is deprecated and will be an error in a future release.
+/home/wuhang/wuhang/cachem_wh/main_lib/sglang/python/sglang/srt/layers/quantization/awq/awq.py:52: UserWarning: Only CUDA, HIP and XPU support AWQ currently.
+  warnings.warn(f"Only CUDA, HIP and XPU support AWQ currently.")
+/home/wuhang/wuhang/cachem_wh/main_lib/sglang/python/sglang/srt/layers/quantization/gguf.py:69: UserWarning: Only CUDA, MUSA and NPU support GGUF quantization currently.
+  warnings.warn(f"Only CUDA, MUSA and NPU support GGUF quantization currently.")
+W1027 07:57:54.365000 2466421 site-packages/torch/utils/cpp_extension.py:178] No CUDA runtime is found, using CUDA_HOME='/usr/local/cuda'
+/home/wuhang/wuhang/cachem_wh/main_lib/sglang/python/sglang/kernels/ops/attention/fla/utils.py:233: UserWarning: Triton is not supported on current platform, roll back to CPU.
+  warnings.warn(
+{"pre_migration_assertion_failed": true, "relocated_ast_equal": true, "original_sha256": "f951af0ab464e1cb2d895d8c007fccb992d2a63953e60e075da11a0b74896f7b", "historical_oracle_sha256": "022ce744200f51bcb668f981c04dc3fd1b6c5b129e6ddcf00499a8ad9d369fbc", "test": "test_native_information_value.NativeInformationValueTests.test_default_off_no_added_allocations_against_original_source", "scope": "Historical byte oracle already stale; not fixed or waived as passing"}

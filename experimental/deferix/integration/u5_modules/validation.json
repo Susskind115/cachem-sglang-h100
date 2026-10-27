@@ -1,0 +1,270 @@
+{
+  "unit": "U5 stable Full Factor implementations",
+  "status": "local_validation_passed_E3_pending",
+  "parent_commit": "8bb22b79ee93dd767d963957d0136aed17072130",
+  "modules": 33,
+  "selected_pre_rebind_method_separate": true,
+  "source_before_archive_sha256": "a0a309ca43e59ce82a9c2d7e1933a8763e91eb6ac54cd8af21f9e21612d57928",
+  "core_sources": {
+    "python/sglang/srt/mem_cache/full_factor/README.md": "1fa31448a9b0b711cbe6cc2ccb304dd3b379dae1974610c40b4517b0092813e3",
+    "python/sglang/srt/mem_cache/full_factor/__init__.py": "2c102ca632e7ea4efc329859d6de72cd83e9a2d815a29eb9acaf60b7080b2b2c",
+    "python/sglang/srt/mem_cache/full_factor/chunk_prefill_cost.py": "f94a7d83287cd454911a1baa27877f7037bda4e6f2bd2cc3dd17a0a1d82adfdc",
+    "python/sglang/srt/mem_cache/full_factor/chunk_restore_cost.py": "6ea93f4df29a546bbdba0e318d9d99441c87f54000480155932775fdd70ac184",
+    "python/sglang/srt/mem_cache/full_factor/cold_tail_value.py": "bce3730ed72ffbe0e70ee19bca8c607f8d698787822ffba9b2dddc7407eee6a7",
+    "python/sglang/srt/mem_cache/full_factor/factor_aware_coverage.py": "d3805f7c0d0759ac7ef6412fd965a5d2890b848e78f0dc8d6d37b08382fe9f66",
+    "python/sglang/srt/mem_cache/full_factor/factor_coverage_view.py": "dcb68969e609e680f227693bc61db54c5b3b53d4c69bfd3c2defdef85e8c90fb",
+    "python/sglang/srt/mem_cache/full_factor/factor_leaf_frontier.py": "30f546b1081b1c67fdb841319c699057152cbdbf2bf1b44d89c09fccd905400a",
+    "python/sglang/srt/mem_cache/full_factor/factor_physical_eligibility.py": "8f90674897da0f1d9c4b762fc0b054a47284e7fd386790f14f2b928327ce900a",
+    "python/sglang/srt/mem_cache/full_factor/factor_reclaim_candidates.py": "e2312f668b206e2f9834555d3262292e19793d45773b7a039a3de640cf48df44",
+    "python/sglang/srt/mem_cache/full_factor/factor_reclaim_policy.py": "baaad7100e08374ad0028b8077bb8cc40d91cf33572c9ad73d29a71fc905332d",
+    "python/sglang/srt/mem_cache/full_factor/factor_reclaim_value.py": "1f1d33dd0a78da120613ca3d44c94de1aac390be8dd1d8f14272a75f84792d2f",
+    "python/sglang/srt/mem_cache/full_factor/factor_restore_segments.py": "c398f4012688a2867a69363bffdd1533287017b47c1d4b7dc0572bab967b8bf4",
+    "python/sglang/srt/mem_cache/full_factor/full_factor_cache.py": "9681767b0fe4622c481769205cfc49c0f87a5a55880aa483c7c266eb5287ce78",
+    "python/sglang/srt/mem_cache/full_factor/full_factor_paged_cache.py": "77af55e65272cbca90308bc8ee110df6e07cd5d0e9b69a5bfb45521749ae4777",
+    "python/sglang/srt/mem_cache/full_factor/group_rows_pre_rebind.py": "6d4625e4a9785517b207df1ecf53d617d9c4af112f0911271f6651d69b328932",
+    "python/sglang/srt/mem_cache/full_factor/native_information_full_factor.py": "ee9d33acfb90e4910d7e2e008c9000e83faa7f101d7a8dec605b7fe67d562557",
+    "python/sglang/srt/mem_cache/full_factor/native_information_identity.py": "40b2806867370ba1a7830940ec72b699b6b40b4bfcb4982421baa19c803daea9",
+    "python/sglang/srt/mem_cache/full_factor/native_information_prepare.py": "21e1b28d97efed12e20561afadd54058e8f0c1485f13d5bb49b65059cbc1106d",
+    "python/sglang/srt/mem_cache/full_factor/native_information_tree.py": "2a3ca74d57be0408f5cb75c4a514a4612695b139bcc80630d60ee77d1e0a140e",
+    "python/sglang/srt/mem_cache/full_factor/radix_fact_view.py": "c90afa59d681cf5fc9b1e603d5a582ae2b2fe49b34473e6895f34debbc3a6bc8",
+    "python/sglang/srt/mem_cache/full_factor/reclaim_candidate_reuse.py": "fe7721f5845e8f5e043ebac43b8c3d61b6d4ba2b46f2aa337fbd5299890c7124",
+    "python/sglang/srt/mem_cache/full_factor/reclaim_cold_inputs.py": "13374a2000cc3042611df19a22c3137bb7418473cd3e79fc851550a8145353c2",
+    "python/sglang/srt/mem_cache/full_factor/reclaim_fact_events.py": "c8b9e4b64725e0dafe88d9cfc86ee73c65a501bf26fb8498d0a9033ab92a95fa",
+    "python/sglang/srt/mem_cache/full_factor/reclaim_group_reuse.py": "bc379a30c4b9b853eff11923e427769ef434fb02386e2263e8dce6d90230fc05",
+    "python/sglang/srt/mem_cache/full_factor/reclaim_incremental_records.py": "639af47c4d099b97931efc3379cbfbc764682fb64decb5440a466aa922156c64",
+    "python/sglang/srt/mem_cache/full_factor/reclaim_local_coverage.py": "7ab9068dd8381c8f8a222202790c7d38e874e797393558031de744dcc2d20623",
+    "python/sglang/srt/mem_cache/full_factor/reclaim_record_events.py": "672b736787d5a30b0ec945e885854c61e80e3724249733ed10ceda7225d2d597",
+    "python/sglang/srt/mem_cache/full_factor/reclaim_snapshot_reuse.py": "4711d2fdc3036829356691b67209507ac254a11b636468fa958f7fde1a8b2607",
+    "python/sglang/srt/mem_cache/full_factor/reclaim_static_facts.py": "a294e568db37677cab74939508381ed647971e8da9a29215af3af3e03e14b5a8",
+    "python/sglang/srt/mem_cache/full_factor/reclaim_topology_delta.py": "510cd95780e230d629b7f62d8923408a5260e553930b4c59e234a6e52d48ffa2",
+    "python/sglang/srt/mem_cache/full_factor/reclaim_tree_facts.py": "67ba0fc7a81ef11b02df111e7f83fda0de806baf9edf8725622099d4ab106f5e",
+    "python/sglang/srt/mem_cache/full_factor/reclaim_validation.py": "4ac0d3bae5842dba95bcf7ef6de50bf5ad8769839d4c0f82196bbfb2538960e3",
+    "python/sglang/srt/mem_cache/full_factor/token_restore_probe.py": "1e618516fe7ab4e0a2356d8199dcf70c929b908d71fb26b41dc689c3b3b0fcf9",
+    "python/sglang/srt/mem_cache/full_factor/tree_factor_cache.py": "1f39ecd2bcd1ee56d402e954607b303a7d4b3e6106dbf2744ccae5dae5a98974",
+    "python/sglang/srt/mem_cache/full_factor/tree_factor_facts.py": "a13f3910d6ac09b1faca5bbdeb58a7fda5338c21ed7ea706dbcfee4f8472a0ca"
+  },
+  "support_sha256": {
+    "codex_coding/src/v0.1.20.62/chunk_prefill_cost.py": "ce0ae825f40e69fc97ec551d61178d5bad22f768346f3832ff138e4753f8857d",
+    "codex_coding/src/v0.1.20.62/chunk_restore_cost.py": "cee0f445fe0188fe90ecbe087958049a1eec3000c455734511c35f7cc8b0b01d",
+    "codex_coding/src/v0.1.20.62/cold_tail_value.py": "2c3f26995da57604cd9049572c8187b8de4e85eee6874c2a3f63ebccc1932de6",
+    "codex_coding/src/v0.1.20.62/factor_aware_coverage.py": "cb8f85bd41ebaa5144dde4833909cae4d8d857f10310d9fedd5788172b78b6e3",
+    "codex_coding/src/v0.1.20.62/factor_coverage_view.py": "4cbd53881378e27bc357d1c6230bbc54b28fb67fd5677d997e84c912a20c8e05",
+    "codex_coding/src/v0.1.20.62/factor_leaf_frontier.py": "0d126879d0a674c775c8896bdb7ce37e308c4c4c3aace814bab96efc36a77426",
+    "codex_coding/src/v0.1.20.62/factor_physical_eligibility.py": "7a68b42dc697996147c3fa2a667f8be4afda411e8e44163bcf11808634af0d57",
+    "codex_coding/src/v0.1.20.62/factor_reclaim_candidates.py": "830b6dcfbdf06785441ef04d4f32cdd8915ebfb16c4b055fd36c0acec42138ab",
+    "codex_coding/src/v0.1.20.61/factor_reclaim_policy.py": "6bb025663b8d8c171712f601ce6623ed93d4527fa94176149e17b1af6144520d",
+    "codex_coding/src/v0.1.20.62/factor_reclaim_value.py": "ca6b5b0433cf7bf0a98bb0bb163617324981829289a1f1269bb3805772d1bf31",
+    "codex_coding/src/v0.1.20.62/factor_restore_segments.py": "1a91ac9e01557aff6ab92d8430e8a0ff0311cc1f8eedf37a255bde0062a07779",
+    "codex_coding/src/v0.1.20.61/full_factor_cache.py": "a89cb0ad2024b125fee185b6881f573aa14a63c3376f5e2b822a29682fa26642",
+    "codex_coding/src/v0.1.20.62/full_factor_paged_cache.py": "c64fbd4dedcb7858ed3be3464bb3e8aef38f3642f3ff4dc339dd9a86e0b9dfd2",
+    "codex_coding/src/v0.1.20.65/native_information_full_factor.py": "36650cad44084eadc1bc591abcff1ae3116d8a53a263731476ce28595cb3f2d9",
+    "codex_coding/src/v0.1.20.65/native_information_identity.py": "b68a70034870af4a5e16293d6cbc4e611804b8810398fc9c44a24938f729c1c1",
+    "codex_coding/src/v0.1.20.65/native_information_prepare.py": "d403f5500fd7a4d574914d0c01341895a28b01454b233f7f76150dc423023d55",
+    "codex_coding/src/v0.1.20.65/native_information_tree.py": "fea3f36b83ed717ce7fdeae72462da1359919418ffc281c4399bad6c6ce82d1d",
+    "codex_coding/src/v0.1.20.62/radix_fact_view.py": "63142953ad6054e9c0220545f42d3d5130404482d4de75eb799e6a55ce449493",
+    "codex_coding/src/v0.1.20.62/reclaim_candidate_reuse.py": "24bc5c145b039d4ec243fd71790db57cf9c840226880acbe2875e0f260c184b8",
+    "codex_coding/src/v0.1.20.62/reclaim_cold_inputs.py": "d1885532c08f47a20c33f9eb13a7fde4e7dc58eec6df7343864b7cf29f799554",
+    "codex_coding/src/v0.1.20.62/reclaim_fact_events.py": "13d61b5d92669a6f1dca7081a7fddabb0e6089946716af8e50e98588735c1ff6",
+    "codex_coding/src/v0.1.20.62/reclaim_group_reuse.py": "0970cf806e72d9f68660b38e5172967f0e8412e23b5d303cc8792bdaa96bcdc9",
+    "codex_coding/src/v0.1.20.62/reclaim_incremental_records.py": "2cd77b7811cf61e7b011bf1a271f018c5d9c094a79b955caf35ee582398792b5",
+    "codex_coding/src/v0.1.20.62/reclaim_local_coverage.py": "536fc5c7f0aeea3ebd7a66d5439700c15d719124724395cbb278d577fc29d71b",
+    "codex_coding/src/v0.1.20.62/reclaim_record_events.py": "aeca9d496564ceab3b5cce036945ba64f544e2db0705a700153e00f59a5d76e0",
+    "codex_coding/src/v0.1.20.65/reclaim_snapshot_reuse.py": "35809bfd3ffe824010c5fb2b00aecadf1e652bfd0bc1a25f1b6d85fa105cff94",
+    "codex_coding/src/v0.1.20.62/reclaim_static_facts.py": "08cf412d4e9e7e9be5e8b60b6337db38390b588d9b877f7b8293275d2a6c6c84",
+    "codex_coding/src/v0.1.20.62/reclaim_topology_delta.py": "bf4934e2ef325f1ccffcc69e482d525ae6a9082b67c5a53b56e56980c8698c75",
+    "codex_coding/src/v0.1.20.62/reclaim_tree_facts.py": "cdf97df7e7bfddf21891f6341ea02f10ff293e2bceb4f379f4e5c8cda2cf9e7e",
+    "codex_coding/src/v0.1.20.62/reclaim_validation.py": "73edf0ad492195757e5570cc8aeda5665766c51439968e93f87622f2cb307518",
+    "codex_coding/src/v0.1.20.61/token_restore_probe.py": "558f3d45e477bfe25792d791527f92d8afcab65c859caf50638da38f24e3468b",
+    "codex_coding/src/v0.1.20.62/tree_factor_cache.py": "cccc592092a1e4c76c378df10e55314911954b8755b8b07e24452e921e4ec00a",
+    "codex_coding/src/v0.1.20.62/tree_factor_facts.py": "cd0bcbafd632287c40175a05032a186146eb0b0bd3a74e028cdeb34bdb866260",
+    "codex_coding/src/v0.1.20.65/launch_group_rows_key_rebind_e2e.py": "f38d30b749d693bfa08ef1c521646fca842e46eb4b4fcd06ea008bee996ce194",
+    "codex_coding/src/v0.1.20.65/test_group_rows_key_rebind_e2e.py": "b7021d1a16c6556b64e35d26103cac981b75f2f1a34ed71aebb3ab07be395f0b",
+    "codex_coding/src/v0.1.20.66/inventory_factor_modules.py": "c8aab9dd135e0fd33e6999b26666c73b056d545b02f6357225f33985f0e92eb6",
+    "codex_coding/src/v0.1.20.66/migrate_factor_modules.py": "76ee70041ef252f47ddc6fcca6dd777ff398a9bd4b32d8de9e4ed06d9b7260e4",
+    "codex_coding/src/v0.1.20.66/migrate_group_rows_reference.py": "a3cca70ceda699c6a7c808057da5b056169ad75c8fd4040f48654a791cfd0ba8",
+    "codex_coding/src/v0.1.20.66/prepare_factor_module_reference.py": "9c3f4bc709dbebe610696c4be43a6829f3944900f3058e4d2331e97560cba790",
+    "codex_coding/src/v0.1.20.66/test_factor_module_contract.py": "351cdea59a7711264928e19afe9c63cd38344d21a19a2fa66714d7bc95629b25",
+    "codex_coding/src/v0.1.20.66/test_factor_module_identity.py": "910f1f716db00b6547d9f9bd65c067908aab50b6b7e5c3f83dc600b058881489",
+    "codex_coding/src/v0.1.20.66/test_factor_module_differential.py": "14ee7ddcec8f875460fe1ccb4abdfb94f17d16a2050228f9e30e5ebc1546d388",
+    "codex_coding/src/v0.1.20.66/check_factor_source_assertion.py": "593921c5efec091ade27b8527be62019159a40de99298a0d23d16bdb29899fe9",
+    "codex_coding/src/v0.1.20.66/validate_factor_modules.sh": "2465bbc77bfffedb71495f019d753f2ab4d5d83d5bd4f34775eeb0846b531ab9",
+    "codex_coding/src/v0.1.20.66/record_factor_modules.py": "4265975d0687c9879a551d48fb3942b4b1033d12a3379f4b2586307922fab9d6",
+    "codex_coding/results/v0.1.20.66/u5_stable_modules_20261027/dependencies.json": "725990f7420104753b5e001e2842270c94e9bc16d1b12fa2ef695f4188305458",
+    "codex_coding/results/v0.1.20.66/u5_stable_modules_20261027/migration.json": "cf2ba350cf31a62c75c5286e13ebbcb428fc37742465f7ec19527462d906d44b",
+    "codex_coding/results/v0.1.20.66/u5_stable_modules_20261027/preexisting_source_assertion.json": "fe5c64724fa4eebe95671ffa039a196f3aecb1925a5850532043f0a13cccf870"
+  },
+  "reports": {
+    "final/code_selection.xml": {
+      "tests": 5,
+      "sha256": "f9b05394691d241ae12ff6a137da9d44ed4bf841a21741b1ff2edc9acd264afb"
+    },
+    "final/legacy_hash.xml": {
+      "tests": 25,
+      "sha256": "95920d3acc142ba16797d5c3c75f79a28db9b3e385fa60895fa9835ce33377b2"
+    },
+    "final/lifecycle/final_probes.xml": {
+      "tests": 15,
+      "sha256": "356d6b5f0aa750469bc661a146b20538f4e6ef1f9f2b7fb130f12fc40090b005"
+    },
+    "final/lifecycle/prior_regressions/restore_differential.xml": {
+      "tests": 13,
+      "sha256": "ae43fb61781990b16229a919eeaedd965a309d9ced1f31b35442ad52231aea92"
+    },
+    "final/lifecycle/prior_regressions/restore_regressions.xml": {
+      "tests": 22,
+      "sha256": "04262aa280ad103bfbe2301a0f75eda1eb163c8f9377b30e15f9275eb7329df2"
+    },
+    "final/lifecycle/prior_regressions/u2_regressions/lease_and_prepare.xml": {
+      "tests": 26,
+      "sha256": "533f2278f893619a35e3b84e165d62f6446889756cd869b72d2111dd2c4c3ad7"
+    },
+    "final/lifecycle/prior_regressions/u2_regressions/runtime_fixture_r2.xml": {
+      "tests": 74,
+      "sha256": "5ec7a681c8bca169ee6985e28bf5d2bcff035a6efd57574145bc274d53964c93"
+    },
+    "final/lifecycle/publication_differential.xml": {
+      "tests": 7,
+      "sha256": "c1cdc4dcaeeb2f16254862937cc09a4ada6e604a6c914f1192f9a7a3880771cd"
+    },
+    "final/lifecycle/publication_regressions.xml": {
+      "tests": 127,
+      "sha256": "8f288498a4ebb651218eb60a23b33fbba1af7b394fd0cd06cf22e8148c1b8fc4"
+    },
+    "final/management.xml": {
+      "tests": 193,
+      "sha256": "081916f37b3989a139235357c89fbc14bf5c28ae4480d00406587f80a0315423"
+    },
+    "final/modules.xml": {
+      "tests": 3,
+      "sha256": "1c20fa6b03a0c2692e5ac7d2d408a90eb9997fb2fe9107cee9e5bcc84afee651"
+    }
+  },
+  "evidence_sha256": {
+    "final/modules.log": "a0d64f2cadbda0ffcef5231a5a906c3c917ce1155be0be43a33150ccba18052f",
+    "final/legacy_hash.log": "95ca729ee71d032010ada11b4b77aedd0ff89e09a0dd1c573f91889669608bb1",
+    "final/management.log": "d13b67ad0e13473691cef4d74de714d9a22728a7769040e5449ff52c89a16ea6",
+    "final/code_selection.log": "23bcb1634c97b784b0ec985988107387430b573243b3c93c7e2e70da6e7e8786",
+    "final/lifecycle/publication_regressions.log": "d507e11d5626cba36e76734393de0696ceb0fbec9d4b02138b3b82c2a6beb9c8",
+    "final/lifecycle/publication_differential.log": "33b39172d72c1425f947e742c2a45fb185f38871a5fefa83562d5a5ee3431407",
+    "final/lifecycle/final_probes.log": "2895d465a08a9d1d6c6b480975221b1ccb471e06f40a8a97ea4437cdf12833d9",
+    "final/lifecycle/prior_regressions/restore_regressions.log": "50c4efd1dd7c09c9d290fe0d1b8e57e0c10d5e3dfe48052bfc34535465ecde4f",
+    "final/lifecycle/prior_regressions/restore_differential.log": "6c49173b9e36f88e358cdc783fc1340c9a59af1f524f90b9cd09f320c131d3f4",
+    "final/lifecycle/prior_regressions/u2_regressions/runtime_fixture_r2.log": "c6502d583aca216dc135c91dd4704db083cb023f0192e8d557edbd616827a739",
+    "final/lifecycle/prior_regressions/u2_regressions/lease_and_prepare.log": "89fc90276c0d5dcf6a2a8694dd58c1e9486222b5e0b794c86d7f127cd3ed301f",
+    "final/legacy_hash.xml": "95920d3acc142ba16797d5c3c75f79a28db9b3e385fa60895fa9835ce33377b2",
+    "final/modules.xml": "1c20fa6b03a0c2692e5ac7d2d408a90eb9997fb2fe9107cee9e5bcc84afee651",
+    "final/management.xml": "081916f37b3989a139235357c89fbc14bf5c28ae4480d00406587f80a0315423",
+    "final/code_selection.xml": "f9b05394691d241ae12ff6a137da9d44ed4bf841a21741b1ff2edc9acd264afb",
+    "final/lifecycle/final_probes.xml": "356d6b5f0aa750469bc661a146b20538f4e6ef1f9f2b7fb130f12fc40090b005",
+    "final/lifecycle/publication_regressions.xml": "8f288498a4ebb651218eb60a23b33fbba1af7b394fd0cd06cf22e8148c1b8fc4",
+    "final/lifecycle/publication_differential.xml": "c1cdc4dcaeeb2f16254862937cc09a4ada6e604a6c914f1192f9a7a3880771cd",
+    "final/lifecycle/prior_regressions/restore_regressions.xml": "04262aa280ad103bfbe2301a0f75eda1eb163c8f9377b30e15f9275eb7329df2",
+    "final/lifecycle/prior_regressions/restore_differential.xml": "ae43fb61781990b16229a919eeaedd965a309d9ced1f31b35442ad52231aea92",
+    "final/lifecycle/prior_regressions/u2_regressions/runtime_fixture_r2.xml": "5ec7a681c8bca169ee6985e28bf5d2bcff035a6efd57574145bc274d53964c93",
+    "final/lifecycle/prior_regressions/u2_regressions/lease_and_prepare.xml": "533f2278f893619a35e3b84e165d62f6446889756cd869b72d2111dd2c4c3ad7",
+    "management_regressions.log": "891083967d508c6656a3d78e2c62f01bd70877cc5e0aed3323993f952308fad4",
+    "differential_r6.log": "52f5671dad7d441b53dad622139beeca5664c69f68d57408b8725acd2e143614",
+    "preexisting_source_assertion.log": "f0264a79ee437aebf7961d0bbc68003ff134f485bc6cd897124719aa5ccd2688",
+    "differential_r4.log": "3051e8b6256f6e43eed7088832bfb56e383713651f580fa8c2676b2e9d6d7392",
+    "differential_r5.log": "4772f2be2cba510de6bc93ab9e8dd9fe4b79b2cd312aaa24b37b81c704bd2af5",
+    "adapters_r2.log": "b2be55704c5dd80faf759df4330452872bc571af12fb60b8108781df2a7277cd",
+    "tree_facts_uint64.log": "f36190e3d27f36939e033f2ba6e54f24aefbaa63bfa05bc9055aee0a875d6069",
+    "reference_sources.json": "338ec6b3abba0eabf746c9701e76ac6620e0858eeb53819f3d96a5a700bacc4c",
+    "preexisting_source_assertion.json": "fe5c64724fa4eebe95671ffa039a196f3aecb1925a5850532043f0a13cccf870",
+    "differential_r6/summary.json": "62a318b85c8f2c37b7dd0917e2705be94fb77f384b0d933c724b50ee7fd9bcf5"
+  },
+  "differential": {
+    "limitation": "prepare pressure fixture: no-online-observer; candidate/valuation need separate tests",
+    "reference": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.66/u5_stable_modules_20261027/reference_workspace",
+    "status": "pass",
+    "workers": {
+      "lease": {
+        "checkpoints": [
+          "cold_publish",
+          "acquire",
+          "repeat_acquire",
+          "rebind_endpoint",
+          "acquire_fault_rollback",
+          "withdraw_reader_protected",
+          "release_drain",
+          "repeat_release",
+          "assert_drained"
+        ],
+        "equal": true
+      },
+      "prepare": {
+        "checkpoints": [
+          "empty",
+          "full_with_reader",
+          "pressure_pending",
+          "pressure_published",
+          "drained"
+        ],
+        "equal": true
+      },
+      "publication": {
+        "checkpoints": [
+          "cold_split.cold_capture",
+          "cold_split.cold_publish",
+          "cold_split.real_split",
+          "cold_split.publish_after_split",
+          "cold_split.unpublished_capture",
+          "cold_split.finish_cancel",
+          "cold_split.drained",
+          "interior.cold_capture",
+          "interior.cold_publish",
+          "interior.interior_fallback",
+          "interior.unpublished_capture",
+          "interior.finish_cancel",
+          "interior.drained"
+        ],
+        "equal": true
+      }
+    }
+  },
+  "import_audits": {
+    "lease.new.imports.json": {
+      "sources": 546,
+      "escaped": [],
+      "sha256": "cb5bed804c102f07f733950c748315c0211291986ccb7bf045c200f1e7162f68"
+    },
+    "lease.old.imports.json": {
+      "sources": 539,
+      "escaped": [],
+      "sha256": "4a225405e79793a2f8b7bfdb4cd5a78877b6c4d4cd1c8f650b3488a8eb2471db"
+    },
+    "prepare.new.imports.json": {
+      "sources": 545,
+      "escaped": [],
+      "sha256": "502172fbd737c2016af55eee2f9374cc2dbe1e97c75b0fb859532c34fd8bf414"
+    },
+    "prepare.old.imports.json": {
+      "sources": 538,
+      "escaped": [],
+      "sha256": "3e32568df70b995f58d44c9f05d706ebda66e69a8248b0a8c5cf3e2741ca5c07"
+    },
+    "publication.new.imports.json": {
+      "sources": 547,
+      "escaped": [],
+      "sha256": "bde8567832c985d838fd101249b7dae27f066625c7df9728505093d192e9e396"
+    },
+    "publication.old.imports.json": {
+      "sources": 540,
+      "escaped": [],
+      "sha256": "2fdb623e50ce831512861fac4260a0c1788bf553ee06f0c4028431dfd8d81288"
+    }
+  },
+  "known_historical_test": {
+    "pre_migration_assertion_failed": true,
+    "relocated_ast_equal": true,
+    "original_sha256": "f951af0ab464e1cb2d895d8c007fccb992d2a63953e60e075da11a0b74896f7b",
+    "historical_oracle_sha256": "022ce744200f51bcb668f981c04dc3fd1b6c5b129e6ddcf00499a8ad9d369fbc",
+    "test": "test_native_information_value.NativeInformationValueTests.test_default_off_no_added_allocations_against_original_source",
+    "scope": "Historical byte oracle already stale; not fixed or waived as passing"
+  },
+  "gpu_used": false,
+  "e2_parent_accepted_by_user": true,
+  "e3_completed": false,
+  "accepted_baseline_replaced": false,
+  "performance_claim": false
+}

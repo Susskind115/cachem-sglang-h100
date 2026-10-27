@@ -1,0 +1,8 @@
+{
+  "pre_migration_assertion_failed": true,
+  "relocated_ast_equal": true,
+  "original_sha256": "f951af0ab464e1cb2d895d8c007fccb992d2a63953e60e075da11a0b74896f7b",
+  "historical_oracle_sha256": "022ce744200f51bcb668f981c04dc3fd1b6c5b129e6ddcf00499a8ad9d369fbc",
+  "test": "test_native_information_value.NativeInformationValueTests.test_default_off_no_added_allocations_against_original_source",
+  "scope": "Historical byte oracle already stale; not fixed or waived as passing"
+}

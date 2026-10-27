@@ -1,0 +1,96 @@
+W1027 07:51:17.749000 2447943 site-packages/torch/utils/_pytree.py:630] <enum 'KernelPreference'> is an Enum subclass and is now natively supported by torch.compile as an opaque value type. Calling register_constant() on Enum subclasses is deprecated and will be an error in a future release.
+W1027 07:51:17.773000 2447943 site-packages/torch/utils/_pytree.py:630] <enum 'ScaleCalculationMode'> is an Enum subclass and is now natively supported by torch.compile as an opaque value type. Calling register_constant() on Enum subclasses is deprecated and will be an error in a future release.
+W1027 07:51:20.412000 2447943 site-packages/torch/utils/cpp_extension.py:178] No CUDA runtime is found, using CUDA_HOME='/usr/local/cuda'
+usage: __main__.py [--group-rows-key-rebind {off,on}]
+__main__.py: error: argument --group-rows-key-rebind: invalid choice: 'invalid' (choose from off, on)
+...F..F...uuuuuu.uuuuuuuuuu....uuu.......CPU bootstrap: False explicit targets 0
+CPU bootstrap: False inherited targets 0
+CPU bootstrap: True explicit targets 48
+CPU bootstrap: True inherited targets 48
+.uuuuuuuuu.
+=================================== FAILURES ===================================
+________________ Contracts.test_real_parent_bootstrap_cpu_only _________________
+
+self = <test_group_rows_key_rebind_e2e.Contracts testMethod=test_real_parent_bootstrap_cpu_only>
+
+    def test_real_parent_bootstrap_cpu_only(self):
+        for mode in ("on", "off"):
+            completed = subprocess.run([sys.executable, "-B", str(Path(__file__).absolute()), "--worker", mode],
+                cwd=ROOT, env=dict(os.environ, CUDA_VISIBLE_DEVICES="", PYTHONDONTWRITEBYTECODE="1"),
+                text=True, capture_output=True, timeout=100)
+>           self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+E           AssertionError: 1 != 0 : W1027 07:51:27.651000 2448546 site-packages/torch/utils/_pytree.py:630] <enum 'KernelPreference'> is an Enum subclass and is now natively supported by torch.compile as an opaque value type. Calling register_constant() on Enum subclasses is deprecated and will be an error in a future release.
+E           W1027 07:51:27.672000 2448546 site-packages/torch/utils/_pytree.py:630] <enum 'ScaleCalculationMode'> is an Enum subclass and is now natively supported by torch.compile as an opaque value type. Calling register_constant() on Enum subclasses is deprecated and will be an error in a future release.
+E           Traceback (most recent call last):
+E             File "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.65/test_group_rows_key_rebind_e2e.py", line 213, in <module>
+E               print("KEY_REBIND_RECEIPT " + json.dumps(worker(sys.argv[2]), sort_keys=True), flush=True)
+E                                                        ^^^^^^^^^^^^^^^^^^^
+E             File "/home/wuhang/wuhang/cachem_wh/codex_coding/src/v0.1.20.65/test_group_rows_key_rebind_e2e.py", line 160, in worker
+E               template = json.loads(config.read_text())["launch_templates"]["full_factor"]
+E                                     ^^^^^^^^^^^^^^^^^^
+E             File "/home/wuhang/miniconda3/envs/cachem/lib/python3.12/pathlib.py", line 1027, in read_text
+E               with self.open(mode='r', encoding=encoding, errors=errors) as f:
+E                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E             File "/home/wuhang/miniconda3/envs/cachem/lib/python3.12/pathlib.py", line 1013, in open
+E               return io.open(self, mode, buffering, encoding, errors, newline)
+E                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E           FileNotFoundError: [Errno 2] No such file or directory: '/home/wuhang/wuhang/cachem_wh/main_lib/sglang/python/configuration.json'
+
+codex_coding/src/v0.1.20.65/test_group_rows_key_rebind_e2e.py:149: AssertionError
+_ NativeInformationValueTests.test_default_off_no_added_allocations_against_original_source _
+
+self = <test_native_information_value.NativeInformationValueTests testMethod=test_default_off_no_added_allocations_against_original_source>
+
+    def test_default_off_no_added_allocations_against_original_source(self):
+        baseline = OUTPUT / "baseline_sources"
+    
+        def import_normalized(node):
+            node = ast.parse(node) if isinstance(node, (str, bytes)) else node
+            prefix = "sglang.srt.mem_cache.full_factor."
+            for item in ast.walk(node):
+                if isinstance(item, ast.ImportFrom) and item.module and item.module.startswith(prefix):
+                    item.module = item.module[len(prefix):]
+                elif isinstance(item, ast.Import):
+                    for alias in item.names:
+                        if alias.name.startswith(prefix):
+                            alias.name = alias.name[len(prefix):]
+                elif isinstance(item, ast.Constant) and isinstance(item.value, str) and item.value.startswith(prefix):
+                    item.value = item.value[len(prefix):]
+            return ast.dump(node)
+    
+        for filename in ("tree_factor_facts.py",):
+            current = Path(inspect.getsourcefile(facts_module))
+>           self.assertEqual(import_normalized(current.read_bytes()),
+                             import_normalized((baseline / filename).read_bytes()))
+E           AssertionError: 'Modu[522 chars]ting canonical flat-token SHA256 identity; int[166639 chars]=[])' != 'Modu[522 chars]ting SHA256 uint64-LE identity; interior posit[152570 chars]=[])'
+
+codex_coding/src/v0.1.20.65/test_native_information_value.py:209: AssertionError
+=============================== warnings summary ===============================
+<frozen importlib._bootstrap>:488
+  <frozen importlib._bootstrap>:488: DeprecationWarning: builtin type SwigPyPacked has no __module__ attribute
+
+<frozen importlib._bootstrap>:488
+  <frozen importlib._bootstrap>:488: DeprecationWarning: builtin type SwigPyObject has no __module__ attribute
+
+../../miniconda3/envs/cachem/lib/python3.12/site-packages/torch/jit/_script.py:365: 14 warnings
+  /home/wuhang/miniconda3/envs/cachem/lib/python3.12/site-packages/torch/jit/_script.py:365: DeprecationWarning: `torch.jit.script_method` is deprecated. Please switch to `torch.compile` or `torch.export`.
+    warnings.warn(
+
+main_lib/sglang/python/sglang/srt/layers/quantization/awq/awq.py:52
+  /home/wuhang/wuhang/cachem_wh/main_lib/sglang/python/sglang/srt/layers/quantization/awq/awq.py:52: UserWarning: Only CUDA, HIP and XPU support AWQ currently.
+    warnings.warn(f"Only CUDA, HIP and XPU support AWQ currently.")
+
+main_lib/sglang/python/sglang/srt/layers/quantization/gguf.py:69
+  /home/wuhang/wuhang/cachem_wh/main_lib/sglang/python/sglang/srt/layers/quantization/gguf.py:69: UserWarning: Only CUDA, MUSA and NPU support GGUF quantization currently.
+    warnings.warn(f"Only CUDA, MUSA and NPU support GGUF quantization currently.")
+
+main_lib/sglang/python/sglang/kernels/ops/attention/fla/utils.py:233
+  /home/wuhang/wuhang/cachem_wh/main_lib/sglang/python/sglang/kernels/ops/attention/fla/utils.py:233: UserWarning: Triton is not supported on current platform, roll back to CPU.
+    warnings.warn(
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED codex_coding/src/v0.1.20.65/test_group_rows_key_rebind_e2e.py::Contracts::test_real_parent_bootstrap_cpu_only
+FAILED codex_coding/src/v0.1.20.65/test_native_information_value.py::NativeInformationValueTests::test_default_off_no_added_allocations_against_original_source
+2 failed, 22 passed, 19 warnings, 28 subtests passed in 72.29s (0:01:12)
+sys:1: DeprecationWarning: builtin type swigvarlink has no __module__ attribute

@@ -1,0 +1,5 @@
+uuuuuuuuu.uuuuuuuuuuuuuuuuuuu.uuuuuuuuuuuu.uuuuuu.uuu.uuuuuuuuuuuuuuu.W1027 08:06:34.856000 2489319 site-packages/torch/utils/_pytree.py:630] <enum 'KernelPreference'> is an Enum subclass and is now natively supported by torch.compile as an opaque value type. Calling register_constant() on Enum subclasses is deprecated and will be an error in a future release.
+W1027 08:06:34.878000 2489319 site-packages/torch/utils/_pytree.py:630] <enum 'ScaleCalculationMode'> is an Enum subclass and is now natively supported by torch.compile as an opaque value type. Calling register_constant() on Enum subclasses is deprecated and will be an error in a future release.
+uuuuuuuuuuuuuPASS: 13 real CPU U4 states; no State transition/planner coverage
+.
+7 passed, 77 subtests passed in 38.89s

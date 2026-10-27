@@ -1,0 +1,49 @@
+{
+  "limitation": "prepare pressure fixture: no-online-observer; candidate/valuation need separate tests",
+  "reference": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.66/u5_stable_modules_20261027/reference_workspace",
+  "status": "pass",
+  "workers": {
+    "lease": {
+      "checkpoints": [
+        "cold_publish",
+        "acquire",
+        "repeat_acquire",
+        "rebind_endpoint",
+        "acquire_fault_rollback",
+        "withdraw_reader_protected",
+        "release_drain",
+        "repeat_release",
+        "assert_drained"
+      ],
+      "equal": true
+    },
+    "prepare": {
+      "checkpoints": [
+        "empty",
+        "full_with_reader",
+        "pressure_pending",
+        "pressure_published",
+        "drained"
+      ],
+      "equal": true
+    },
+    "publication": {
+      "checkpoints": [
+        "cold_split.cold_capture",
+        "cold_split.cold_publish",
+        "cold_split.real_split",
+        "cold_split.publish_after_split",
+        "cold_split.unpublished_capture",
+        "cold_split.finish_cancel",
+        "cold_split.drained",
+        "interior.cold_capture",
+        "interior.cold_publish",
+        "interior.interior_fallback",
+        "interior.unpublished_capture",
+        "interior.finish_cancel",
+        "interior.drained"
+      ],
+      "equal": true
+    }
+  }
+}

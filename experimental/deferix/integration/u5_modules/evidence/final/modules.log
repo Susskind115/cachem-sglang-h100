@@ -1,0 +1,5 @@
+uuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuu..old-first: {"globals": 678, "modules": 33, "patched_modules": 29, "without_functions": ["chunk_prefill_cost", "cold_tail_value", "factor_leaf_frontier", "native_information_tree"]}
+ucore-first: {"canonical_pickles": 4, "globals": 678, "legacy_pickles": 4, "modules": 33, "patched_modules": 29, "without_functions": ["chunk_prefill_cost", "cold_tail_value", "factor_leaf_frontier", "native_information_tree"]}
+ucore-only: {"canonical_pickles": 4, "codex_imports": {}, "modules": 33}
+u.
+3 passed, 36 subtests passed in 35.79s
