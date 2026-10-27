@@ -761,6 +761,24 @@ class LogitsProcessor(nn.Module):
         self._fp32_lm_head_weight_cache = None
 
     def _get_fp32_lm_head_weight(self, weight: torch.Tensor) -> torch.Tensor:
+        previous = self._fp32_lm_head_weight_cache
+        value = self._get_fp32_lm_head_weight_runtime(weight)
+        observer = getattr(self, "_deferix_observer", None)
+        if observer is not None and observer.enabled:
+            stats = observer.head_stats
+            stats["calls"] += 1
+            cached = self._fp32_lm_head_weight_cache
+            if cached is not None and value is cached[2]:
+                stats["hits" if cached is previous else "builds"] += 1
+                stats["cached_bytes"] = value.numel() * value.element_size()
+            else:
+                stats["uncached"] += 1
+            if stats["calls"] == 1:
+                stats.update(enabled=self.cache_fp32_lm_head_weight,
+                             weight_shape=list(weight.shape), weight_is_inference=torch.is_inference(weight))
+        return value
+
+    def _get_fp32_lm_head_weight_runtime(self, weight: torch.Tensor) -> torch.Tensor:
         if not self.cache_fp32_lm_head_weight or weight.dtype == torch.float32:
             return weight.to(torch.float32)
         try:

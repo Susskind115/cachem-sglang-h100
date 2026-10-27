@@ -1,0 +1,13 @@
+--- a/codex_coding/src/v0.1.20.65/launch_group_rows_key_rebind_e2e.py
++++ b/codex_coding/src/v0.1.20.65/launch_group_rows_key_rebind_e2e.py
+@@ -13,8 +13,8 @@
+ ROOT = Path(os.path.abspath(__file__)).parents[3]
+ BASELINE_SOURCE = ROOT / "main_lib/sglang/python/sglang/srt/mem_cache/full_factor/group_rows_pre_rebind.py"
+ CURRENT_SOURCE = ROOT / "main_lib/sglang/python/sglang/srt/mem_cache/full_factor/reclaim_group_reuse.py"
+-EXPECTED_BASELINE_SHA = "6d4625e4a9785517b207df1ecf53d617d9c4af112f0911271f6651d69b328932"
+-EXPECTED_CURRENT_SHA = "bc379a30c4b9b853eff11923e427769ef434fb02386e2263e8dce6d90230fc05"
++EXPECTED_BASELINE_SHA = "588b388439802cffcac2825bb777b590acbbfdf7d96019a7329dea3210086c97"
++EXPECTED_CURRENT_SHA = "eb6638c1392bbffd5e9bf3cf7a5c70f01c3d829493dc9444e7deee5c4a00ad91"
+ FLAG = "--group-rows-key-rebind"
+ ENV = "DEFERIX_GROUP_ROWS_KEY_REBIND"
+ REBIND_BLOCK = ast.parse('''

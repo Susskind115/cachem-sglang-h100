@@ -1,0 +1,38 @@
+W1027 10:24:01.341000 2943472 site-packages/torch/utils/_pytree.py:630] <enum 'KernelPreference'> is an Enum subclass and is now natively supported by torch.compile as an opaque value type. Calling register_constant() on Enum subclasses is deprecated and will be an error in a future release.
+W1027 10:24:01.364000 2943472 site-packages/torch/utils/_pytree.py:630] <enum 'ScaleCalculationMode'> is an Enum subclass and is now natively supported by torch.compile as an opaque value type. Calling register_constant() on Enum subclasses is deprecated and will be an error in a future release.
+W1027 10:24:03.854000 2943472 site-packages/torch/utils/cpp_extension.py:178] No CUDA runtime is found, using CUDA_HOME='/usr/local/cuda'
+uu...uuuuuuuuuuuuuuuuuuuuuuuuuuuuu.uuuu....W1027 10:24:59.683000 2946390 site-packages/torch/utils/_pytree.py:630] <enum 'KernelPreference'> is an Enum subclass and is now natively supported by torch.compile as an opaque value type. Calling register_constant() on Enum subclasses is deprecated and will be an error in a future release.
+W1027 10:24:59.709000 2946390 site-packages/torch/utils/_pytree.py:630] <enum 'ScaleCalculationMode'> is an Enum subclass and is now natively supported by torch.compile as an opaque value type. Calling register_constant() on Enum subclasses is deprecated and will be an error in a future release.
+/home/wuhang/wuhang/cachem_wh/main_lib/sglang/python/sglang/srt/layers/quantization/awq/awq.py:52: UserWarning: Only CUDA, HIP and XPU support AWQ currently.
+  warnings.warn(f"Only CUDA, HIP and XPU support AWQ currently.")
+/home/wuhang/wuhang/cachem_wh/main_lib/sglang/python/sglang/srt/layers/quantization/gguf.py:69: UserWarning: Only CUDA, MUSA and NPU support GGUF quantization currently.
+  warnings.warn(f"Only CUDA, MUSA and NPU support GGUF quantization currently.")
+W1027 10:25:02.291000 2946390 site-packages/torch/utils/cpp_extension.py:178] No CUDA runtime is found, using CUDA_HOME='/usr/local/cuda'
+..uu..uuuu..............uu.{"case": "equal_weighted_then_withdraw", "ordinary_hits": 1, "following_fast_hits": 1, "weighted_checks": 1, "group_calculations": 0, "same_result": true}
+....
+=============================== warnings summary ===============================
+<frozen importlib._bootstrap>:488
+  <frozen importlib._bootstrap>:488: DeprecationWarning: builtin type SwigPyPacked has no __module__ attribute
+
+<frozen importlib._bootstrap>:488
+  <frozen importlib._bootstrap>:488: DeprecationWarning: builtin type SwigPyObject has no __module__ attribute
+
+../../miniconda3/envs/cachem/lib/python3.12/site-packages/torch/jit/_script.py:365: 14 warnings
+  /home/wuhang/miniconda3/envs/cachem/lib/python3.12/site-packages/torch/jit/_script.py:365: DeprecationWarning: `torch.jit.script_method` is deprecated. Please switch to `torch.compile` or `torch.export`.
+    warnings.warn(
+
+main_lib/sglang/python/sglang/srt/layers/quantization/awq/awq.py:52
+  /home/wuhang/wuhang/cachem_wh/main_lib/sglang/python/sglang/srt/layers/quantization/awq/awq.py:52: UserWarning: Only CUDA, HIP and XPU support AWQ currently.
+    warnings.warn(f"Only CUDA, HIP and XPU support AWQ currently.")
+
+main_lib/sglang/python/sglang/srt/layers/quantization/gguf.py:69
+  /home/wuhang/wuhang/cachem_wh/main_lib/sglang/python/sglang/srt/layers/quantization/gguf.py:69: UserWarning: Only CUDA, MUSA and NPU support GGUF quantization currently.
+    warnings.warn(f"Only CUDA, MUSA and NPU support GGUF quantization currently.")
+
+codex_coding/src/v0.1.20.66/test_deferix_store_integration.py::DeferixStoreIntegration::test_factory_matches_native_cpu_lifecycle
+  /home/wuhang/wuhang/cachem_wh/main_lib/sglang/python/sglang/kernels/ops/attention/fla/utils.py:233: UserWarning: Triton is not supported on current platform, roll back to CPU.
+    warnings.warn(
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+31 passed, 19 warnings, 43 subtests passed in 71.70s (0:01:11)
+sys:1: DeprecationWarning: builtin type swigvarlink has no __module__ attribute

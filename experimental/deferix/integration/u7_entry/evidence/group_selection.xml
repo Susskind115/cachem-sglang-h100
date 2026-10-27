@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="1" skipped="0" tests="9" time="9.582" timestamp="2026-10-27T10:08:48.664390+00:00" hostname="master"><testcase classname="codex_coding.src.v0.1.20.66.test_deferix_group_selection.Fixture" name="test_budget_failure_does_not_rebind_before_rejection" time="0.005" /><testcase classname="codex_coding.src.v0.1.20.66.test_deferix_group_selection.Fixture" name="test_changed_weights_recalculate" time="0.001" /><testcase classname="codex_coding.src.v0.1.20.66.test_deferix_group_selection.Fixture" name="test_disabled_and_missing_switch_preserve_old_key_behavior" time="0.001" /><testcase classname="codex_coding.src.v0.1.20.66.test_deferix_group_selection.Fixture" name="test_equal_new_weighted_then_withdraw_restores_fast_path" time="0.002" /><testcase classname="codex_coding.src.v0.1.20.66.test_deferix_group_selection.Fixture" name="test_exception_clears_carried_rows" time="0.001" /><testcase classname="codex_coding.src.v0.1.20.66.test_deferix_group_selection.Fixture" name="test_same_weighted_ordinary_hit_does_not_replace_entry" time="0.001" /><testcase classname="codex_coding.src.v0.1.20.66.test_deferix_group_selection.GroupSelectionTests" name="test_explicit_off_preserves_old_rows_and_counters" time="0.001"><failure message="TypeError: group_rows() missing 1 required keyword-only argument: 'proven_summary'">self = &lt;test_deferix_group_selection.GroupSelectionTests testMethod=test_explicit_off_preserves_old_rows_and_counters&gt;
+
+    def test_explicit_off_preserves_old_rows_and_counters(self):
+        original = reclaim_group_reuse.ReclaimGroupReuse.group_rows
+&gt;       self.assertEqual(self.exercise(False), self.exercise(True))
+                         ^^^^^^^^^^^^^^^^^^^^
+
+codex_coding/src/v0.1.20.66/test_deferix_group_selection.py:48: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+codex_coding/src/v0.1.20.66/test_deferix_group_selection.py:25: in exercise
+    result = invoke()
+             ^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+    def invoke():
+        reuse = fixture.adapter._reclaim_reuse
+        args = (fixture.adapter, "g", fixture.prefix, None, (), fixture.records,
+                fixture.costs, 0, 0)
+        kwargs = dict(proven_summary_key=fixture.coverage.summary_by_key())
+&gt;       return reuse.rows_for_group(*args, **kwargs) if explicit else old(reuse, *args, **kwargs)
+                                                                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       TypeError: group_rows() missing 1 required keyword-only argument: 'proven_summary'
+
+codex_coding/src/v0.1.20.66/test_deferix_group_selection.py:22: TypeError</failure></testcase></testsuite></testsuites>

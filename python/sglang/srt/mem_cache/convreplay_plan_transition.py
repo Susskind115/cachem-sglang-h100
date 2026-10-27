@@ -177,6 +177,9 @@ class StatePlanTransition:
             ticket.ref.generation,
             len(self.entries),
         )
+        observer = getattr(self, "_deferix_observer", None)
+        if observer is not None:
+            observer.state_record(self, action, ticket)
 
     def _reserve_slot(self, diagnostic=None):
         if diagnostic is not None:

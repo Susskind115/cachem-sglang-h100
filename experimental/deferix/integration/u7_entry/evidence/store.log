@@ -1,0 +1,54 @@
+W1027 09:50:52.117000 2844014 site-packages/torch/utils/_pytree.py:630] <enum 'KernelPreference'> is an Enum subclass and is now natively supported by torch.compile as an opaque value type. Calling register_constant() on Enum subclasses is deprecated and will be an error in a future release.
+W1027 09:50:52.143000 2844014 site-packages/torch/utils/_pytree.py:630] <enum 'ScaleCalculationMode'> is an Enum subclass and is now natively supported by torch.compile as an opaque value type. Calling register_constant() on Enum subclasses is deprecated and will be an error in a future release.
+W1027 09:50:55.056000 2844014 site-packages/torch/utils/cpp_extension.py:178] No CUDA runtime is found, using CUDA_HOME='/usr/local/cuda'
+F
+=================================== FAILURES ===================================
+______ DeferixStoreIntegration.test_factory_matches_native_cpu_lifecycle _______
+
+self = <test_deferix_store_integration.DeferixStoreIntegration testMethod=test_factory_matches_native_cpu_lifecycle>
+
+    def test_factory_matches_native_cpu_lifecycle(self):
+        from sglang.srt.mem_cache.full_factor import integration
+        from sglang.srt.mem_cache.full_factor.cold_tail_value import ColdTailValueAdapter
+        from sglang.srt.mem_cache.full_factor.factor_coverage_view import IncrementalCoverageIndex
+    
+        classes = (*benchmark.native_class().__mro__, ColdTailValueAdapter, IncrementalCoverageIndex)
+        before = [(cls, dict(vars(cls))) for cls in classes]
+        try:
+            control = self.exercise(False)
+>           actual = self.exercise(True)
+                     ^^^^^^^^^^^^^^^^^^^
+
+codex_coding/src/v0.1.20.66/test_deferix_store_integration.py:174: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+codex_coding/src/v0.1.20.66/test_deferix_store_integration.py:90: in exercise
+    self.assertEqual(len(cache.slots), mapping_budget)
+E   AssertionError: 8192 != 256
+=============================== warnings summary ===============================
+codex_coding/src/v0.1.20.66/test_deferix_store_integration.py::DeferixStoreIntegration::test_factory_matches_native_cpu_lifecycle
+  <frozen importlib._bootstrap>:488: DeprecationWarning: builtin type SwigPyPacked has no __module__ attribute
+
+codex_coding/src/v0.1.20.66/test_deferix_store_integration.py::DeferixStoreIntegration::test_factory_matches_native_cpu_lifecycle
+  <frozen importlib._bootstrap>:488: DeprecationWarning: builtin type SwigPyObject has no __module__ attribute
+
+codex_coding/src/v0.1.20.66/test_deferix_store_integration.py: 14 warnings
+  /home/wuhang/miniconda3/envs/cachem/lib/python3.12/site-packages/torch/jit/_script.py:365: DeprecationWarning: `torch.jit.script_method` is deprecated. Please switch to `torch.compile` or `torch.export`.
+    warnings.warn(
+
+codex_coding/src/v0.1.20.66/test_deferix_store_integration.py::DeferixStoreIntegration::test_factory_matches_native_cpu_lifecycle
+  /home/wuhang/wuhang/cachem_wh/main_lib/sglang/python/sglang/srt/layers/quantization/awq/awq.py:52: UserWarning: Only CUDA, HIP and XPU support AWQ currently.
+    warnings.warn(f"Only CUDA, HIP and XPU support AWQ currently.")
+
+codex_coding/src/v0.1.20.66/test_deferix_store_integration.py::DeferixStoreIntegration::test_factory_matches_native_cpu_lifecycle
+  /home/wuhang/wuhang/cachem_wh/main_lib/sglang/python/sglang/srt/layers/quantization/gguf.py:69: UserWarning: Only CUDA, MUSA and NPU support GGUF quantization currently.
+    warnings.warn(f"Only CUDA, MUSA and NPU support GGUF quantization currently.")
+
+codex_coding/src/v0.1.20.66/test_deferix_store_integration.py::DeferixStoreIntegration::test_factory_matches_native_cpu_lifecycle
+  /home/wuhang/wuhang/cachem_wh/main_lib/sglang/python/sglang/kernels/ops/attention/fla/utils.py:233: UserWarning: Triton is not supported on current platform, roll back to CPU.
+    warnings.warn(
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED codex_coding/src/v0.1.20.66/test_deferix_store_integration.py::DeferixStoreIntegration::test_factory_matches_native_cpu_lifecycle
+1 failed, 19 warnings in 13.27s
+sys:1: DeprecationWarning: builtin type swigvarlink has no __module__ attribute

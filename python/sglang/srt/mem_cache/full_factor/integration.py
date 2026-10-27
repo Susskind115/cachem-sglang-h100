@@ -1,0 +1,95 @@
+"""Construct the selected store using existing objects and explicit settings."""
+
+from dataclasses import replace
+import hashlib
+from pathlib import Path
+
+
+STORE_FLAGS = (
+    "use_restore_identity_reuse", "use_boundary_identity_reuse",
+    "use_lightweight_withdraw_delta", "use_lightweight_split_publish",
+    "use_native_sequence_identity", "use_ready_prefix_inheritance",
+    "use_withdraw_fact_count_fix", "use_cross_transaction_group_rows",
+)
+
+
+def create_store(runtime, config):
+    from .capture_capacity import capture_mapping_capacity
+    from .cold_tail_value import ColdTailValueAdapter
+    from .factor_coverage_view import IncrementalCoverageIndex
+    from .native_information_full_factor import NativeInformationFullFactorCache
+
+    store = NativeInformationFullFactorCache.__new__(NativeInformationFullFactorCache)
+    store.runtime = runtime
+    for flag in STORE_FLAGS:
+        setattr(store, flag, True)
+    store.use_reclaim_snapshot_reuse = False
+    store.group_rows_key_rebind = False
+    store.use_native_state = False
+    adapter = ColdTailValueAdapter(
+        store, cold_enabled=True, cold_strength=config.cold_strength,
+        demand_config=config.demand_config(), use_reclaim_group_reuse=False,
+    )
+    adapter.use_record_input_proof = False
+    adapter.use_incremental_records = False
+    adapter.use_record_events = False
+    adapter.use_coverage_summary = True
+    adapter.records_check_mode = "off"
+    adapter._source_mapped_detail = False
+    store.__init__(
+        runtime, capacity=runtime._full_factor_token_capacity,
+        max_batch_tokens=capture_mapping_capacity(runtime), restore_mode="direct",
+        reuse_batch_restore=False, eviction_policy="lru", value_adapter=adapter,
+        reclaim_selection="sequential", tail_reclaim=True,
+        tail_reclaim_headroom_pages=config.tail_headroom_pages,
+        reclaim_context=config.reclaim_context,
+    )
+    store._source_mapped_detail = False
+    store.coverage_index = IncrementalCoverageIndex(store)
+    store._demand_reclaims, store._cold_trace, store._tail_trace = [], [], []
+    store._demand_reclaims_dropped = store._cold_dropped = store._tail_dropped = 0
+    return store
+
+
+def initialize_runtime(runtime):
+    config = runtime._deferix_config
+    from sglang.srt.mem_cache.convreplay_identity import prefix_identity_mode
+
+    if prefix_identity_mode() != "sglang_uint32":
+        raise ValueError("Selected Deferix requires the uint32 identity producer at startup")
+    if runtime.shared_factor_pool is None or runtime._full_factor_token_capacity <= 0:
+        raise ValueError("Deferix requires the configured Full Factor pool")
+    if runtime._online_planner.enable_factors:
+        raise ValueError("Deferix requires State-only online planning")
+    store = create_store(runtime, config)
+    runtime._full_factor_store = store
+    core = runtime._online_planner._unified_planner
+    core.config = replace(core.config, max_local_budget_state_equivalents=config.local_state_cap)
+    runtime.candidate_maintenance = "lazy"
+    runtime.state_planner = "linear_hull"
+    runtime.audited = False
+    source = Path(__file__).with_name("group_rows_pre_rebind.py")
+    current = source.with_name("reclaim_group_reuse.py")
+    baseline_sha = hashlib.sha256(source.read_bytes()).hexdigest()
+    runtime.group_rows_key_rebind = dict(
+        enabled=False, baseline_sha256=baseline_sha,
+        current_sha256=hashlib.sha256(current.read_bytes()).hexdigest(),
+        effective_source=str(source), effective_source_sha256=baseline_sha,
+    )
+    runtime._deferix_observer = None
+    if config.observation_output is not None:
+        from .observation import DeferixObserver
+
+        observer = DeferixObserver(runtime, config.observation_output)
+        runtime._deferix_observer = observer
+        transition = getattr(runtime, "_state_transition", None)
+        if transition is not None:
+            transition._deferix_observer = observer
+        store.trace_restore = observer.trace_restore
+        model = getattr(runtime.model_runner, "model", None)
+        if model is not None:
+            from sglang.srt.layers.logits_processor import LogitsProcessor
+
+            for module in model.modules():
+                if isinstance(module, LogitsProcessor):
+                    module._deferix_observer = observer

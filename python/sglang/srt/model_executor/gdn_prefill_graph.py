@@ -204,7 +204,11 @@ def gdn_prefill_graph_forward(
     install_states=(),
     install_source_conv=None,
     layer_index=0,
+    full_factor_store=None,
 ):
+    if full_factor_store is not None:
+        full_factor_store.capture_layer(mixed_qkv, a, b, a_log, dt_bias, layer_index)
+        install_states = ()
     from sglang.kernels.ops.attention.fla.chunk import chunk_gated_delta_rule_fwd
     from sglang.kernels.ops.attention.fla.fused_gdn_gating import fused_gdn_gating
     from sglang.kernels.ops.attention.fla.l2norm import l2norm_fwd

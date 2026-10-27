@@ -1304,6 +1304,21 @@ class Req(ReqDllmMixin):
         tree_cache: Optional[BasePrefixCache] = None,
         cow_mamba: Optional[bool] = None,
     ):
+        runtime = getattr(getattr(tree_cache, "req_to_token_pool", None),
+                          "_convreplay_runtime_manager", None)
+        observer = getattr(runtime, "_deferix_observer", None)
+        self._deferix_observer = observer
+        if observer is not None:
+            observer.before_request(self)
+        result = self._init_next_round_input_runtime(tree_cache, cow_mamba)
+        if observer is not None:
+            observer.after_request(self)
+        return result
+
+    def _init_next_round_input_runtime(
+        self, tree_cache: Optional[BasePrefixCache] = None,
+        cow_mamba: Optional[bool] = None,
+    ):
         if self.is_dllm():
             self._init_fill_ids_for_dllm()
             self.determine_dllm_phase()
@@ -1874,6 +1889,13 @@ class Req(ReqDllmMixin):
         }
 
     def log_time_stats(self):
+        result = self._log_time_stats_runtime()
+        observer = getattr(self, "_deferix_observer", None)
+        if observer is not None:
+            observer.request_finished(self)
+        return result
+
+    def _log_time_stats_runtime(self):
         # If overlap schedule, we schedule one decode batch ahead so this gets called twice.
         if self.has_log_time_stats:
             return

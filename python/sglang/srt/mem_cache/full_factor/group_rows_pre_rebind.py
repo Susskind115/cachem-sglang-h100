@@ -4,6 +4,8 @@ The startup adapter installs this code with reclaim_group_reuse globals.
 No independent cache, class or registry is created here.
 """
 
+from .reclaim_group_reuse import calculate_group_rows
+
 def group_rows(self, adapter, group, prefix, matches, matching_states,
                records, costs, rows_before, pairs_before, *, proven_summary=None,
                proven_summary_key=None):

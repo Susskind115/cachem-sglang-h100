@@ -83,6 +83,18 @@ class RadixLinearAttention(nn.Module):
         a: torch.Tensor,
         b: torch.Tensor,
     ) -> torch.Tensor:
+        if (
+            forward_batch.forward_mode.is_extend()
+            and getattr(forward_batch, "gdn_prefill_graph_metadata", None) is None
+            and get_tc_piecewise_forward_context() is None
+        ):
+            backend = get_attn_backend().linear_attn_backend
+            manager = getattr(backend, "convreplay_runtime_manager", None)
+            if getattr(manager, "_deferix_config", None) is not None:
+                manager._full_factor_store.capture_layer(
+                    mixed_qkv, a, b, self.A_log, self.dt_bias,
+                    backend.req_to_token_pool.mamba2_layer_index(self.layer_id),
+                )
         if getattr(forward_batch, "gdn_prefill_graph_metadata", None) is not None:
             from sglang.srt.model_executor.gdn_prefill_graph import (
                 gdn_prefill_graph_forward,
@@ -120,6 +132,8 @@ class RadixLinearAttention(nn.Module):
                 install_states=install_states,
                 install_source_conv=manager.install_source_conv(layer_index) if install_states else None,
                 layer_index=layer_index,
+                full_factor_store=(manager._full_factor_store
+                                   if getattr(manager, "_deferix_config", None) is not None else None),
             )
         if (
             forward_batch.forward_mode.is_extend()

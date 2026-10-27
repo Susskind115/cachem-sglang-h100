@@ -169,7 +169,8 @@ def calculate_group_rows(adapter, group, prefix, weighted, matching_states,
 
 
 class ReclaimGroupReuse:
-    def __init__(self):
+    def __init__(self, *, key_rebind=True):
+        self.key_rebind = key_rebind
         self.active = False
         self.reuse_validation = False
         self.groups = {}
@@ -264,6 +265,16 @@ class ReclaimGroupReuse:
             if not finite or (count and (not 0 < endpoint <= prefix_length or suffix < 0)):
                 return False
         return True
+
+    def rows_for_group(self, adapter, group, prefix, matches, matching_states,
+                       records, costs, rows_before, pairs_before, **kwargs):
+        if self.key_rebind:
+            return self.group_rows(adapter, group, prefix, matches, matching_states,
+                                   records, costs, rows_before, pairs_before, **kwargs)
+        from .group_rows_pre_rebind import group_rows
+
+        return group_rows(self, adapter, group, prefix, matches, matching_states,
+                          records, costs, rows_before, pairs_before, **kwargs)
 
     def group_rows(self, adapter, group, prefix, matches, matching_states,
                    records, costs, rows_before, pairs_before, *, proven_summary=None,

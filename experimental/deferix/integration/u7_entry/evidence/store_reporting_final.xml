@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="1" skipped="0" tests="35" time="63.868" timestamp="2026-10-27T10:13:07.675234+00:00" hostname="master"><testcase classname="codex_coding.src.v0.1.20.66.test_deferix_store_integration.DeferixStoreIntegration" name="test_factory_matches_native_cpu_lifecycle" time="54.096" /><testcase classname="codex_coding.src.v0.1.20.66.test_deferix_store_integration.DeferixStoreIntegration" name="test_runtime_initialization_and_failed_store_binding" time="0.113"><failure message="AttributeError: 'NativeInformationFullFactorCache' object has no attribute 'coverage_index'">self = &lt;test_deferix_store_integration.DeferixStoreIntegration testMethod=test_runtime_initialization_and_failed_store_binding&gt;
+
+    def test_runtime_initialization_and_failed_store_binding(self):
+        from sglang.srt.mem_cache.full_factor import integration
+        from sglang.srt.mem_cache.full_factor.config import DeferixConfig
+        from sglang.srt.mem_cache.convreplay_unified_value import UnifiedPlannerConfig
+    
+        fixture = benchmark.build(128, "cold")
+        runtime = fixture.cache.runtime
+        runtime._full_factor_token_capacity = fixture.cache.capacity
+        runtime._online_planner = SimpleNamespace(enable_factors=False,
+            _unified_planner=SimpleNamespace(config=UnifiedPlannerConfig(enable_factors=False)))
+        runtime.model_runner = SimpleNamespace(tp_rank=0, server_args=SimpleNamespace(
+            chunked_prefill_size=8192, max_prefill_tokens=8192, disable_prefill_cuda_graph=True))
+        with tempfile.TemporaryDirectory() as output:
+            runtime._deferix_config = DeferixConfig("unused-recovery", "unused-prefill",
+                                                  "unused-chain", observation_output=output)
+            sentinel = object()
+            runtime._full_factor_store = sentinel
+            with patch.object(integration, "create_store", side_effect=RuntimeError("construct")):
+                with self.assertRaisesRegex(RuntimeError, "construct"):
+                    integration.initialize_runtime(runtime)
+            self.assertIs(runtime._full_factor_store, sentinel)
+            integration.initialize_runtime(runtime)
+            cache = runtime._full_factor_store
+            self.assertIs(cache.trace_restore.__self__, runtime._deferix_observer)
+            self.assertIs(runtime._deferix_observer.runtime, runtime)
+            self.assertFalse(runtime.group_rows_key_rebind["enabled"])
+            self.assertEqual(runtime._online_planner._unified_planner.config.max_local_budget_state_equivalents, 4)
+            cache.clear()
+&gt;           fixture.cache.clear()
+
+codex_coding/src/v0.1.20.66/test_deferix_store_integration.py:95: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = &lt;sglang.srt.mem_cache.full_factor.native_information_full_factor.NativeInformationFullFactorCache object at 0x7fb36b420740&gt;
+
+    def clear(self):
+        result = self._clear_runtime()
+        if getattr(self.runtime, "_deferix_config", None) is not None:
+&gt;           self.coverage_index.clear()
+            ^^^^^^^^^^^^^^^^^^^
+E           AttributeError: 'NativeInformationFullFactorCache' object has no attribute 'coverage_index'
+
+main_lib/sglang/python/sglang/srt/mem_cache/full_factor/tree_factor_cache.py:1035: AttributeError</failure></testcase><testcase classname="codex_coding.src.v0.1.20.66.test_deferix_reporting.ReportingTests" name="test_added_fields_reflect_owner_attributes" time="0.009" /><testcase classname="codex_coding.src.v0.1.20.66.test_deferix_reporting.ReportingTests" name="test_all_legacy_fields_and_shared_bytes" time="0.011" /></testsuite></testsuites>

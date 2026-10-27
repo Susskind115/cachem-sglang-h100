@@ -37,6 +37,8 @@ class DeferixConfig:
                 raise ValueError("Deferix bins and local capacity must be positive integers")
         if self.reclaim_context != "reuse_candidates_eligible" or self.tail_headroom_pages != 8:
             raise ValueError("Selected Deferix retains eligible candidate reuse and tail8")
+        if self.local_state_cap != 4:
+            raise ValueError("Selected Deferix retains the four-State local menu cap")
         for path in (self.recovery_cost_path, self.prefill_cost_path, self.chain_cost_path):
             if not isinstance(path, str) or not path:
                 raise ValueError("Deferix cost paths must be explicit")

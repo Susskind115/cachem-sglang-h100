@@ -1,0 +1,215 @@
+Trying:
+    from types import SimpleNamespace as NS
+Expecting nothing
+ok
+Trying:
+    class FakeObserver(DeferixObserver):
+        def _memory_snapshot(self):
+            return {"peak_state_slots": self.peak_state_slots}
+        def _write_json(self, name, payload):
+            self.writes[name] = payload.copy()
+Expecting nothing
+ok
+Trying:
+    planner = NS(families={}, refresh_count=0, deferred_count=0, generation=2,
+        async_stats={"discarded": 1}, _async_observed=5, _async_epoch=1,
+        _async_applied=2, budget_state_equivalents=3, _global_layouts={})
+Expecting nothing
+ok
+Trying:
+    runtime = NS(model_runner=NS(tp_rank=0), _online_planner=planner,
+        _states={}, _factors={}, _state_transition=None, _factor_transition=None,
+        shared_factor_pool=NS(page_capacity=8, available_pages=8),
+        restore_count=0, restored_requests=0, capture_count=0)
+Expecting nothing
+ok
+Trying:
+    observer = FakeObserver(runtime, None); observer.writes = {}
+Expecting nothing
+ok
+Trying:
+    req = NS(rid="life_0", sampling_params=NS(custom_params={"lifecycle_control": "start"}),
+        time_stats=NS(wait_queue_entry_time=1, forward_entry_time=2, completion_time=3))
+Expecting nothing
+ok
+Trying:
+    observer.before_request(req); observer.after_request(req); observer.request_finished(req)
+Expecting nothing
+ok
+Trying:
+    observer.enabled, [row['phase'] for row in observer.stats['request_events']]
+Expecting:
+    (True, ['prepare_hook', 'finish'])
+ok
+Trying:
+    store = NS(stats={}, tree_stats={})
+Expecting nothing
+ok
+Trying:
+    observer.invoke(store, "candidate", lambda: 7)
+Expecting:
+    7
+ok
+Trying:
+    observer.invoke(store, "select", lambda pages: NS(group='g', generation=1), 2).group
+Expecting:
+    'g'
+ok
+Trying:
+    observer.invoke(store, "reclaim", lambda record, pages: None, NS(group='g'), 2)
+Expecting nothing
+ok
+Trying:
+    observer.invoke(store, "restore", lambda batch: None, NS(rids=['life_0']))
+Expecting nothing
+ok
+Trying:
+    observer.invoke(store, "publish", lambda tree, req: None, None, req)
+Expecting nothing
+ok
+Trying:
+    def fail():
+        raise ValueError('expected')
+Expecting nothing
+ok
+Trying:
+    try:
+        observer.invoke(store, "candidate", fail)
+    except ValueError:
+        pass
+Expecting nothing
+ok
+Trying:
+    observer.stats['timeline_events'][-1]['error']
+Expecting:
+    'ValueError'
+ok
+Trying:
+    observer.value_refresh(NS(store=store), lambda: True)
+Expecting:
+    True
+ok
+Trying:
+    count = len(observer.stats['timeline_events'])
+Expecting nothing
+ok
+Trying:
+    try:
+        observer.value_refresh(NS(store=store), fail)
+    except ValueError:
+        pass
+Expecting nothing
+ok
+Trying:
+    len(observer.stats['timeline_events']) == count
+Expecting:
+    True
+ok
+Trying:
+    observer.planner_submit(NS(), dict(inputs={}, epoch=1, revision=3, observed=4,
+        budget=3, factor_coverage={'g': 16}, coverage_witnesses={}), time.perf_counter())
+Expecting nothing
+ok
+Trying:
+    observer.stats['snapshot_count'], observer.stats['planner_events'][-1]['factor_coverage']
+Expecting:
+    (1, {'g': 16})
+ok
+Trying:
+    observer.planner_accept(planner, dict(coverage_stale=True, revision=3), None)
+Expecting nothing
+ok
+Trying:
+    observer.stats['coverage_stale_rejected'], planner.async_stats['discarded']
+Expecting:
+    (1, 1)
+ok
+Trying:
+    observer.planner_accept(planner, dict(epoch=1, revision=3, observed=4,
+        budget=3, solve_ms=1, cpu_ms=2), object())
+Expecting nothing
+ok
+Trying:
+    observer.stats['accepted'][-1]['accepted']
+Expecting:
+    True
+ok
+Trying:
+    transition = NS(pool=NS(capacity=8, available_size=lambda: 5), entries={})
+Expecting nothing
+ok
+Trying:
+    ticket = NS(route=('g', 16), owner='x', phase='ready', ref=NS(generation=2), identity='i')
+Expecting nothing
+ok
+Trying:
+    observer.state_record(transition, 'ready', ticket)
+Expecting nothing
+ok
+Trying:
+    observer.peak_state_slots, observer.stats['lifecycle']['ready']
+Expecting:
+    (3, 1)
+ok
+Trying:
+    observer.trace_restore('life_0', NS(group='g'), 16, 0, None, {'g': [16]}, None)
+Expecting nothing
+ok
+Trying:
+    for _ in range(64):
+        observer.cache_finished(req)
+Expecting nothing
+ok
+Trying:
+    observer.completed, observer.rows[-1]['kind']
+Expecting:
+    (64, 'inventory')
+ok
+Trying:
+    req.sampling_params.custom_params['lifecycle_control'] = 'stop'
+Expecting nothing
+ok
+Trying:
+    observer.before_request(req); observer.after_request(req)
+Expecting nothing
+ok
+Trying:
+    observer.enabled, sorted(observer.writes)
+Expecting:
+    (False, ['factor_aware_rank0.json', 'memory_rank0_start.json', 'memory_rank0_stop.json'])
+ok
+29 items had no tests:
+    observation.DeferixObserver
+    observation.DeferixObserver.__init__
+    observation.DeferixObserver._factor_inventory
+    observation.DeferixObserver._inventories
+    observation.DeferixObserver._memory_snapshot
+    observation.DeferixObserver._new_stats
+    observation.DeferixObserver._request_timing
+    observation.DeferixObserver._snapshot
+    observation.DeferixObserver._state_inventory
+    observation.DeferixObserver._write_json
+    observation.DeferixObserver.after_request
+    observation.DeferixObserver.before_request
+    observation.DeferixObserver.cache_finished
+    observation.DeferixObserver.emit
+    observation.DeferixObserver.flush
+    observation.DeferixObserver.invoke
+    observation.DeferixObserver.measure
+    observation.DeferixObserver.planner_accept
+    observation.DeferixObserver.planner_submit
+    observation.DeferixObserver.rank
+    observation.DeferixObserver.request_finished
+    observation.DeferixObserver.save
+    observation.DeferixObserver.state_record
+    observation.DeferixObserver.trace_restore
+    observation.DeferixObserver.value_refresh
+    observation._allocation_summary
+    observation._counter_delta
+    observation._factor_counters
+    observation._route_dict
+1 items passed all tests:
+  37 tests in observation
+37 tests in 30 items.
+37 passed and 0 failed.
+Test passed.

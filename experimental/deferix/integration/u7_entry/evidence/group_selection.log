@@ -1,0 +1,31 @@
+......F                                                                [100%]
+=================================== FAILURES ===================================
+____ GroupSelectionTests.test_explicit_off_preserves_old_rows_and_counters _____
+
+self = <test_deferix_group_selection.GroupSelectionTests testMethod=test_explicit_off_preserves_old_rows_and_counters>
+
+    def test_explicit_off_preserves_old_rows_and_counters(self):
+        original = reclaim_group_reuse.ReclaimGroupReuse.group_rows
+>       self.assertEqual(self.exercise(False), self.exercise(True))
+                         ^^^^^^^^^^^^^^^^^^^^
+
+codex_coding/src/v0.1.20.66/test_deferix_group_selection.py:48: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+codex_coding/src/v0.1.20.66/test_deferix_group_selection.py:25: in exercise
+    result = invoke()
+             ^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+    def invoke():
+        reuse = fixture.adapter._reclaim_reuse
+        args = (fixture.adapter, "g", fixture.prefix, None, (), fixture.records,
+                fixture.costs, 0, 0)
+        kwargs = dict(proven_summary_key=fixture.coverage.summary_by_key())
+>       return reuse.rows_for_group(*args, **kwargs) if explicit else old(reuse, *args, **kwargs)
+                                                                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       TypeError: group_rows() missing 1 required keyword-only argument: 'proven_summary'
+
+codex_coding/src/v0.1.20.66/test_deferix_group_selection.py:22: TypeError
+=========================== short test summary info ============================
+FAILED codex_coding/src/v0.1.20.66/test_deferix_group_selection.py::GroupSelectionTests::test_explicit_off_preserves_old_rows_and_counters
+1 failed, 6 passed, 2 subtests passed in 9.58s

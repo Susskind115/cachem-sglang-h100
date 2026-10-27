@@ -822,6 +822,9 @@ class UnifiedRadixCache(BasePrefixCache):
     ) -> Optional[BackupKV]:
         """Evict one device leaf, consuming its step result; returns the
         deferred write-back BackupKV when one must run before the demote."""
+        observer = self._deferix_observer()
+        if observer is not None:
+            observer.kv_reclaim_calls["device_leaf"] += 1
         node = self.tree_core.node_by_id(node_id)
         if node.backuped or not self.is_write_back:
             self._invalidate_convreplay_logical_span(node)
@@ -876,6 +879,9 @@ class UnifiedRadixCache(BasePrefixCache):
 
     def _demote(self, node_id: NodeId, tracker: dict[ComponentType, int]) -> None:
         """Demote a backed-up node, consuming its step result."""
+        observer = self._deferix_observer()
+        if observer is not None:
+            observer.kv_reclaim_calls["demote"] += 1
         self._invalidate_convreplay_logical_span(
             self.tree_core.node_by_id(node_id)
         )
@@ -887,6 +893,9 @@ class UnifiedRadixCache(BasePrefixCache):
         self, node_id: NodeId, tracker: dict[ComponentType, int]
     ) -> bool:
         """Run the write-back drop fallback, consuming its step result."""
+        observer = self._deferix_observer()
+        if observer is not None:
+            observer.kv_reclaim_calls["drop_subtree"] += 1
         if self.is_mamba_enabled:
             pending = [self.tree_core.node_by_id(node_id)]
             while pending:
@@ -1043,6 +1052,21 @@ class UnifiedRadixCache(BasePrefixCache):
         return self.tree_core.dec_host_lock_ref(node_id, params)
 
     def cache_finished_req(
+        self, req: Req, is_insert: bool = True, *, kv_len_to_handle: int, **kwargs
+    ) -> None:
+        result = self._cache_finished_req_runtime(
+            req, is_insert, kv_len_to_handle=kv_len_to_handle, **kwargs
+        )
+        observer = self._deferix_observer()
+        if observer is not None:
+            observer.cache_finished(req)
+        return result
+
+    def _deferix_observer(self):
+        runtime = getattr(getattr(self, "req_to_token_pool", None), "_convreplay_runtime_manager", None)
+        return getattr(runtime, "_deferix_observer", None)
+
+    def _cache_finished_req_runtime(
         self, req: Req, is_insert: bool = True, *, kv_len_to_handle: int, **kwargs
     ) -> None:
         if self.session.try_cache_finished_req(req, is_insert=is_insert, **kwargs):

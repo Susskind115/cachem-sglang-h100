@@ -1,0 +1,127 @@
+{
+  "unit": "u7_entry",
+  "status": "local_validation_passed_E3_pending",
+  "parent_commit": "f7ee205ad4f54ce342bf5a4c280ea9d0f0cf9ef6",
+  "runtime_sha256": "e40698b35d5a0a376bd298d11f1e4b762f714893280d8e72b2f1c824016904aa",
+  "support_sha256": {
+    "codex_coding/src/v0.1.20.65/launch_group_rows_key_rebind_e2e.py": "da7deee6c52aec50d9b0217bd550872ac6145ffbb56f7c2a107feace4f17b413",
+    "codex_coding/src/v0.1.20.65/test_native_information_bootstrap.py": "6d57a89de6465a8c2c8ecee94be265a69dd4a0f526864d55787cf171fd6c57ac",
+    "codex_coding/src/v0.1.20.65/test_native_information_production.py": "eb3142f274da05375d33ca58bbd7fe15c25629329b981ca0d2d49c7cf386dd8e",
+    "codex_coding/src/v0.1.20.66/test_explicit_planner_boundaries.py": "0d9a6805ad38c92904087131576689bfa52375eb8aab0c6be2cad8d6718eefa6",
+    "codex_coding/src/v0.1.20.66/test_deferix_entry_contract.py": "172e2cbc837b8c8d02cd3d66c2569980109b63deb1b3ad21f980f007efb4b5d2",
+    "codex_coding/src/v0.1.20.66/test_deferix_store_integration.py": "7ae08d072942fd0dc10ede22cfeaae8accac9b071595d874a9468848aff1ee0d",
+    "codex_coding/src/v0.1.20.66/test_deferix_reporting.py": "b3aafc3bc2d255d2d0b6bffc7f3a1b524471d2256cc0d1c3322591c57dd2e63c",
+    "codex_coding/src/v0.1.20.66/test_deferix_group_selection.py": "5926f6395a55c9d272b127b9e7585689432f4d82b0538dfd5466b12ea7be09c8",
+    "codex_coding/src/v0.1.20.66/build_deferix_entry_config.py": "f0253a01740b07966dcb02f638add85c7737b0c0b78c2778162c2a540c202f28",
+    "codex_coding/src/v0.1.20.66/validate_deferix_entry.sh": "d6f6272389897b701b74b8c20210b9e40ec6e957a2508b489197efc4a3b7790e",
+    "codex_coding/results/v0.1.20.66/u7_entry_20261027/selected_entry/deferix.json": "954b3ff61aee598d10175ee2c734c385e491d05e3c9b14a748ba22800f575b65",
+    "codex_coding/results/v0.1.20.66/u7_entry_20261027/selected_entry/launch.json": "3d9104a3438bdc4340ef7870a8a95742a8c1864420678804d74c7a8925e522c6",
+    "codex_coding/results/v0.1.20.66/u7_entry_20261027/selected_entry/launch.sh": "aab445bcb14fe59ada1e560df26cb533abeb0aebc5faf5dca075d881e3fc91c6",
+    "codex_coding/src/v0.1.20.66/record_lifecycle_integration.py": "3ffef7dede587602b6075600248a33507350238f1b6a23a68d669f8f1d4b98c9"
+  },
+  "external_baselines": {
+    "codex_coding/src/v0.1.20.65/launch_group_rows_key_rebind_e2e.py": {
+      "path": "experimental/deferix/integration/u5_modules/support/codex_coding/src/v0.1.20.65/launch_group_rows_key_rebind_e2e.py",
+      "sha256": "f38d30b749d693bfa08ef1c521646fca842e46eb4b4fcd06ea008bee996ce194"
+    }
+  },
+  "reports": {
+    "final/entry.xml": {
+      "tests": 31,
+      "sha256": "b590769cc90e4c4ff7fe6f10530d89b95fe4b7a495efdc9afdbe6bd9ed0155e7"
+    },
+    "final/runtime.xml": {
+      "tests": 74,
+      "sha256": "201b8568d4bd4109cd60ed6b1e53545f415c78a9bddf33f943feb20d6320eca5"
+    },
+    "initialization_final.xml": {
+      "tests": 1,
+      "sha256": "9f22bca5d6be5e236f3b7fb023630bb059cef00f5b83dec85f74081785a9820f"
+    },
+    "config_planner_groups.xml": {
+      "tests": 37,
+      "sha256": "421a0d6242d92694319619a268611a9f1893211e676f56983569f5973cf1f692"
+    },
+    "group_selection_r2.xml": {
+      "tests": 7,
+      "sha256": "69dcc4d78c0ababa4ed759351a5f0aa39c741297954ada745c9a4a38fe05079f"
+    },
+    "legacy_regressions/publication_regressions.xml": {
+      "tests": 127,
+      "sha256": "ec3d035620d52ae08bf9182a740c5d66b64db826a880e6c19025fc67a13b9f00"
+    },
+    "legacy_regressions/publication_differential.xml": {
+      "tests": 7,
+      "sha256": "7a0ea048fc65d9e7d16292042a1d27e067495a76c5d8e06b7ece2b39a511ed30"
+    },
+    "legacy_regressions/prior_regressions/restore_regressions.xml": {
+      "tests": 22,
+      "sha256": "3cd9cb26bd19093100fc720fd7d126d6aa088c35d7da9971fe219abf9f81e38b"
+    },
+    "legacy_regressions/prior_regressions/restore_differential.xml": {
+      "tests": 13,
+      "sha256": "e731ac482a5d062ca967c6235c280cf9031b9742ca01fea6284f30dff8c8fd4d"
+    },
+    "legacy_regressions/prior_regressions/u2_regressions/lease_and_prepare.xml": {
+      "tests": 26,
+      "sha256": "fb0c2e639f5637da3622638ed0178630cd078970fd981b15ec61bf2d82548a40"
+    },
+    "legacy_regressions/prior_regressions/u2_regressions/runtime_fixture_r2.xml": {
+      "tests": 74,
+      "sha256": "68ffd1321756a8991e188dc3c7cbfaed8fd1c15b3aad26a8aea3ad1e88c42c20"
+    },
+    "legacy_regressions/final_probes.xml": {
+      "tests": 15,
+      "sha256": "8c5c5b156b384fc24a402931167584f5dd9efca7fd690f0ec62647e4f85661d5"
+    }
+  },
+  "evidence_sha256": {
+    "config_planner_groups.log": "bc5958ade50488755eb1ad87ef8ab8ecc88f4c6f8a6696232a4746139d6decb1",
+    "config_planner_groups.xml": "421a0d6242d92694319619a268611a9f1893211e676f56983569f5973cf1f692",
+    "entry_contract.log": "9762161b37ad56674ae14196b1b9a861773298c118381de81e399328bda54f04",
+    "final/capture_and_cli.log": "ac0c5d28879bea431ccd275d7fbdbce339654887031b852ca3acabbe1b85f884",
+    "final/entry.log": "180f58b1aaf9af3e993231ccca64567f8b3467c2b8fcb16c15f56e6b02abdb22",
+    "final/entry.xml": "b590769cc90e4c4ff7fe6f10530d89b95fe4b7a495efdc9afdbe6bd9ed0155e7",
+    "final/observation.log": "8c02c55fbaf3f94a0beec191bb6734658bb1bcb1fbbd801909a1385280967958",
+    "final/runtime.log": "aa3ac39dd5a479729ec6ecbea5521cf4dc0e0f344a8b9ccc23e64ca133243461",
+    "final/runtime.xml": "201b8568d4bd4109cd60ed6b1e53545f415c78a9bddf33f943feb20d6320eca5",
+    "group_selection.log": "2ed41926170d5f5f050117b26aad04b4b8ef2eadf14b26066f6236a722c86b50",
+    "group_selection.xml": "4336af27088a6dcf55721c894178c76ce992c83a20bef482b619f8baf15a24d1",
+    "group_selection_r2.log": "72666ed09115955fe473b0dfb84f4537d2108ef07e77384613cbea67843c928f",
+    "group_selection_r2.xml": "69dcc4d78c0ababa4ed759351a5f0aa39c741297954ada745c9a4a38fe05079f",
+    "initialization_final.log": "065497ca1e6c9b87ae7ab0e26246a4ce65567a401bd3d22f33c3e976fc819ef1",
+    "initialization_final.xml": "9f22bca5d6be5e236f3b7fb023630bb059cef00f5b83dec85f74081785a9820f",
+    "legacy_regressions/final_probes.log": "6e2bc585ad9f1666b6ca13e9e9287ce7f85d8d09eacfdee0cd8b7cf8c2d721fb",
+    "legacy_regressions/final_probes.xml": "8c5c5b156b384fc24a402931167584f5dd9efca7fd690f0ec62647e4f85661d5",
+    "legacy_regressions/prior_regressions/restore_differential.log": "caba9bcf4f5de02be6b223d927a831152600deddaafaa31c9a6b109a6031e865",
+    "legacy_regressions/prior_regressions/restore_differential.xml": "e731ac482a5d062ca967c6235c280cf9031b9742ca01fea6284f30dff8c8fd4d",
+    "legacy_regressions/prior_regressions/restore_regressions.log": "0ad55394d6aeae60808f149c11e70fddaf2f890d308e5f17c981bff3808df5e2",
+    "legacy_regressions/prior_regressions/restore_regressions.xml": "3cd9cb26bd19093100fc720fd7d126d6aa088c35d7da9971fe219abf9f81e38b",
+    "legacy_regressions/prior_regressions/u2_regressions/lease_and_prepare.log": "b58c2ab0fcd49f3bf4990eb24fe48ccf55b6b0b2bb0d70667542518764b76368",
+    "legacy_regressions/prior_regressions/u2_regressions/lease_and_prepare.xml": "fb0c2e639f5637da3622638ed0178630cd078970fd981b15ec61bf2d82548a40",
+    "legacy_regressions/prior_regressions/u2_regressions/runtime_fixture_r2.log": "a21ddefbcbe78456786e7f901b1a35666498212a60dc6da125987b198e892206",
+    "legacy_regressions/prior_regressions/u2_regressions/runtime_fixture_r2.xml": "68ffd1321756a8991e188dc3c7cbfaed8fd1c15b3aad26a8aea3ad1e88c42c20",
+    "legacy_regressions/publication_differential.log": "8303fc90016a31d842e632c3ca46da5955be136c24457865b0f7cf88db58e1d1",
+    "legacy_regressions/publication_differential.xml": "7a0ea048fc65d9e7d16292042a1d27e067495a76c5d8e06b7ece2b39a511ed30",
+    "legacy_regressions/publication_regressions.log": "adea06dfb5b6265261f18820f924bd936a6f582aed922d30064ef849c11cfeb8",
+    "legacy_regressions/publication_regressions.xml": "ec3d035620d52ae08bf9182a740c5d66b64db826a880e6c19025fc67a13b9f00",
+    "observation_doctest.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "observation_final.log": "8c02c55fbaf3f94a0beec191bb6734658bb1bcb1fbbd801909a1385280967958",
+    "runtime_final.log": "9116b924ac1a702287156b10a4ee76848152a7e0a1683cc62606c3f3fa190408",
+    "runtime_final.xml": "7facc3623445983b2b7bd0ef185a5ad83dc3c3a30aa91a8d2fbcd8e37adfa0c6",
+    "runtime_initialization.log": "6ccc0cd342f988140e5f3d09c022c1b158bf979994d0830e835181f7fb956093",
+    "runtime_initialization.xml": "1a14581a7fe6e8db06ad4415916148533d079607f22a6e835d7f0df0b4269e38",
+    "store.log": "beeb4fe1cddabe7356f84e17d89b2aa5c3959eb12a4230817ed367e6d8ac2e8c",
+    "store.xml": "141384bc5b77008fa72636c3f359b4dac491d544eb819dba6c3c1e4a1001c553",
+    "store_reporting_final.log": "69bdee1d15bd91be63940b840e05be947f94775ec4daaf1b09cbd0df51c5363d",
+    "store_reporting_final.xml": "eabd1743ac7f7372a0e48fa80d4af3ce79351606e9eb27ca9641446a6a3ff333",
+    "store_reporting_r2.log": "fbfd574572bfccf51eb22c6beaa1576a15400c8a4995bd2d44e5196d366e76b7",
+    "store_reporting_r2.xml": "86a247173ec4871c4fb9f3ec3b40f520a00555b91362e241d1270df62f8bff14",
+    "store_reporting_r3.log": "3439bc70eac08cfff944629ef65120afc96daa0f245079adb17fbf72cd41c320",
+    "store_reporting_r3.xml": "9564ddaac499ef563d9a20d4d57ed9cc34c44b1986deae17ff0206fd012229e3"
+  },
+  "gpu_used": false,
+  "e2_completed": false,
+  "performance_claim": false,
+  "accepted_baseline_replaced": false
+}

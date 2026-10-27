@@ -34,7 +34,4 @@ def accept_result(planner, result):
     observer = getattr(runtime, "_deferix_observer", None)
     if observer is not None:
         observer.planner_accept(planner, result, envelope)
-    planner._last_demand_worker_report = dict(
-        revision=result.get("revision"), accepted=envelope is not None,
-        groups=result.get("demand_posterior_diagnostics", {}))
     return envelope

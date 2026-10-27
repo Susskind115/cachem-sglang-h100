@@ -335,7 +335,9 @@ class FactorReclaimValueAdapter:
         from sglang.srt.mem_cache.full_factor.reclaim_group_reuse import ReclaimGroupReuse
 
         if self._reclaim_reuse is None:
-            self._reclaim_reuse = ReclaimGroupReuse()
+            self._reclaim_reuse = ReclaimGroupReuse(
+                key_rebind=getattr(self.store, "group_rows_key_rebind", True)
+            )
         retain_rows = (getattr(self.store, "use_cross_transaction_group_rows", False) is True
                        and self._reclaim_reuse.row_carry_supported(self))
         return self._reclaim_reuse.scope(reuse_validation=reuse_validation,
@@ -519,16 +521,20 @@ class FactorReclaimValueAdapter:
         if estimator is None:
             raise _Unknown("missing_prefill_calibration")
         prefill = recovery = chain = None
-        if os.environ.get("PREFILL_CHUNK_COST"):
+        config = getattr(getattr(self.store, "runtime", None), "_deferix_config", None)
+        prefill_path = config.prefill_cost_path if config is not None else os.environ.get("PREFILL_CHUNK_COST")
+        chain_path = config.chain_cost_path if config is not None else os.environ.get("FACTOR_CHAIN_COST")
+        recovery_path = config.recovery_cost_path if config is not None else os.environ.get("FACTOR_AWARE_RECOVERY_COST")
+        if prefill_path:
             from sglang.srt.mem_cache.full_factor.chunk_prefill_cost import ChunkPrefillCost
-            prefill = ChunkPrefillCost(os.environ["PREFILL_CHUNK_COST"])
-        if os.environ.get("FACTOR_CHAIN_COST"):
+            prefill = ChunkPrefillCost(prefill_path)
+        if chain_path:
             from sglang.srt.mem_cache.full_factor.chunk_restore_cost import ChunkRestoreCost
-            chain = ChunkRestoreCost(os.environ["FACTOR_CHAIN_COST"])
-        if os.environ.get("FACTOR_AWARE_RECOVERY_COST"):
+            chain = ChunkRestoreCost(chain_path)
+        if recovery_path:
             import json
             from types import SimpleNamespace
-            with open(os.environ["FACTOR_AWARE_RECOVERY_COST"]) as stream:
+            with open(recovery_path) as stream:
                 data = json.load(stream)
             if not data.get("provenance"):
                 raise _Unknown("missing_restore_provenance")
@@ -542,6 +548,12 @@ class FactorReclaimValueAdapter:
         return self._costs
 
     def refresh(self):
+        observer = getattr(getattr(self.store, "runtime", None), "_deferix_observer", None)
+        if observer is not None:
+            return observer.value_refresh(self, self._refresh_runtime)
+        return self._refresh_runtime()
+
+    def _refresh_runtime(self):
         started = time.perf_counter()
         try:
             return self._refresh()
@@ -1233,7 +1245,7 @@ class FactorReclaimValueAdapter:
                     context["_cold_summary_requested"] = True
                 self._valuation_contexts[group] = context
             if reuse is not None:
-                result = reuse.group_rows(self, group, prefix, matches, matching_states,
+                result = reuse.rows_for_group(self, group, prefix, matches, matching_states,
                                           records, costs, rows, pairs,
                                           proven_summary_key=proven_summary_key)
                 if result is not None:

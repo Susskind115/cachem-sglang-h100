@@ -114,6 +114,9 @@ class ReplaySSMConvReplayRuntimeManager:
     def has_logical_span(
         self, binding: ConvReplayLogicalSpanBinding, endpoint: int
     ) -> bool:
+        store = getattr(self, "_full_factor_store", None)
+        if store is not None and store.owns(binding.group):
+            return store.valid(binding, endpoint)
         if not binding.source < endpoint <= binding.stop:
             return False
         route = self._route_key(binding.group, binding.stop)
@@ -195,6 +198,9 @@ class ReplaySSMConvReplayRuntimeManager:
     def ensure_logical_factor_view(
         self, binding: ConvReplayLogicalSpanBinding, endpoint: int
     ) -> bool:
+        store = getattr(self, "_full_factor_store", None)
+        if store is not None and store.owns(binding.group):
+            return store.valid(binding, endpoint)
         if not self.has_logical_span(binding, endpoint):
             return False
         if endpoint == binding.stop:
@@ -230,6 +236,9 @@ class ReplaySSMConvReplayRuntimeManager:
     def invalidate_logical_span(
         self, binding: ConvReplayLogicalSpanBinding
     ) -> None:
+        store = getattr(self, "_full_factor_store", None)
+        if store is not None and store.owns(binding.group):
+            return store.invalidate(binding)
         record = self._factors.get(self._route_key(binding.group, binding.stop))
         if (
             record is None
@@ -346,6 +355,13 @@ class ReplaySSMConvReplayRuntimeManager:
             and getattr(store, "requires_native_insert_result", False)
         ):
             store.publish_from_insert(tree_cache, request, token_ids, result)
+
+    def on_full_factor_request_match(self, tree_cache, request, result):
+        store = getattr(self, "_full_factor_store", None)
+        if store is not None and store.runtime is self:
+            observe = getattr(store, "observe_match", None)
+            if observe is not None:
+                observe(tree_cache, request, result)
 
     def on_full_factor_node_split(self, new_parent, child):
         store = getattr(self, "_full_factor_store", None)
@@ -790,6 +806,11 @@ class ReplaySSMConvReplayRuntimeManager:
                 sum(bool(plan.factors) for plan in envelope.plans),
                 runtime_plan_path,
             )
+
+        if self._deferix_config is not None:
+            from sglang.srt.mem_cache.full_factor.integration import initialize_runtime
+
+            initialize_runtime(self)
 
     def record_install_layer_weights(
         self,
@@ -1500,6 +1521,14 @@ class ReplaySSMConvReplayRuntimeManager:
         return result
 
     def _apply_online_envelope(self, envelope, *, evidence=None, planner_cpu_ms=0.0):
+        observer = getattr(self, "_deferix_observer", None)
+        if observer is not None:
+            return observer.measure("apply", self._apply_online_envelope_runtime, envelope,
+                                    evidence=evidence, planner_cpu_ms=planner_cpu_ms)
+        return self._apply_online_envelope_runtime(envelope, evidence=evidence,
+                                                   planner_cpu_ms=planner_cpu_ms)
+
+    def _apply_online_envelope_runtime(self, envelope, *, evidence=None, planner_cpu_ms=0.0):
         native = getattr(self, "_native_state", None)
         normalized_plans = []
         for plan in envelope.plans:
@@ -1670,6 +1699,7 @@ class ReplaySSMConvReplayRuntimeManager:
                 ),
                 reclaim=self._reclaim_state_capacity,
             )
+            self._state_transition._deferix_observer = getattr(self, "_deferix_observer", None)
             if self._online_planner.enable_factors:
                 self._factor_transition = FactorPlanTransition(
                     self._factors,
@@ -2983,6 +3013,12 @@ class ReplaySSMConvReplayRuntimeManager:
         return library
 
     def maybe_prewarm_canonical_restore_graphs(self) -> bool:
+        result = self._prewarm_state_restore_graphs()
+        if getattr(self, "_deferix_config", None) is not None:
+            self._full_factor_store.warm_direct()
+        return result
+
+    def _prewarm_state_restore_graphs(self) -> bool:
         """Prewarm the bounded restore contract during server startup."""
         if self._restore_graph_canonical_warmed or self.shared_factor_pool is None:
             return False

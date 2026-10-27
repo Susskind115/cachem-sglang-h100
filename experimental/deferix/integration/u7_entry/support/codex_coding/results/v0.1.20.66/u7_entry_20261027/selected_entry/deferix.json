@@ -1,0 +1,14 @@
+{
+  "recovery_cost_path": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/factor_aware_planner/recovery_cost.json",
+  "prefill_cost_path": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/chunk_prefill_cost/prefill_cost.json",
+  "chain_cost_path": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.62/chunk_restore_cost/restore_cost.json",
+  "observation_output": "/home/wuhang/wuhang/cachem_wh/codex_coding/results/v0.1.20.66/u7_entry_20261027/selected_entry/observations",
+  "state_prior_mode": "tail",
+  "state_prior_strength": 2.0,
+  "demand_mode": "frequency",
+  "demand_strength": 4.0,
+  "position_bins": 16,
+  "length_bins": 4,
+  "local_state_cap": 4,
+  "cold_strength": 1.0
+}

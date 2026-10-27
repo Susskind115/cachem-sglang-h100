@@ -10,8 +10,29 @@ from sglang.srt.mem_cache.full_factor.native_information_full_factor import (
 ```
 
 Importing the package does not select planner policy, install serving hooks or
-allocate a store. Runtime's explicit U1-U4 entries call its already attached
-store. Startup configuration and observation remain separate integration work.
+allocate a store. `python -m sglang.launch_deferix --deferix-config-path ...`
+configures the selected profile before server imports. Runtime creates the store
+through `integration.create_store` and supplies explicit `PlannerSettings` to the
+spawn worker. Runtime's U1-U4 entries then call that attached store.
+
+```mermaid
+flowchart TD
+    A["launch_deferix + JSON + ServerArgs"] --> B["Runtime"]
+    B --> C["NativeInformationFullFactorCache"]
+    B --> D["AsyncABWorker: explicit linear-hull target"]
+    C --> E["Coverage snapshot and validation"]
+    E --> D
+    D --> F["Existing TP broadcast and accept"]
+    B --> G["Optional DeferixObserver"]
+    G --> H["Flat memory report and lifecycle records"]
+```
+
+The planner still has one running job and one replaceable pending job. Coverage
+validation occurs on rank zero before the existing TP result broadcast. Detailed
+observation is enabled only by a non-null `observation_output` in the profile.
+Its start/stop controls retain the benchmark protocol; without it, request
+inventories, detailed reclaim receipts and timeline collection are not installed.
+The original algorithm counters remain part of the store.
 
 ## Implementation map
 
@@ -31,9 +52,10 @@ to preserve existing contracts; migration does not enable those alternatives.
 historical name. It has no benchmark entrypoint; renaming it is not part of U5.
 
 `group_rows_pre_rebind` retains only the selected pre-rebind method from the old
-historical snapshot. The interim startup adapter selects its code under the
-same SHA/AST checks as before. It does not instantiate another cache or class.
-Consolidating that startup selection belongs to the later configuration work.
+historical snapshot. The normal entry calls it through the explicit
+`ReclaimGroupReuse.rows_for_group` selection, without rewriting a class's code.
+The legacy launcher still uses its strict SHA/AST-checked adapter for historical
+experiments. Neither path instantiates another cache or class.
 
 ## Identity and compatibility
 
@@ -58,5 +80,6 @@ identity modes, container semantics and timing boundaries are preserved.
 
 U5 uses import-normalized AST comparisons, both import orders, module patch and
 pickle tests, real CPU lifecycle/valuation regressions, and isolated pre-U5/current
-state comparisons. GPU numerical and serving validation is the later E3 stage
-after U5-U7. This relocation is not a performance optimization claim.
+state comparisons. U6/U7 add solver/spawn, explicit factory, capture dispatch,
+reporting and observation tests. GPU numerical and serving validation remains
+the E3 stage. These structural changes are not a performance optimization claim.

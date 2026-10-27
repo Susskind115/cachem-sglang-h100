@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="1" skipped="0" tests="1" time="13.274" timestamp="2026-10-27T09:50:42.395003+00:00" hostname="master"><testcase classname="codex_coding.src.v0.1.20.66.test_deferix_store_integration.DeferixStoreIntegration" name="test_factory_matches_native_cpu_lifecycle" time="13.204"><failure message="AssertionError: 8192 != 256">self = &lt;test_deferix_store_integration.DeferixStoreIntegration testMethod=test_factory_matches_native_cpu_lifecycle&gt;
+
+    def test_factory_matches_native_cpu_lifecycle(self):
+        from sglang.srt.mem_cache.full_factor import integration
+        from sglang.srt.mem_cache.full_factor.cold_tail_value import ColdTailValueAdapter
+        from sglang.srt.mem_cache.full_factor.factor_coverage_view import IncrementalCoverageIndex
+    
+        classes = (*benchmark.native_class().__mro__, ColdTailValueAdapter, IncrementalCoverageIndex)
+        before = [(cls, dict(vars(cls))) for cls in classes]
+        try:
+            control = self.exercise(False)
+&gt;           actual = self.exercise(True)
+                     ^^^^^^^^^^^^^^^^^^^
+
+codex_coding/src/v0.1.20.66/test_deferix_store_integration.py:174: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+codex_coding/src/v0.1.20.66/test_deferix_store_integration.py:90: in exercise
+    self.assertEqual(len(cache.slots), mapping_budget)
+E   AssertionError: 8192 != 256</failure></testcase></testsuite></testsuites>

@@ -1,0 +1,8 @@
+test_capture_dispatch_and_pre_kernel_boundary (__main__.EntryContracts.test_capture_dispatch_and_pre_kernel_boundary) ... ok
+test_clean_entry_configure_and_describe_cli (__main__.EntryContracts.test_clean_entry_configure_and_describe_cli) ... ok
+test_request_and_cache_callback_order (__main__.EntryContracts.test_request_and_cache_callback_order) ... ok
+
+----------------------------------------------------------------------
+Ran 3 tests in 0.198s
+
+OK

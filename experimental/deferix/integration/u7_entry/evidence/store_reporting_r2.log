@@ -1,0 +1,114 @@
+W1027 09:54:34.817000 2856390 site-packages/torch/utils/_pytree.py:630] <enum 'KernelPreference'> is an Enum subclass and is now natively supported by torch.compile as an opaque value type. Calling register_constant() on Enum subclasses is deprecated and will be an error in a future release.
+W1027 09:54:34.840000 2856390 site-packages/torch/utils/_pytree.py:630] <enum 'ScaleCalculationMode'> is an Enum subclass and is now natively supported by torch.compile as an opaque value type. Calling register_constant() on Enum subclasses is deprecated and will be an error in a future release.
+W1027 09:54:37.405000 2856390 site-packages/torch/utils/cpp_extension.py:178] No CUDA runtime is found, using CUDA_HOME='/usr/local/cuda'
+FFuuuuuuuuuuuuuuuuuuuuuuuuuuuuu.
+=================================== FAILURES ===================================
+______ DeferixStoreIntegration.test_factory_matches_native_cpu_lifecycle _______
+
+self = <test_deferix_store_integration.DeferixStoreIntegration testMethod=test_factory_matches_native_cpu_lifecycle>
+
+    def test_factory_matches_native_cpu_lifecycle(self):
+        from sglang.srt.mem_cache.full_factor import integration
+        from sglang.srt.mem_cache.full_factor.cold_tail_value import ColdTailValueAdapter
+        from sglang.srt.mem_cache.full_factor.factor_coverage_view import IncrementalCoverageIndex
+    
+        classes = (*benchmark.native_class().__mro__, ColdTailValueAdapter, IncrementalCoverageIndex)
+        before = [(cls, dict(vars(cls))) for cls in classes]
+        try:
+            control = self.exercise(False)
+            actual = self.exercise(True)
+>           self.assertEqual(control, actual)
+E           AssertionError: {'pre[98740 chars]node-18-3', (('fields', (('binding', ('ConvRep[464043 chars] 2}}} != {'pre[98740 chars]node-38-3', (('fields', (('binding', ('ConvRep[464043 chars] 2}}}
+E           Diff is 3770778 characters long. Set self.maxDiff to None to see it.
+
+codex_coding/src/v0.1.20.66/test_deferix_store_integration.py:175: AssertionError
+------------------------------ Captured log setup ------------------------------
+WARNING  torch.utils.cpp_extension:cpp_extension.py:178 No CUDA runtime is found, using CUDA_HOME='/usr/local/cuda'
+__________ ReportingTests.test_added_fields_reflect_owner_attributes ___________
+
+self = <test_deferix_reporting.ReportingTests testMethod=test_added_fields_reflect_owner_attributes>
+
+    def test_added_fields_reflect_owner_attributes(self):
+        r = self.runtime
+        s, p, c = r._full_factor_store, r._online_planner, r._deferix_config
+        graph, comm = r.model_runner.prefill_cuda_graph_runner, r.model_runner.tp_group.ca_comm
+        ar = dict(class_=type(comm).__name__)
+        ar = {"class": ar["class_"], "max_pull_size": comm.max_pull_size,
+              "max_push_size": comm.max_push_size,
+              "config": {name: getattr(comm.config, name) for name in ("graph", "eager")}}
+        expected = dict(
+            custom_all_reduce_v2=dict(ar, disabled=comm.disabled, graph_inputs_registered=comm._graph_counter),
+            prefill_graph=dict(buckets=graph.capture_num_tokens, shapes=[], stats=graph.gdn_graph_stats),
+            planner_execution=dict(mode=r._planner_execution, snapshot_protocol="versioned_snapshot",
+                                   local_executor=r._async_worker.execution_mode, background_worker=True,
+                                   counters=r._planner_execution_stats),
+            replay_execution=dict(state_capture=r.model_runner.server_args.convreplay_state_capture,
+                                  buckets=graph.capture_num_tokens, graph_max_tokens=graph.max_num_tokens,
+                                  ar=ar, ar_disabled=comm.disabled, async_planner=p.async_planning,
+                                  ab_enabled=p._ab_planner is not None,
+                                  factor_reclaim_context=s.report()["reclaim_context"],
+                                  linear_state_prior=asdict(LinearStatePriorConfig(
+                                      mode=c.state_prior_mode, strength=c.state_prior_strength)),
+                                  planner_execution=r._planner_execution, snapshot_planning=p.async_planning,
+                                  candidate_maintenance=r.candidate_maintenance,
+                                  state_planner=r.state_planner, audited=c.audited),
+            boundary_identity_reuse=dict(plan=r.use_plan_identity_reuse,
+                                         restore=s.use_restore_identity_reuse, tree=s.use_boundary_identity_reuse),
+            boundary_identity_contract=dict(identity_mode=prefix_identity_mode(),
+                                            use_radix_fact_view=s.use_radix_fact_view,
+                                            use_fact_event_ledger=s.use_fact_event_ledger,
+                                            use_topology_delta=s.use_topology_delta,
+                                            use_record_input_proof=s.value_adapter.use_record_input_proof),
+            boundary_identity_cache=dict(plan_groups=len(r._plan_identity_cache),
+                                         plan_endpoints=sum(len(v[1]) for v in r._plan_identity_cache.values()),
+                                         restore_prefixes=len(s._restore_identity_cache),
+                                         restore_endpoints=sum(len(v[1]) for v in s._restore_identity_cache.values())),
+            ready_prefix_inheritance=dict(enabled=s.use_ready_prefix_inheritance,
+                                           planner_enabled=p.use_ready_prefix_inheritance),
+            records_incremental=s.value_adapter.use_incremental_records,
+            records_event_scope=s.value_adapter.use_record_events,
+            records_check_mode=s.value_adapter.records_check_mode,
+            native_information_reuse=dict(enabled=True, features=sorted(s.information_features),
+                                           identity_mode=prefix_identity_mode(), counters=s.information_stats,
+                                           native_state=s.use_native_state),
+            native_sequence_identity=dict(enabled=s.use_native_sequence_identity,
+                                           identity_mode=prefix_identity_mode(),
+                                           planner_integer_input=p.use_native_sequence_identity),
+            group_rows_key_rebind=r.group_rows_key_rebind)
+        for name in ("cross_transaction_group_rows", "lightweight_split_publish",
+                     "lightweight_withdraw_delta", "withdraw_fact_count_fix"):
+            expected[name] = dict(enabled=getattr(s, "use_" + name))
+>       self.assertEqual({key: value for key, value in self.new.items() if key not in self.old}, expected)
+E       AssertionError: {'cus[1423 chars]2}, 'cross_transaction_group_rows': {'enabled'[688 chars]lse}} != {'cus[1423 chars]2}, 'ready_prefix_inheritance': {'enabled': Tr[623 chars]lse}}
+E       Diff is 3902 characters long. Set self.maxDiff to None to see it.
+
+codex_coding/src/v0.1.20.66/test_deferix_reporting.py:203: AssertionError
+=============================== warnings summary ===============================
+codex_coding/src/v0.1.20.66/test_deferix_store_integration.py::DeferixStoreIntegration::test_factory_matches_native_cpu_lifecycle
+  <frozen importlib._bootstrap>:488: DeprecationWarning: builtin type SwigPyPacked has no __module__ attribute
+
+codex_coding/src/v0.1.20.66/test_deferix_store_integration.py::DeferixStoreIntegration::test_factory_matches_native_cpu_lifecycle
+  <frozen importlib._bootstrap>:488: DeprecationWarning: builtin type SwigPyObject has no __module__ attribute
+
+codex_coding/src/v0.1.20.66/test_deferix_store_integration.py: 14 warnings
+  /home/wuhang/miniconda3/envs/cachem/lib/python3.12/site-packages/torch/jit/_script.py:365: DeprecationWarning: `torch.jit.script_method` is deprecated. Please switch to `torch.compile` or `torch.export`.
+    warnings.warn(
+
+codex_coding/src/v0.1.20.66/test_deferix_store_integration.py::DeferixStoreIntegration::test_factory_matches_native_cpu_lifecycle
+  /home/wuhang/wuhang/cachem_wh/main_lib/sglang/python/sglang/srt/layers/quantization/awq/awq.py:52: UserWarning: Only CUDA, HIP and XPU support AWQ currently.
+    warnings.warn(f"Only CUDA, HIP and XPU support AWQ currently.")
+
+codex_coding/src/v0.1.20.66/test_deferix_store_integration.py::DeferixStoreIntegration::test_factory_matches_native_cpu_lifecycle
+  /home/wuhang/wuhang/cachem_wh/main_lib/sglang/python/sglang/srt/layers/quantization/gguf.py:69: UserWarning: Only CUDA, MUSA and NPU support GGUF quantization currently.
+    warnings.warn(f"Only CUDA, MUSA and NPU support GGUF quantization currently.")
+
+codex_coding/src/v0.1.20.66/test_deferix_store_integration.py::DeferixStoreIntegration::test_factory_matches_native_cpu_lifecycle
+  /home/wuhang/wuhang/cachem_wh/main_lib/sglang/python/sglang/kernels/ops/attention/fla/utils.py:233: UserWarning: Triton is not supported on current platform, roll back to CPU.
+    warnings.warn(
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED codex_coding/src/v0.1.20.66/test_deferix_store_integration.py::DeferixStoreIntegration::test_factory_matches_native_cpu_lifecycle
+FAILED codex_coding/src/v0.1.20.66/test_deferix_reporting.py::ReportingTests::test_added_fields_reflect_owner_attributes
+2 failed, 1 passed, 19 warnings, 29 subtests passed in 13.42s
+sys:1: DeprecationWarning: builtin type swigvarlink has no __module__ attribute

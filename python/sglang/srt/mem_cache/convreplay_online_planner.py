@@ -241,7 +241,13 @@ class ConvReplayOnlinePlanner:
         if getattr(self, "_deferix_runtime", None) is not None:
             from sglang.srt.mem_cache.full_factor.planner_runtime import accept_result
 
-            return accept_result(self, result)
+            observer = getattr(self._deferix_runtime, "_deferix_observer", None)
+            envelope = (observer.measure("accept", accept_result, self, result)
+                        if observer is not None else accept_result(self, result))
+            self._last_demand_worker_report = dict(
+                revision=result.get("revision"), accepted=envelope is not None,
+                groups=result.get("demand_posterior_diagnostics", {}))
+            return envelope
         return self._accept_async_runtime(result)
 
     def _accept_async_runtime(self, result):
@@ -696,6 +702,13 @@ class ConvReplayOnlinePlanner:
         *,
         logical_states: tuple[int, ...] | None = None,
     ) -> ConvReplayRuntimePlan | None:
+        observer = getattr(getattr(self, "_deferix_runtime", None), "_deferix_observer", None)
+        if observer is not None:
+            return observer.measure("build", self._build_unified_plan_selected,
+                                    family, option, logical_states=logical_states)
+        return self._build_unified_plan_selected(family, option, logical_states=logical_states)
+
+    def _build_unified_plan_selected(self, family, option, *, logical_states=None):
         if getattr(self, "_runtime_plan_reuse_enabled", False):
             from sglang.srt.mem_cache.full_factor.runtime_plan_reuse import build_cached_plan
 

@@ -590,6 +590,31 @@ class TreeFullFactorCache(PagedFullFactorCache):
         self._release_owner(record.ref)
 
     def publish(self, tree, req, tokens):
+        if getattr(self.runtime, "_deferix_config", None) is None:
+            return self._publish_runtime(tree, req, tokens)
+        observer = getattr(self.runtime, "_deferix_observer", None)
+        if observer is not None:
+            return observer.invoke(self, "publish", self._publish_deferix, tree, req, tokens)
+        return self._publish_deferix(tree, req, tokens)
+
+    def _publish_deferix(self, tree, req, tokens):
+        pending = self.pending.get(req.rid)
+        result = self._publish_runtime(tree, req, tokens)
+        observer = getattr(self.runtime, "_deferix_observer", None)
+        if observer is not None and observer.enabled and req.rid.startswith("life_") and pending is not None:
+            observer.stats["factor_events"].append(dict(
+                kind="publish", rid=str(req.rid), time_ns=time.perf_counter_ns(),
+                record_group=str(pending.group), generation=int(pending.generation),
+                endpoint=len(pending.tokens), valid=bool(pending.valid), **observer._inventories()))
+        if pending is not None and pending.valid:
+            started = time.perf_counter()
+            self.coverage_index.published(pending)
+            if observer is not None and observer.enabled:
+                observer.stats["coverage_index_updates"] += 1
+                observer.stats["coverage_index_update_ms"] += (time.perf_counter() - started) * 1000
+        return result
+
+    def _publish_runtime(self, tree, req, tokens):
         started = time.perf_counter()
         capture = self.pending.get(req.rid)
         if capture is None:
@@ -684,6 +709,19 @@ class TreeFullFactorCache(PagedFullFactorCache):
         self._frontier_event("settled")
 
     def invalidate(self, binding):
+        result = self._invalidate_runtime(binding)
+        if getattr(self.runtime, "_deferix_config", None) is not None:
+            record = self.records.get(binding.group)
+            if record is None or not record.valid:
+                started = time.perf_counter()
+                self.coverage_index.invalidate(binding.group)
+                observer = getattr(self.runtime, "_deferix_observer", None)
+                if observer is not None and observer.enabled:
+                    observer.stats["coverage_index_updates"] += 1
+                    observer.stats["coverage_index_update_ms"] += (time.perf_counter() - started) * 1000
+        return result
+
+    def _invalidate_runtime(self, binding):
         frame = getattr(self.value_adapter, "_incremental_records_scope", None)
         if frame is not None:
             frame.disable("invalidate")
@@ -704,6 +742,12 @@ class TreeFullFactorCache(PagedFullFactorCache):
             self._withdraw(candidate)
 
     def _maintain_candidates(self):
+        observer = getattr(self.runtime, "_deferix_observer", None)
+        if observer is not None:
+            return observer.invoke(self, "candidate", self._maintain_candidates_runtime)
+        return self._maintain_candidates_runtime()
+
+    def _maintain_candidates_runtime(self):
         start = time.perf_counter()
         if self._reclaim_candidate_reuse is not None:
             try:
@@ -791,6 +835,12 @@ class TreeFullFactorCache(PagedFullFactorCache):
         return action
 
     def select_reclaim_record(self, required_pages):
+        observer = getattr(self.runtime, "_deferix_observer", None)
+        if observer is not None:
+            return observer.invoke(self, "select", self._select_reclaim_record_runtime, required_pages)
+        return self._select_reclaim_record_runtime(required_pages)
+
+    def _select_reclaim_record_runtime(self, required_pages):
         self._selected_action = self._selected_snapshot = None
         self._selected_plan = self._selected_whole_action = None
         self._selected_tail_request = None
@@ -863,6 +913,14 @@ class TreeFullFactorCache(PagedFullFactorCache):
         raise RuntimeError(message)
 
     def reclaim_record(self, record, required_pages):
+        if (getattr(self.runtime, "_deferix_config", None) is not None
+                and getattr(self.runtime, "_deferix_observer", None) is not None):
+            from .reclaim_reporting import reclaim
+
+            return reclaim(self, record, required_pages, self._reclaim_record_runtime)
+        return self._reclaim_record_runtime(record, required_pages)
+
+    def _reclaim_record_runtime(self, record, required_pages):
         # The default whole-leaf path does not pay for experimental cut validation.
         if not self.tail_reclaim_enabled:
             if not self.retire_node(record.group):
@@ -960,12 +1018,26 @@ class TreeFullFactorCache(PagedFullFactorCache):
                 whole_expected_pages=whole.expected_pages, whole_loss_ms=whole.loss_ms,
                 retained_group=left.group, retained_generation=left.generation)
 
+    def restore(self, batch, readers):
+        observer = getattr(self.runtime, "_deferix_observer", None)
+        if observer is not None:
+            return observer.invoke(self, "restore", super().restore, batch, readers)
+        return super().restore(batch, readers)
+
     def prepare(self, requests):
         self._drain()
         # Build valuation candidates only when allocation needs reclamation.
         return super().prepare(requests)
 
     def clear(self):
+        result = self._clear_runtime()
+        if getattr(self.runtime, "_deferix_config", None) is not None:
+            self.coverage_index.clear()
+            self._demand_reclaims, self._cold_trace, self._tail_trace = [], [], []
+            self._demand_reclaims_dropped = self._cold_dropped = self._tail_dropped = 0
+        return result
+
+    def _clear_runtime(self):
         if self._reclaim_static_facts is not None:
             self._reclaim_static_facts.clear()
         if self.leases or self.pending or self.continuations:
@@ -999,6 +1071,17 @@ class TreeFullFactorCache(PagedFullFactorCache):
         self.tail_reclaim_reason = self.tail_reclaim_last_trim = None
 
     def report(self):
+        result = self._report_runtime()
+        if getattr(self.runtime, "_deferix_config", None) is not None:
+            result.update(demand_reclaims=self._demand_reclaims,
+                          demand_reclaims_dropped=self._demand_reclaims_dropped,
+                          demand_worker_report=getattr(self.runtime._online_planner, "_last_demand_worker_report", None),
+                          cold_tail_values=self.value_adapter.cold_report(),
+                          cold_tail_reclaims=dict(rows=self._cold_trace, dropped=self._cold_dropped),
+                          tail_reclaim_trace=dict(rows=self._tail_trace, dropped=self._tail_dropped))
+        return result
+
+    def _report_runtime(self):
         used = self.capacity-len(self.free)
         token_bytes = self.spec.layers * (self.spec.conv_dim*self.spec.conv_dtype.itemsize
                         + self.spec.heads_v*(self.spec.gate_dtype.itemsize+self.spec.beta_dtype.itemsize))
