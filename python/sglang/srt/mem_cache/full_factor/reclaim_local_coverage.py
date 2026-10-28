@@ -182,12 +182,22 @@ class ReclaimLocalCoverage:
                                 else "changed_groups")
                         stats["scope_reuse_" + name] += 1
                     stats["reclaim_local_deletion_updates"] += len(deleted)
+                validation = reuse.validation if shared else None
+                previous_token = self.validation_token
+                if (validation is not None and validation.transaction is transaction
+                        and validation.topology is topology and self.topology is topology):
+                    # Publish geometry continuity, not unchanged demand or scores.
+                    validation.previous_token = previous_token
+                    validation.local_checked = True
+                    validation.stable = previous_token is not None
+                    self.validation_token = validation.token
+                else:
+                    self.validation_token = None
                 self.records = current
                 self.order = expected_order
                 self.indices = {group: index for index, group in enumerate(self.order)}
                 self.transaction, self.topology = transaction, topology
                 self.retain_geometry = True
-                self.validation_token = None
                 stats["lightweight_withdraw_coverage_reuses"] += 1
                 return True
         validation = reuse.validation if shared else None

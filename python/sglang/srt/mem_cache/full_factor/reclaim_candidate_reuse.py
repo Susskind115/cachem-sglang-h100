@@ -122,51 +122,7 @@ class ReclaimCandidateReuse:
         current = {}
         dependencies = {} if self.eligible_dependencies else None
         structure = self.structure if self.eligible_dependencies else self.records
-        lightweight_delta = None
-        if getattr(self.store, "use_lightweight_withdraw_delta", False):
-            get_delta = getattr(self.store, "lightweight_withdraw_delta", None)
-            lightweight_delta = get_delta() if callable(get_delta) else None
-        if (lightweight_delta is not None
-                and not lightweight_delta.get("candidate_proof_applied", False)
-                and self.eligible_dependencies and self.partition is not None
-                and structure):
-            deleted = set(lightweight_delta["deleted_groups"])
-            changed = set(lightweight_delta["changed_groups"]) | deleted
-            expected = len(structure) - len(deleted)
-            if (len(records) == expected
-                    and all(record.group in structure and record.group not in deleted
-                            for record in records)):
-                current = {group: evidence for group, evidence in structure.items()
-                           if group not in deleted}
-                dependencies = {}
-                fast_ok = True
-                for group, evidence in current.items():
-                    old = self.records.get(group)
-                    if old is None:
-                        fast_ok = False
-                        break
-                    if group not in changed:
-                        dependencies[group] = old[4]
-                        continue
-                    record = evidence[0]
-                    frozen = adapter.snapshot_record(group)
-                    if frozen is None:
-                        fast_ok = False
-                        break
-                    entries = (tuple(tuple(sorted(entry.items()))
-                                     for entry in adapter.cold_entries_for(group))
-                               if isinstance(adapter, ColdTailValueAdapter) else ())
-                    if any(type(value) not in (str, int, float, bool, tuple, type(None))
-                           for entry in entries for _, value in entry):
-                        fast_ok = False
-                        break
-                    dependencies[group] = (common, tuple(adapter.snapshot_rows(group)),
-                                           entries, record.last_used)
-                if fast_ok:
-                    lightweight_delta["candidate_proof_applied"] = True
-                    self.count("lightweight_proof_reuses")
-                    self.count("lightweight_dependency_checks_avoided", len(current))
-                    return current, partition, dependencies
+        # Geometry reuse still rebuilds current score dependencies below.
         reuse_structure = (self.eligible_dependencies and proof is fresh_proof
                            and proof.stable is True and self.partition is not None
                            and self._validation_token is not None
