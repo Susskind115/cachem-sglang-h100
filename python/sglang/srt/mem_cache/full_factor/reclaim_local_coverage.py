@@ -163,11 +163,12 @@ class ReclaimLocalCoverage:
             lightweight_delta = get_delta() if callable(get_delta) else None
         if (lightweight_delta is not None and self.transaction is transaction
                 and self.records and self.order):
-            deleted = set(lightweight_delta["deleted_groups"])
+            # The log is cumulative; this view already consumed earlier withdrawals.
+            deleted = {group for group in lightweight_delta["deleted_groups"]
+                       if group in self.records}
             expected_order = tuple(group for group in self.order if group not in deleted)
             current_order = tuple(frozen.group for frozen in records)
-            if (current_order == expected_order
-                    and deleted <= self.records.keys()):
+            if current_order == expected_order:
                 current = {group: self.records[group] for group in expected_order}
                 self.summary_changes.clear()
                 for group, value in self.groups.items():
