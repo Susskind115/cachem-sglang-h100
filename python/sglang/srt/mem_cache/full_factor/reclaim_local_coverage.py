@@ -185,7 +185,16 @@ class ReclaimLocalCoverage:
                 validation = reuse.validation if shared else None
                 previous_token = self.validation_token
                 if (validation is not None and validation.transaction is transaction
-                        and validation.topology is topology and self.topology is topology):
+                        and validation.topology is topology
+                        and (self.topology is topology or (
+                            self.topology is not None and transaction._reused
+                            and self.topology.store is topology.store
+                            and self.topology.tree is topology.tree
+                            and self.topology.core is topology.core
+                            and self.topology.namespace == topology.namespace
+                            and self.topology.nodes is topology.nodes
+                            and self.topology.edges is topology.edges))):
+                    # Builders may rewrap the same immutable partition.
                     # Publish geometry continuity, not unchanged demand or scores.
                     validation.previous_token = previous_token
                     validation.local_checked = True
