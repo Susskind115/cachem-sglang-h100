@@ -8,6 +8,8 @@ even a valid witness does not replace the request-time tree match and route leas
 from bisect import bisect_left, insort
 from collections import defaultdict
 
+from sglang.srt.mem_cache.token_prefix_match import match_token_prefix
+
 
 def _eligible(store, record, depth):
     binding = getattr(record, "binding", None)
@@ -26,7 +28,11 @@ def _eligible(store, record, depth):
 
 
 def _matching_depth(left, right, limit, known=0):
-    """Find LCP with tuple-prefix comparisons instead of per-token Python loops."""
+    """Use radix matching for bounded tuples; preserve other input contracts."""
+    if (type(left) is tuple and type(right) is tuple
+            and type(known) is int and known == 0 and type(limit) is int
+            and 0 <= limit <= min(len(left), len(right))):
+        return match_token_prefix(left, right, limit)
     low, high = known, limit
     while low < high:
         mid = (low + high + 1) // 2

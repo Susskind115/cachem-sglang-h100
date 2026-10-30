@@ -46,6 +46,7 @@ from sglang.srt.mem_cache.base_prefix_cache import (
     MatchResult,
 )
 from sglang.srt.mem_cache.events import KVCacheEventMixin
+from sglang.srt.mem_cache.token_prefix_match import match_token_prefix
 from sglang.srt.mem_cache.utils import (
     get_eviction_strategy,
     get_hash_str,
@@ -165,25 +166,7 @@ class RadixKey:
         assert type(t0) is type(t1), (type(t0), type(t1))
         n = min(self._raw_len(), other._raw_len())
 
-        # Exponential search for the first diverging token: gallop in doubling
-        # windows (one C-level slice compare each), then binary-search the window
-        # holding the divergence -- no per-token Python loop on long shared prefixes.
-        matched_tokens = n
-        lo = 0
-        step = 1
-        while lo < n:
-            hi = lo + step if lo + step < n else n
-            if t0[lo:hi] != t1[lo:hi]:
-                while hi - lo > 1:
-                    mid = (lo + hi) // 2
-                    if t0[lo:mid] == t1[lo:mid]:
-                        lo = mid
-                    else:
-                        hi = mid
-                matched_tokens = lo
-                break
-            lo = hi
-            step *= 2
+        matched_tokens = match_token_prefix(t0, t1, n)
 
         if self.is_bigram:
             matched = max(0, min(matched_tokens - 1, len(self), len(other)))
