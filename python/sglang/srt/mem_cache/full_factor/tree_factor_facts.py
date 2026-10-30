@@ -3,8 +3,8 @@
 The producer's _tree_prefix_tokens receipt proves immutable endpoint content.
 Each build reads the current ancestor closure and freezes existing radix edges
 in parent-before-child order; it creates no tree and calls no matching API.
-Validity is inherited once per ancestor. LCP reads each frozen edge at most
-once per query, shared by every canonical record. Only a matched endpoint can
+Validity is inherited once per ancestor. LCP computes requested edges and their
+ancestors on demand, shared by every canonical record. Only a matched endpoint can
 lend its existing canonical flat-token SHA256 identity; interior positions fall back.
 
 Keep this object out of FactorCostSnapshot. Versions are evidence only:
@@ -166,36 +166,52 @@ class TreeFactorFacts:
         fact = self._record(record)
         return None if fact is None else fact.valid
 
-    def _matching_edges(self, prefix):
+    def _matching_edges(self, prefix, indices=None):
         if type(prefix) is not tuple:
             return None
         cached = self._matches.get(id(prefix))
-        if cached is not None and cached[0] is prefix:
-            return cached[1]
-        lengths = []
-        for index, edge in enumerate(self._edges):
-            if self._needed_edges is not None and index not in self._needed_edges:
-                lengths.append(0)
+        # None is uncomputed; zero is a computed empty match. Inherited tuples
+        # stay immutable when another capture fills a previously unqueried edge.
+        lengths = (cached[1] if cached is not None and cached[0] is prefix
+                   else (None,) * len(self._edges))
+        pending = None
+        for index in range(len(self._edges)) if indices is None else indices:
+            if (lengths if pending is None else pending)[index] is not None:
                 continue
-            if edge.parent < 0:
-                lengths.append(0)
-                continue
-            matched = lengths[edge.parent]
-            if matched == edge.start:
-                limit = max(0, min(len(edge.tokens), len(prefix) - edge.start))
-                if edge.tokens[:limit] == prefix[edge.start:edge.start + limit]:
-                    matched += limit
-                else:
-                    low, high = 0, limit - 1
-                    while low < high:
-                        middle = (low + high + 1) // 2
-                        if edge.tokens[:middle] == prefix[edge.start:edge.start + middle]:
-                            low = middle
-                        else:
-                            high = middle - 1
-                    matched += low
-            lengths.append(matched)
-        result = tuple(lengths)
+            if pending is None:
+                pending = list(lengths)
+            ancestors = []
+            while pending[index] is None:
+                if self._needed_edges is not None and index not in self._needed_edges:
+                    pending[index] = 0
+                    break
+                edge = self._edges[index]
+                if edge.parent < 0:
+                    pending[index] = 0
+                    break
+                ancestors.append(index)
+                index = edge.parent
+            while ancestors:
+                index = ancestors.pop()
+                edge = self._edges[index]
+                matched = pending[edge.parent]
+                if matched == edge.start:
+                    limit = max(0, min(len(edge.tokens), len(prefix) - edge.start))
+                    if edge.tokens[:limit] == prefix[edge.start:edge.start + limit]:
+                        matched += limit
+                    else:
+                        low, high = 0, limit - 1
+                        while low < high:
+                            middle = (low + high + 1) // 2
+                            if edge.tokens[:middle] == prefix[edge.start:edge.start + middle]:
+                                low = middle
+                            else:
+                                high = middle - 1
+                        matched += low
+                pending[index] = matched
+        if pending is None and cached is not None and cached[0] is prefix:
+            return lengths
+        result = tuple(pending) if pending is not None else lengths
         # Keep the prefix itself alive, preventing id reuse within this capture.
         self._matches[id(prefix)] = prefix, result
         return result
@@ -204,7 +220,7 @@ class TreeFactorFacts:
         selected = tuple(self._record(record) for record in records)
         if any(fact is None for fact in selected):
             return None
-        lengths = self._matching_edges(prefix)
+        lengths = self._matching_edges(prefix, (fact.edge for fact in selected))
         if lengths is None:
             return None
         return tuple(lengths[fact.edge] for fact in selected)
@@ -215,7 +231,7 @@ class TreeFactorFacts:
         candidates = self._records_by_stop.get(position)
         if not candidates or type(prefix) is not tuple or position > len(prefix):
             return None
-        lengths = self._matching_edges(prefix)
+        lengths = self._matching_edges(prefix, (fact.edge for fact in candidates))
         if lengths is None:
             return None
         for fact in candidates:
