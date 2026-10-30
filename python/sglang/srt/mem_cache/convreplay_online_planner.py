@@ -13,7 +13,10 @@ if TYPE_CHECKING:
     from sglang.srt.mem_cache.base_prefix_cache import PrefixMatchEvidence
 
 from sglang.srt.mem_cache.convreplay_demand_profile import GroupDemandProfile
-from sglang.srt.mem_cache.convreplay_identity import canonical_prefix_identity
+from sglang.srt.mem_cache.convreplay_identity import (
+    canonical_prefix_identity,
+    prefix_identity_mode,
+)
 from sglang.srt.mem_cache.convreplay_native_prefix import NativePrefix
 from sglang.srt.mem_cache.convreplay_global_allocator import (
     allocate_options_exact,
@@ -921,7 +924,15 @@ class ConvReplayOnlinePlanner:
                                  if previous.matches(prompt)), None)
             exact_repeat = exact_family is not None
         else:
-            prompt_hash = _token_hash(tokens)
+            if (self.use_native_sequence_identity and type(tokens) is array
+                    and tokens.typecode == "q" and prefix_identity_mode() == "sglang_uint32"):
+                from sglang.srt.mem_cache.full_factor.native_information_identity import canonical_buffer_identity
+
+                # Own the buffer before native hashing releases the GIL. Array
+                # slicing copies in C; native conversion retains uint32 checks.
+                prompt_hash = canonical_buffer_identity(tokens[:]).removeprefix("sha256:")
+            else:
+                prompt_hash = _token_hash(tokens)
             exact_repeat = prompt_hash in self._family_by_prompt
         if evidence is not None:
             if not 0 <= evidence.matched_tokens <= len(tokens):
