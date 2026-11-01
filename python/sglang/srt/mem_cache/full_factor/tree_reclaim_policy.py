@@ -84,9 +84,7 @@ def select_tail(store, record, action, required_pages):
 
 
 def select_record(store, required_pages):
-    store._selected_action = store._selected_snapshot = None
-    store._selected_plan = store._selected_whole_action = None
-    store._selected_tail_request = None
+    store._clear_reclaim_selection()
     store.tail_reclaim_reason = None
     if required_pages <= 0:
         return None
@@ -119,9 +117,7 @@ def select_record(store, required_pages):
             try:
                 store._reclaim_candidate_reuse.selected(record, store._selected_action)
             except BaseException:
-                store._selected_action = store._selected_snapshot = None
-                store._selected_plan = store._selected_whole_action = None
-                store._selected_tail_request = None
+                store._clear_reclaim_selection()
                 raise
         if not store.tail_reclaim_enabled:
             return record

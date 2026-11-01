@@ -60,11 +60,7 @@ class TreeFullFactorCache(PagedFullFactorCache):
         self._deferred_refs = OrderedDict()
         self._clock = 0
         self._cost_version = 0
-        self._selected_action = None
-        self._selected_snapshot = None
-        self._selected_plan = None
-        self._selected_whole_action = None
-        self._selected_tail_request = None
+        self._clear_reclaim_selection()
         self._ownership_version = 0
         self.tail_reclaim_enabled = bool(tail_reclaim)
         self.tail_reclaim_headroom_pages = tail_reclaim_headroom_pages
@@ -773,36 +769,53 @@ class TreeFullFactorCache(PagedFullFactorCache):
     def _select_tail(self, record, action, required_pages):
         return tree_reclaim_policy.select_tail(self, record, action, required_pages)
 
+    def _clear_reclaim_selection(self):
+        """Discard the one pending handoff without changing facts or reports."""
+        self._selected_action = self._selected_snapshot = None
+        self._selected_plan = self._selected_whole_action = None
+        self._selected_tail_request = None
+
     def select_reclaim_record(self, required_pages):
-        observer = getattr(self.runtime, "_deferix_observer", None)
-        if observer is not None:
-            return observer.invoke(self, "select", self._select_reclaim_record_runtime, required_pages)
-        return self._select_reclaim_record_runtime(required_pages)
+        try:
+            observer = getattr(self.runtime, "_deferix_observer", None)
+            if observer is not None:
+                return observer.invoke(self, "select", self._select_reclaim_record_runtime, required_pages)
+            return self._select_reclaim_record_runtime(required_pages)
+        except BaseException:
+            # Selection may have consumed a candidate before a later hook failed.
+            self._clear_reclaim_selection()
+            self._dirty = True
+            raise
 
     def _select_reclaim_record_runtime(self, required_pages):
         return tree_reclaim_policy.select_record(self, required_pages)
 
     def _reject_reclaim(self, message):
         self.tail_stats["execution_rejections"] += 1
-        self._selected_action = self._selected_snapshot = None
-        self._selected_plan = self._selected_whole_action = None
-        self._selected_tail_request = None
+        self._clear_reclaim_selection()
         self._dirty = True
         if self._reclaim_candidate_reuse is not None:
             self._reclaim_candidate_reuse.clear()
         raise RuntimeError(message)
 
     def reclaim_record(self, record, required_pages):
-        if (getattr(self.runtime, "_deferix_config", None) is not None
-                and getattr(self.runtime, "_deferix_observer", None) is not None):
-            from .reclaim_reporting import reclaim
+        try:
+            if (getattr(self.runtime, "_deferix_config", None) is not None
+                    and getattr(self.runtime, "_deferix_observer", None) is not None):
+                from .reclaim_reporting import reclaim
 
-            return reclaim(self, record, required_pages, self._reclaim_record_runtime)
-        return self._reclaim_record_runtime(record, required_pages)
+                return reclaim(self, record, required_pages, self._reclaim_record_runtime)
+            return self._reclaim_record_runtime(record, required_pages)
+        except BaseException:
+            # Discard the handoff, but never pretend to roll back tree mutation.
+            self._clear_reclaim_selection()
+            self._dirty = True
+            raise
 
     def _reclaim_record_runtime(self, record, required_pages):
         # The default whole-leaf path does not pay for experimental cut validation.
         if not self.tail_reclaim_enabled:
+            self._clear_reclaim_selection()
             if not self.retire_node(record.group):
                 raise RuntimeError("Tree Factor reclaim candidate changed before execution")
             return
@@ -856,9 +869,7 @@ class TreeFullFactorCache(PagedFullFactorCache):
         old_pages, age = record.ref.pages, record.last_used
         whole = self._selected_whole_action
         tail_request = self._selected_tail_request
-        self._selected_action = self._selected_snapshot = None
-        self._selected_plan = self._selected_whole_action = None
-        self._selected_tail_request = None
+        self._clear_reclaim_selection()
         if k:
             parent_id = split(record.node_id, k - start)
             left = self._node_records.get(parent_id)
@@ -935,9 +946,7 @@ class TreeFullFactorCache(PagedFullFactorCache):
         self.candidates.clear()
         if self._reclaim_candidate_reuse is not None:
             self._reclaim_candidate_reuse.clear()
-        self._selected_action = self._selected_snapshot = None
-        self._selected_plan = self._selected_whole_action = None
-        self._selected_tail_request = None
+        self._clear_reclaim_selection()
         self.value_adapter.clear()
         if self._reclaim_tree_facts is not None:
             self._reclaim_tree_facts.clear()

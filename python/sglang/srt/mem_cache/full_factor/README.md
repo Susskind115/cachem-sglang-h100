@@ -82,6 +82,47 @@ zero-yield leaf with no ordinary `ReclaimAction`, so that its withdrawal can
 expose a parent candidate. No new refresh, scan or validation is introduced by
 the extraction; the forwarding functions add a normal Python call boundary.
 
+### Selection-to-execution contract
+
+The supported handoff is synchronous and non-reentrant on one store:
+`select_reclaim_record(required_pages)` followed by
+`reclaim_record(record, required_pages)`. A second selection replaces the first;
+the policy functions and `_runtime` methods are internal entry points. The five
+existing fields have distinct roles and remain on the store:
+
+| Field | Producer and consumer |
+| --- | --- |
+| `_selected_action` | Policy chooses the whole/tail action; executor and pre-execution reporting read it. It is `None` for a zero-yield fallback. |
+| `_selected_plan` | Policy seals the final action for execution. The executor compares it to `_selected_action`, retaining the guard against replacing the selected action. |
+| `_selected_snapshot` | Policy captures record/tree/page/version state; executor compares current state before mutation. A zero-yield fallback still has this snapshot when tail reclaim is enabled. |
+| `_selected_whole_action` | Policy retains the whole-record alternative before tail selection; executor bounds the tail target and reports whole-vs-tail loss. |
+| `_selected_tail_request` | Policy records `(required_pages, target_pages, headroom_pages)` for a selected tail; executor checks the approved shortage/target and reports the result. |
+
+`_clear_reclaim_selection` only resets these five fields. It does not scan,
+refresh valuation, clear candidate inventories or discard diagnostic receipts.
+Selection starts empty; a nonpositive shortage or no candidate leaves it empty.
+A successful tail-enabled selection is ready only after its final snapshot and
+plan are installed. The executor consumes the handoff before split/retirement;
+the tail-disabled path also consumes its action before retirement, while keeping
+its original direct-retirement contract and avoiding tail validation/refresh.
+
+Both public entry points discard the handoff and mark candidates dirty on any
+exception, then re-raise the original exception. Normal validation rejection
+keeps its existing rejection accounting and reuse cleanup. A successful cache
+clear also discards the handoff; a failed clear is not treated as a successful
+reset. `tail_reclaim_reason` and `tail_reclaim_last_trim` retain their diagnostic
+lifetimes independently of the five execution fields.
+
+Publish, split, withdraw, reader and valuation changes do not acquire a new
+selection invalidation registry. Existing execution checks reject changed
+record/page/version state. Scope exit is a reuse-lifetime boundary, not a new
+selection token; callers should execute the selection in the same synchronous
+pressure loop. There is no cross-request or asynchronous handoff guarantee.
+
+Clearing a failed handoff is not rollback: if a split/retirement callback has
+already mutated ownership before raising, the original error remains fatal to
+that operation. The executor must not automatically replay the old selection.
+
 ## Identity and compatibility
 
 All internal dependencies use qualified imports. Core implementation never adds
