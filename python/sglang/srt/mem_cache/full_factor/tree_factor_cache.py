@@ -9,12 +9,12 @@ leaves only; State-backed interior holes are deliberately not enabled here.
 from array import array
 from collections import Counter, OrderedDict
 from contextlib import ExitStack, contextmanager, nullcontext
-from dataclasses import replace
 import math
 import os
 import time
 
-from sglang.srt.mem_cache.full_factor.factor_reclaim_candidates import CandidateTable, ReclaimAction
+from sglang.srt.mem_cache.full_factor.factor_reclaim_candidates import CandidateTable
+from sglang.srt.mem_cache.full_factor import tree_reclaim_policy
 from sglang.srt.mem_cache.full_factor.factor_reclaim_value import FactorReclaimValueAdapter
 from sglang.srt.mem_cache.full_factor.full_factor_cache import Record
 from sglang.srt.mem_cache.full_factor.full_factor_paged_cache import PagedFullFactorCache, PagedTokenSpan
@@ -748,31 +748,7 @@ class TreeFullFactorCache(PagedFullFactorCache):
         return self._maintain_candidates_runtime()
 
     def _maintain_candidates_runtime(self):
-        start = time.perf_counter()
-        if self._reclaim_candidate_reuse is not None:
-            try:
-                self._reclaim_candidate_reuse.maintain()
-            finally:
-                self.tree_stats["candidate_maintenance_ms"] += (time.perf_counter()-start)*1000
-            return
-        if self.value_adapter.refresh():
-            self._cost_version += 1
-            self._dirty = True
-        if self._dirty:
-            live = set()
-            for record in self._node_records.values():
-                live.add(record.group)
-                pages = self._reclaim_pages(record)
-                if not self._factor_leaf(record) or not pages or not self.pool.can_retire_shared(record.ref):
-                    self.candidates.discard(record.group)
-                    continue
-                action = ReclaimAction(record.group, record.generation, 0, pages,
-                                       self.value_adapter.loss(record, 0),
-                                       self._cost_version, record.last_used)
-                self.candidates.replace(record.group, (action,))
-                self.tree_stats["candidate_updates"] += 1
-            self._dirty = False
-        self.tree_stats["candidate_maintenance_ms"] += (time.perf_counter()-start)*1000
+        return tree_reclaim_policy.maintain_candidates(self)
 
     def _reclaim_pages(self, record, keep_tokens=0):
         # publish_page_view rejects duplicate physical pages in every owner.
@@ -795,44 +771,7 @@ class TreeFullFactorCache(PagedFullFactorCache):
         self.tail_stats["fallback_" + reason] += 1
 
     def _select_tail(self, record, action, required_pages):
-        self.tail_stats["attempts"] += 1
-        tree = record.tree
-        can_split = getattr(tree, "can_split_node_for_maintenance", None)
-        split = getattr(tree, "split_node_for_maintenance", None)
-        if not callable(can_split) or not callable(split):
-            self._tail_fallback("capability")
-            return action
-        if action.loss_ms is None:
-            self._tail_fallback("unknown_loss")
-            return action
-        alignment = math.lcm(16, tree.page_size)
-        desired = min(required_pages + self.tail_reclaim_headroom_pages, action.expected_pages)
-        # k is an absolute endpoint; the facade receives an edge-relative length.
-        pages = 0
-        for offset in range(len(record.ref.pages) - 1, -1, -1):
-            page = record.ref.pages[offset]
-            pages += int(self.pool._cache_refs[page] == 1 and self.pool._reader_refs[page] == 0)
-            k = record.ref.source.token_length + offset * 16
-            if record.span_start < k < record.span_stop and k % alignment == 0 and pages >= desired:
-                if not can_split(record.node_id, k - record.span_start):
-                    self._tail_fallback("split_rejected")
-                    return action
-                loss = self.value_adapter.loss(record, k)
-                if loss is None:
-                    self._tail_fallback("unknown_loss")
-                    return action
-                if not math.isfinite(loss) or loss < 0:
-                    self._tail_fallback("invalid_loss")
-                    return action
-                if loss > action.loss_ms:
-                    self._tail_fallback("higher_loss")
-                    return action
-                self.tail_stats["selected"] += 1
-                self.tail_reclaim_reason = "selected"
-                self._selected_tail_request = (required_pages, desired, self.tail_reclaim_headroom_pages)
-                return replace(action, keep_tokens=k, expected_pages=pages, loss_ms=loss)
-        self._tail_fallback("geometry")
-        return action
+        return tree_reclaim_policy.select_tail(self, record, action, required_pages)
 
     def select_reclaim_record(self, required_pages):
         observer = getattr(self.runtime, "_deferix_observer", None)
@@ -841,66 +780,7 @@ class TreeFullFactorCache(PagedFullFactorCache):
         return self._select_reclaim_record_runtime(required_pages)
 
     def _select_reclaim_record_runtime(self, required_pages):
-        self._selected_action = self._selected_snapshot = None
-        self._selected_plan = self._selected_whole_action = None
-        self._selected_tail_request = None
-        self.tail_reclaim_reason = None
-        if required_pages <= 0:
-            return None
-        self._maintain_candidates()
-
-        def valid(action):
-            record = self.records.get(action.group)
-            accepted = bool(record and record.generation == action.generation
-                            and self._factor_leaf(record)
-                            and self.pool.can_retire_shared(record.ref))
-            if not self.tail_reclaim_enabled:
-                return accepted
-            accepted = bool(accepted and record.valid and record.last_used == action.recency
-                            and action.value_version == self._cost_version
-                            and self._reclaim_pages(record) == action.expected_pages)
-            if not accepted:
-                self._dirty = True
-            return accepted
-
-        try:
-            self._selected_action = self.candidates.select(required_pages, valid)
-        except BaseException:
-            if self._reclaim_candidate_reuse is not None:
-                self._reclaim_candidate_reuse.clear()
-                self._dirty = True
-            raise
-        if self._selected_action is not None:
-            record = self.records[self._selected_action.group]
-            if self._reclaim_candidate_reuse is not None:
-                try:
-                    self._reclaim_candidate_reuse.selected(record, self._selected_action)
-                except BaseException:
-                    self._selected_action = self._selected_snapshot = None
-                    self._selected_plan = self._selected_whole_action = None
-                    self._selected_tail_request = None
-                    raise
-            if not self.tail_reclaim_enabled:
-                return record
-            self._selected_whole_action = self._selected_action
-            snapshot = self._reclaim_snapshot(record)
-            if self.tail_reclaim_enabled and self._selected_action.expected_pages > required_pages:
-                self._selected_action = self._select_tail(record, self._selected_action, required_pages)
-            if snapshot != self._reclaim_snapshot(record):
-                self._reject_reclaim("Tree Factor candidate changed during selection")
-            self._selected_snapshot = snapshot
-            self._selected_plan = self._selected_action
-            return record
-        # Boundary pages can be jointly owned by an unlocked leaf and parent.
-        # Removing a zero-yield leaf may expose the parent as the next candidate.
-        for record in sorted(self._node_records.values(), key=lambda r: (r.last_used, r.node_id)):
-            if (self._factor_leaf(record) and not self.pool.has_readers(record.ref)
-                    and (not self.tail_reclaim_enabled or self._reclaim_pages(record) == 0)):
-                self.tree_stats["zero_yield_fallbacks"] += 1
-                if self.tail_reclaim_enabled:
-                    self._selected_snapshot = self._reclaim_snapshot(record)
-                return record
-        return None
+        return tree_reclaim_policy.select_record(self, required_pages)
 
     def _reject_reclaim(self, message):
         self.tail_stats["execution_rejections"] += 1

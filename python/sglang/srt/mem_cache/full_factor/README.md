@@ -40,7 +40,8 @@ The original algorithm counters remain part of the store.
 | --- | --- |
 | Payload ownership, restore and request lifetimes | full_factor_cache, full_factor_paged_cache, token_restore_probe |
 | Canonical tree intervals, publication and reclamation | tree_factor_cache, native_information_prepare, native_information_tree, native_information_full_factor |
-| Candidate selection and physical eligibility | factor_reclaim_candidates, factor_reclaim_policy, factor_leaf_frontier, factor_physical_eligibility, reclaim_candidate_reuse |
+| Tree reclaim policy and candidate ordering | tree_reclaim_policy, reclaim_candidate_reuse, factor_reclaim_candidates |
+| Legacy record policy and retained eligibility helpers | factor_reclaim_policy, factor_leaf_frontier, factor_physical_eligibility |
 | Valuation, tree facts and coverage | factor_reclaim_value, tree_factor_facts, reclaim_tree_facts, reclaim_static_facts, cold_tail_value, reclaim_cold_inputs, reclaim_local_coverage, reclaim_group_reuse |
 | Coverage and costs | factor_aware_coverage, factor_coverage_view, chunk_prefill_cost, chunk_restore_cost, factor_restore_segments |
 | Identity and retained optional paths | native_information_identity, radix_fact_view, reclaim_topology_delta, reclaim_validation, reclaim_fact_events, reclaim_record_events, reclaim_incremental_records, reclaim_snapshot_reuse |
@@ -56,6 +57,30 @@ historical snapshot. The normal entry calls it through the explicit
 `ReclaimGroupReuse.rows_for_group` selection, without rewriting a class's code.
 The legacy launcher still uses its strict SHA/AST-checked adapter for historical
 experiments. Neither path instantiates another cache or class.
+
+## Tree reclaim ownership
+
+The synchronous pressure path has three responsibilities:
+
+1. `PagedFullFactorCache._reclaim_for_pages` and `reclaim_for_state` drive the
+   loop. Factor page availability and addressable State slot availability keep
+   their distinct stopping conditions.
+2. `tree_reclaim_policy` coordinates candidate maintenance, whole-record
+   selection and tail selection. It calls the existing valuation adapter and
+   candidate table through the store. `ReclaimCandidateReuse.maintain` retains
+   its historical name but currently rebuilds candidates; it does not retain
+   score proofs or a physical eligibility cache.
+3. `TreeFullFactorCache._reclaim_record_runtime` validates the selected action
+   and performs retirement or a tree split using the existing ownership code.
+
+The policy module owns no persistent state or duplicate inventory. Candidate
+tables, adapters, selected actions and execution snapshots remain on the store.
+This first extraction still depends on store internals; it is not a pure
+standalone evaluator or an asynchronous policy. Existing store method entries
+remain available for overrides and profiling. Selection still supports a
+zero-yield leaf with no ordinary `ReclaimAction`, so that its withdrawal can
+expose a parent candidate. No new refresh, scan or validation is introduced by
+the extraction; the forwarding functions add a normal Python call boundary.
 
 ## Identity and compatibility
 
