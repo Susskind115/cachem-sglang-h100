@@ -254,8 +254,11 @@ class TransactionTreeFacts:
         deleted = frozenset(delta.get("deleted_groups", ()))
         if not deleted or previous is None:
             return None
-        count_mismatch = len(store.records) != len(previous._records) - len(deleted)
-        if count_mismatch and not getattr(store, "use_withdraw_fact_count_fix", False):
+        count_fix = getattr(store, "use_withdraw_fact_count_fix", False)
+        # Facts describe canonical node owners, not unpublished captures.
+        owner_count = len(store._node_records) if count_fix else len(store.records)
+        count_mismatch = owner_count != len(previous._records) - len(deleted)
+        if count_mismatch and not count_fix:
             return None
         # The event list is cumulative, while previous advances every capture.
         # Filter idempotently, then validate the actual surviving output below.
@@ -264,9 +267,9 @@ class TransactionTreeFacts:
             key: fact for key, fact in previous._records.items()
             if fact.record.group not in deleted
         }
-        if len(records) != len(store.records):
+        if len(records) != owner_count:
             return None
-        if getattr(store, "use_withdraw_fact_count_fix", False) and count_mismatch:
+        if count_fix and count_mismatch:
             self._stats["reclaim_tree_withdraw_count_recovered_captures"] += 1
             self._stats["reclaim_tree_withdraw_count_recovered_records"] += len(records)
         by_stop = {}
