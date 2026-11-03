@@ -10,6 +10,7 @@ STORE_FLAGS = (
     "use_lightweight_withdraw_delta", "use_lightweight_split_publish",
     "use_native_sequence_identity", "use_ready_prefix_inheritance",
     "use_withdraw_fact_count_fix", "use_cross_transaction_group_rows",
+    "use_event_coverage",
 )
 
 

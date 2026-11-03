@@ -193,7 +193,7 @@ class ReclaimGroupReuse:
                 source.release()
             self.sources = None
 
-    def clear(self, *, retain_rows=False):
+    def clear(self, *, retain_rows=False, retain_coverage=False):
         if self._source_mapped_detail and self.active:
             self._source_mapped_clear_count += 1
         self.release_contexts()
@@ -203,20 +203,24 @@ class ReclaimGroupReuse:
         self.validation_memo.clear()
         self.service_memo.clear()
         if self.local is not None:
-            self.local.clear()
+            self.local.clear(retain_coverage=retain_coverage)
 
     @contextmanager
     def scope(self, reuse_validation=False, local_coverage=False, cold_summary=False,
-              shared_validation=False, retain_rows=False):
+              shared_validation=False, retain_rows=False, retain_coverage=False):
         # Nested scopes also start/end empty. The outer scope resumes active,
         # but cannot recover stale entries from before the nested operation.
         previous = (self.active, self.reuse_validation, self.local_coverage,
                     self.cold_summary, self.shared_validation)
         retain_rows = retain_rows and not self.active
+        event_coverage = retain_coverage and not self.active and local_coverage
         if local_coverage and self.local is None:
             from sglang.srt.mem_cache.full_factor.reclaim_local_coverage import ReclaimLocalCoverage
             self.local = ReclaimLocalCoverage()
-        self.clear(retain_rows=retain_rows)
+        retain_coverage = event_coverage and self.local is not None and self.local.event_coverage
+        self.clear(retain_rows=retain_rows, retain_coverage=retain_coverage)
+        if self.local is not None:
+            self.local.event_coverage = event_coverage
         self.active = True
         self._source_mapped_scope_clear_count = self._source_mapped_clear_count
         self._source_mapped_scope_seen_capture = False
@@ -229,7 +233,8 @@ class ReclaimGroupReuse:
             yield
             completed = True
         finally:
-            self.clear(retain_rows=retain_rows and completed)
+            self.clear(retain_rows=retain_rows and completed,
+                       retain_coverage=event_coverage and completed)
             (self.active, self.reuse_validation, self.local_coverage,
              self.cold_summary, self.shared_validation) = previous
 

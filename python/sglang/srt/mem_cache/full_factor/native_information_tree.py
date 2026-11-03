@@ -108,6 +108,14 @@ class NativeInformationTreeMixin:
         return view, chain
 
     def on_node_split(self, new_parent, child):
+        try:
+            return self._split_information_node(new_parent, child)
+        except BaseException:
+            if self.use_event_coverage:
+                self.value_adapter.invalidate_coverage()
+            raise
+
+    def _split_information_node(self, new_parent, child):
         if "split" not in self.information_features:
             return super().on_node_split(new_parent, child)
         record = self._node_records.get(child.id)
@@ -201,6 +209,14 @@ class NativeInformationTreeMixin:
             raise RuntimeError("Factor publication finalizer changed the native endpoint")
 
     def publish_from_insert(self, tree, req, tokens, result):
+        try:
+            return self._publish_information_insert(tree, req, tokens, result)
+        except BaseException:
+            if self.use_event_coverage:
+                self.value_adapter.invalidate_coverage()
+            raise
+
+    def _publish_information_insert(self, tree, req, tokens, result):
         """Consume only the paired, completed synchronous insert; otherwise rematch.
 
         Incomplete native ranges retain baseline materialization/Full-KV errors.

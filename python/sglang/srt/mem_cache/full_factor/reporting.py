@@ -186,7 +186,7 @@ def memory_snapshot(runtime) -> dict:
         restore_prefixes=len(restore_cache), restore_endpoints=sum(len(v[1]) for v in restore_cache.values()),
     )
     for name in ("cross_transaction_group_rows", "lightweight_split_publish",
-                 "lightweight_withdraw_delta", "withdraw_fact_count_fix"):
+                 "lightweight_withdraw_delta", "withdraw_fact_count_fix", "event_coverage"):
         if hasattr(store, "use_" + name):
             result[name] = dict(enabled=getattr(store, "use_" + name))
     if hasattr(store, "use_ready_prefix_inheritance"):

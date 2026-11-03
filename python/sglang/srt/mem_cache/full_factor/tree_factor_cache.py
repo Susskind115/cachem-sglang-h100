@@ -35,6 +35,7 @@ class TreeFullFactorCache(PagedFullFactorCache):
     use_reclaim_snapshot_reuse = False
     use_lightweight_withdraw_delta = False
     use_lightweight_split_publish = False
+    use_event_coverage = False
     reclaim_snapshot_diagnostics = False
 
     def __init__(self, *args, value_adapter=None, reclaim_selection="sequential",
@@ -432,6 +433,12 @@ class TreeFullFactorCache(PagedFullFactorCache):
         self._frontier_event("new_interval", record)
         self._bind(record)
         self._index_record(record)
+        if self.use_event_coverage:
+            # The binding is installed; native split topology may still be mid-update.
+            source = (source_record.group if source_record is not None
+                      and getattr(source_record, "_tree_prefix_tokens", None) is tokens
+                      and source_record._extra_key == extra_key else None)
+            self.value_adapter.coverage_record_added(record, source)
         self.tree_stats["installed_intervals"] += 1
         return record
 
@@ -443,6 +450,14 @@ class TreeFullFactorCache(PagedFullFactorCache):
         return build_tree_factor_facts(self)
 
     def on_node_split(self, new_parent, child):
+        try:
+            return self._split_factor_node(new_parent, child)
+        except BaseException:
+            if self.use_event_coverage:
+                self.value_adapter.invalidate_coverage()
+            raise
+
+    def _split_factor_node(self, new_parent, child):
         self._frontier_event("split", new_parent, child)
         record = self._node_records.get(child.id)
         if record is None:
@@ -590,6 +605,14 @@ class TreeFullFactorCache(PagedFullFactorCache):
         self._release_owner(record.ref)
 
     def publish(self, tree, req, tokens):
+        try:
+            return self._publish_guarded(tree, req, tokens)
+        except BaseException:
+            if self.use_event_coverage:
+                self.value_adapter.invalidate_coverage()
+            raise
+
+    def _publish_guarded(self, tree, req, tokens):
         if self._reclaim_candidate_reuse is not None:
             self._reclaim_candidate_reuse.invalidate_leaves()
         if getattr(self.runtime, "_deferix_config", None) is None:
@@ -713,7 +736,11 @@ class TreeFullFactorCache(PagedFullFactorCache):
             self._frontier_event("settled")
             if reuse is not None:
                 reuse.withdrawn(record)
+            if self.use_event_coverage:
+                self.value_adapter.coverage_record_removed(record)
         except BaseException:
+            if self.use_event_coverage:
+                self.value_adapter.invalidate_coverage()
             if reuse is not None:
                 reuse.invalidate_leaves()
             raise

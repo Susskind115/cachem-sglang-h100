@@ -344,7 +344,26 @@ class FactorReclaimValueAdapter:
                                          local_coverage=local_coverage,
                                          cold_summary=cold_summary,
                                          shared_validation=shared_validation,
-                                         retain_rows=retain_rows)
+                                         retain_rows=retain_rows,
+                                         retain_coverage=getattr(self.store, "use_event_coverage", False))
+
+    def invalidate_coverage(self):
+        reuse = self._reclaim_reuse
+        if reuse is not None and reuse.local is not None and reuse.local.event_coverage:
+            reuse.release_contexts()
+            reuse.local.clear()
+
+    def coverage_record_added(self, record, source_group=None):
+        reuse = self._reclaim_reuse
+        if reuse is not None and reuse.local is not None and reuse.local.event_coverage:
+            reuse.release_contexts()
+            reuse.local.record_added(self, record, source_group)
+
+    def coverage_record_removed(self, record):
+        reuse = self._reclaim_reuse
+        if reuse is not None and reuse.local is not None and reuse.local.event_coverage:
+            reuse.release_contexts()
+            reuse.local.record_removed(self, record)
 
     def coverage_changed(self):
         scope = getattr(self, "_snapshot_scope_reuse", None)
@@ -1325,6 +1344,8 @@ class FactorReclaimValueAdapter:
             self._stats["scope_dense_output_captures"] += 1
         if reuse is not None and reuse.validation is not None:
             reuse.validation.snapshot = snapshot
+        if local is not None and local.event_coverage:
+            local.summary_changes.clear()
         return snapshot
 
     @staticmethod

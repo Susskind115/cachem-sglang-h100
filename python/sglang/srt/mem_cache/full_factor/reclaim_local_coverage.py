@@ -1,10 +1,10 @@
-"""Scope-local coverage owners, maintained only across proven withdrawals.
+"""Coverage owners with scope-local views and optional owner-event retention.
 
 Fresh tree facts remain the validity authority. The transaction's topology
 receipt proves structure; native immutable record values prove identity.
 """
 
-from bisect import bisect_left
+from bisect import bisect_left, insort
 from dataclasses import dataclass, field
 
 
@@ -68,6 +68,15 @@ class LocalGroupCoverage:
         if track_summary:
             return before, self.summary_by_key()
 
+    def add(self, group, depth):
+        self.matches = None
+        self.depths[group] = depth
+        owners = self.owners.get(depth)
+        if owners is None:
+            owners = self.owners[depth] = set()
+            insort(self.levels, depth)
+        owners.add(group)
+
 
 class ValuationMatchesSource:
     """One capture's source, sharing invalidation with shallow context copies."""
@@ -106,17 +115,128 @@ class ReclaimLocalCoverage:
         self.retain_geometry = False
         self.validation_token = None
         self.summary_changes = {}
+        self.event_coverage = False
+        self.pending_records = {}
+        self.records_changed = False
 
-    def clear(self):
+    def clear(self, *, retain_coverage=False):
         # A shared proof can still be owned by the cold consumer.
         self.records = {}
-        self.groups.clear()
+        if not retain_coverage:
+            self.groups.clear()
+            self.pending_records.clear()
         self.indices.clear()
         self.order = ()
         self.transaction = self.topology = None
         self.retain_geometry = False
         self.validation_token = None
         self.summary_changes.clear()
+        self.records_changed = False
+        for value in self.groups.values():
+            value.matches = None
+
+    def record_added(self, adapter, record, source_group=None):
+        """Queue only installed owners; no tree reads inside a split callback."""
+        if not self.groups:
+            return
+        self.pending_records[record.group] = (record, source_group)
+        self.records_changed = True
+        if len(self.pending_records) > adapter.limits.records:
+            self._fallback(adapter._stats, "pending_record_bound")
+
+    def record_removed(self, adapter, record):
+        """Apply a completed owner removal, even after the last capture."""
+        self.pending_records.pop(record.group, None)
+        self.records_changed = True
+        for group, value in self.groups.items():
+            adapter._geometry.pop((group, record.group), None)
+            if record.group not in value.depths:
+                continue
+            before, after = value.delete((record.group,), track_summary=True)
+            previous = self.summary_changes.get(group)
+            self.summary_changes[group] = (previous[0] if previous else before, after)
+            adapter._stats["reclaim_event_coverage_deletions"] += 1
+
+    def _prepare_events(self, adapter, records, facts, transaction):
+        """Consume fresh record proofs and native immutable-owner notifications.
+
+        Canonical owners have unique group keys and immutable token tuples.
+        Tree publication and withdrawal supply membership changes; current
+        bindings, spans and resource conditions still come from the producer.
+        """
+        reuse, stats = adapter._reclaim_reuse, adapter._stats
+        validation = reuse.validation
+        topology = transaction._topology
+        if (validation is None or validation.transaction is not transaction
+                or validation.topology is not topology):
+            self._fallback(stats, "event_missing_proof")
+            return False
+        current = validation.records
+        live = {group: prefix for group, prefix, _ in adapter._demand}
+        pending = [(record, source) for key, (record, source) in self.pending_records.items()
+                   if key in current and current[key][0] is record]
+        for group in tuple(self.groups):
+            value = self.groups[group]
+            if group not in live or value.prefix is not live[group]:
+                for record_group in value.depths:
+                    adapter._geometry.pop((group, record_group), None)
+                del self.groups[group]
+                self.summary_changes.pop(group, None)
+                stats["reclaim_event_coverage_query_invalidations"] += 1
+                continue
+            if not pending and len(value.depths) == len(records):
+                stats["reclaim_event_coverage_groups_retained"] += 1
+                continue
+            additions = [(record, source) for record, source in pending
+                         if record.group not in value.depths]
+            if len(value.depths) + len(additions) != len(records):
+                # A count change without matching additions requires a rebuild.
+                for record_group in value.depths:
+                    adapter._geometry.pop((group, record_group), None)
+                del self.groups[group]
+                self.summary_changes.pop(group, None)
+                stats["reclaim_event_coverage_membership_fallbacks"] += 1
+                continue
+            missing = [record for record, source in additions
+                       if source not in value.depths]
+            matches = facts.matching_lengths(value.prefix, missing) if missing else ()
+            if matches is None:
+                for record_group in value.depths:
+                    adapter._geometry.pop((group, record_group), None)
+                del self.groups[group]
+                self.summary_changes.pop(group, None)
+                stats["reclaim_event_coverage_match_fallbacks"] += 1
+                continue
+            stats["tree_fact_geometry_rows"] += len(missing)
+            depths = dict(zip((record.group for record in missing), matches))
+            before = value.summary_by_key() if additions else None
+            for record, source in additions:
+                if source in value.depths:
+                    depth = min(value.depths[source], len(record.tokens))
+                    stats["reclaim_event_coverage_split_inherited"] += 1
+                else:
+                    depth = depths[record.group]
+                    stats["reclaim_event_coverage_new_matches"] += 1
+                value.add(record.group, depth)
+                adapter._geometry[group, record.group] = value.prefix, record.tokens, depth
+            if additions:
+                previous = self.summary_changes.get(group)
+                self.summary_changes[group] = (
+                    previous[0] if previous else before, value.summary_by_key())
+            stats["reclaim_event_coverage_groups_retained"] += 1
+        self.pending_records.clear()
+        validation.previous_token = self.validation_token
+        validation.local_checked = True
+        validation.stable = self.validation_token is not None and not self.records_changed
+        self.records = current
+        self.order = tuple(record.group for record in records)
+        self.indices = {group: index for index, group in enumerate(self.order)}
+        self.transaction, self.topology = transaction, topology
+        self.validation_token = validation.token
+        self.retain_geometry = bool(self.groups)
+        self.records_changed = False
+        stats["reclaim_event_coverage_prepares"] += 1
+        return True
 
     def _fallback(self, stats, reason):
         stats["reclaim_local_fallbacks"] += 1
@@ -131,7 +251,8 @@ class ReclaimLocalCoverage:
         reuse receipt, so an intervening full capture cannot conceal a change.
         Unsupported stores use the unmodified full capture path.
         """
-        self.summary_changes.clear()
+        if not self.event_coverage:
+            self.summary_changes.clear()
         native_prepare = getattr(adapter, "_prepare_native_local_coverage", None)
         if native_prepare is not None:
             return native_prepare(self, records, real_records, facts)
@@ -157,6 +278,8 @@ class ReclaimLocalCoverage:
             self._fallback(stats, "missing_proof")
             return False
         topology = transaction._topology
+        if self.event_coverage:
+            return self._prepare_events(adapter, records, facts, transaction)
         lightweight_delta = None
         if getattr(adapter.store, "use_lightweight_withdraw_delta", False):
             get_delta = getattr(adapter.store, "lightweight_withdraw_delta", None)
