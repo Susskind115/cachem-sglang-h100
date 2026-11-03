@@ -82,6 +82,21 @@ zero-yield leaf with no ordinary `ReclaimAction`, so that its withdrawal can
 expose a parent candidate. No new refresh, scan or validation is introduced by
 the extraction; the forwarding functions add a normal Python call boundary.
 
+Within a reclaim scope, candidate maintenance builds the structural Factor leaf
+collection once. A completed whole withdrawal removes its record and checks only
+its direct parent, using the native parent pointer and existing owner map. The
+existing canonical order supplies stable tie ordering. Zero-yield and pinned
+leaves remain in this collection; page yield, readers and losses are evaluated
+again on each maintenance, and selection/execution retain their guards.
+Publication, split, external invalidation, clear and exceptions discard the
+collection. Nested scope entry/exit also discards it rather than restoring an old
+view. Outside a scope it is rebuilt per call. The generic Factor `settled` event
+is not a native-tree commit boundary and does not update this collection.
+`reclaim_candidate_leaf_build_records` and `leaf_parent_checks` (with the same
+prefix) count construction and withdrawal checks separately. `physical_skipped`
+now counts zero-yield leaves in maintenance, not nonleaf records filtered out
+before the physical loop. Final selection/execution leaf checks remain separate.
+
 ### Selection-to-execution contract
 
 The supported handoff is synchronous and non-reentrant on one store:

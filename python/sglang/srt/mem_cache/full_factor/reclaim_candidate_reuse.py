@@ -1,7 +1,7 @@
 """Rebuild eligible candidates from the adapter's current snapshot.
 
-The class keeps its scope interface for the existing reclaim context, but does
-not retain candidate scores, dependency proofs or physical eligibility caches.
+Within a reclaim scope, structural leaves survive ordinary whole withdrawals.
+Scores, dependency proofs and physical eligibility are not cached.
 """
 
 from contextlib import contextmanager
@@ -45,6 +45,42 @@ class ReclaimCandidateReuse:
         self.order = {}
         self._retained_actions = {}
         self._validation_token = None
+        self.leaves = None
+
+    def invalidate_leaves(self):
+        self.leaves = None
+
+    def withdrawn(self, record):
+        """Apply a completed whole withdrawal; only its direct parent can change."""
+        if self.leaves is None:
+            return
+        self.leaves.pop(record.group, None)
+        self.order.pop(record.group, None)
+        parent = record.node.parent
+        parent_record = (self.store._node_records.get(parent.id)
+                         if parent is not None else None)
+        if parent_record is not None:
+            self.count("leaf_parent_checks")
+            if self.store._factor_leaf(parent_record):
+                self.leaves[parent_record.group] = parent_record
+        self.count("leaf_withdraw_updates")
+
+    def leaf_records(self):
+        store = self.store
+        leaves = self.leaves
+        if leaves is None or not self.active:
+            records = tuple(store._node_records.values())
+            self.order = {record.group: order for order, record in enumerate(records)}
+            leaves = {record.group: record for record in records
+                      if store._factor_leaf(record)}
+            self.count("leaf_builds")
+            self.count("leaf_build_records", len(records))
+            if self.active:
+                self.leaves = leaves
+        else:
+            self.count("leaf_reuses")
+        # Whole deletion preserves canonical relative order, including new leaves.
+        return sorted(leaves.values(), key=lambda record: self.order[record.group])
 
     @contextmanager
     def scope(self):
@@ -61,17 +97,12 @@ class ReclaimCandidateReuse:
     def maintain(self):
         store, adapter = self.store, self.store.value_adapter
         try:
-            self.clear()
             if adapter.refresh():
                 store._cost_version += 1
                 store._dirty = True
-            records = tuple(store._node_records.values())
-            self.order = {record.group: order for order, record in enumerate(records)}
+            records = self.leaf_records()
             store.candidates.clear()
             for record in records:
-                if not store._factor_leaf(record):
-                    self.count("physical_skipped")
-                    continue
                 pages = store._reclaim_pages(record)
                 if pages <= 0:
                     self.count("physical_skipped")

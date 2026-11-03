@@ -207,6 +207,8 @@ class NativeInformationTreeMixin:
         Unsupported component/session policies must use that path too, rather
         than assuming insert already performed the removed match's side effects.
         """
+        if self._reclaim_candidate_reuse is not None:
+            self._reclaim_candidate_reuse.invalidate_leaves()
         if "publish" not in self.information_features:
             return super().publish(tree, req, tokens)
         started = time.perf_counter()

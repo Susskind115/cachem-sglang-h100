@@ -376,6 +376,8 @@ class TreeFullFactorCache(PagedFullFactorCache):
             index.published(record)
 
     def _frontier_event(self, event, *args):
+        if event in ("new_interval", "split") and self._reclaim_candidate_reuse is not None:
+            self._reclaim_candidate_reuse.invalidate_leaves()
         if self.use_lightweight_split_publish and self._reclaim_static_facts is not None:
             self._reclaim_static_facts.event(event, *args)
         try:
@@ -395,6 +397,8 @@ class TreeFullFactorCache(PagedFullFactorCache):
             if frame is not None and event == "settled":
                 frame.event(event, *args)
         except BaseException:
+            if self._reclaim_candidate_reuse is not None:
+                self._reclaim_candidate_reuse.invalidate_leaves()
             if self.use_lightweight_split_publish and self._reclaim_static_facts is not None:
                 self._reclaim_static_facts.clear("event_exception")
             raise
@@ -586,6 +590,8 @@ class TreeFullFactorCache(PagedFullFactorCache):
         self._release_owner(record.ref)
 
     def publish(self, tree, req, tokens):
+        if self._reclaim_candidate_reuse is not None:
+            self._reclaim_candidate_reuse.invalidate_leaves()
         if getattr(self.runtime, "_deferix_config", None) is None:
             return self._publish_runtime(tree, req, tokens)
         observer = getattr(self.runtime, "_deferix_observer", None)
@@ -686,23 +692,31 @@ class TreeFullFactorCache(PagedFullFactorCache):
         return True
 
     def _withdraw(self, record):
-        frame = getattr(self.value_adapter, "_incremental_records_scope", None)
-        if frame is not None:
-            frame.begin_withdraw(record)
-        record.valid = False
-        self.records.pop(record.group, None)
-        self._node_records.pop(record.node_id, None)
-        self.candidates.discard(record.group)
-        self._frontier_event("withdraw", record)
-        record.tree.unregister_convreplay_logical_span(record.binding)
-        index = getattr(self, "coverage_index", None)
-        if index is not None:
-            index.invalidate(record.group)
-        self._release_owner(record.ref)
-        self.tree_stats["retired_intervals"] += 1
-        self.stats["evicted"] += 1
-        self._changed()
-        self._frontier_event("settled")
+        reuse = self._reclaim_candidate_reuse
+        try:
+            frame = getattr(self.value_adapter, "_incremental_records_scope", None)
+            if frame is not None:
+                frame.begin_withdraw(record)
+            record.valid = False
+            self.records.pop(record.group, None)
+            self._node_records.pop(record.node_id, None)
+            self.candidates.discard(record.group)
+            self._frontier_event("withdraw", record)
+            record.tree.unregister_convreplay_logical_span(record.binding)
+            index = getattr(self, "coverage_index", None)
+            if index is not None:
+                index.invalidate(record.group)
+            self._release_owner(record.ref)
+            self.tree_stats["retired_intervals"] += 1
+            self.stats["evicted"] += 1
+            self._changed()
+            self._frontier_event("settled")
+            if reuse is not None:
+                reuse.withdrawn(record)
+        except BaseException:
+            if reuse is not None:
+                reuse.invalidate_leaves()
+            raise
 
     def invalidate(self, binding):
         result = self._invalidate_runtime(binding)
@@ -718,6 +732,8 @@ class TreeFullFactorCache(PagedFullFactorCache):
         return result
 
     def _invalidate_runtime(self, binding):
+        if self._reclaim_candidate_reuse is not None:
+            self._reclaim_candidate_reuse.invalidate_leaves()
         frame = getattr(self.value_adapter, "_incremental_records_scope", None)
         if frame is not None:
             frame.disable("invalidate")
@@ -929,6 +945,8 @@ class TreeFullFactorCache(PagedFullFactorCache):
         return result
 
     def _clear_runtime(self):
+        if self._reclaim_candidate_reuse is not None:
+            self._reclaim_candidate_reuse.invalidate_leaves()
         if self._reclaim_static_facts is not None:
             self._reclaim_static_facts.clear()
         if self.leases or self.pending or self.continuations:
