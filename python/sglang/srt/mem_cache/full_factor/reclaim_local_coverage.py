@@ -69,6 +69,15 @@ class LocalGroupCoverage:
             return before, self.summary_by_key()
 
     def add(self, group, depth):
+        previous = self.depths.get(group)
+        if previous is not None:
+            if previous == depth:
+                return
+            owners = self.owners[previous]
+            owners.remove(group)
+            if not owners:
+                del self.owners[previous]
+                self.levels.pop(bisect_left(self.levels, previous))
         self.matches = None
         self.depths[group] = depth
         owners = self.owners.get(depth)
@@ -157,6 +166,50 @@ class ReclaimLocalCoverage:
             self.summary_changes[group] = (previous[0] if previous else before, after)
             adapter._stats["reclaim_event_coverage_deletions"] += 1
 
+    def _retarget_prefix(self, adapter, group, value, prefix, current, facts):
+        old = value.prefix
+        if type(old) is not tuple or type(prefix) is not tuple:
+            return False
+        old_length, new_length = len(old), len(prefix)
+        extending = new_length > old_length
+        common_length = min(old_length, new_length)
+        if old[:common_length] != prefix[:common_length]:
+            return False
+
+        # Only a query-limited match can grow when the same prefix is extended.
+        missing = []
+        if extending:
+            for key in value.owners.get(old_length, ()):
+                item = current.get(key)
+                if item is None:
+                    return False
+                if len(item[1].tokens) > old_length:
+                    missing.append(item[0])
+        matches = facts.matching_lengths(prefix, missing) if missing else ()
+        if matches is None:
+            return False
+        changed = {record.group: depth for record, depth in zip(missing, matches)}
+        before = value.summary_by_key()
+        for key, depth in value.depths.items():
+            item = current.get(key)
+            if item is None:
+                return False
+            updated = changed.get(key, depth) if extending else min(depth, new_length)
+            value.add(key, updated)
+            adapter._geometry[group, key] = prefix, item[1].tokens, updated
+        value.prefix = prefix
+        value.matches = None
+        previous = self.summary_changes.get(group)
+        self.summary_changes[group] = (
+            previous[0] if previous else before, value.summary_by_key())
+        stats = adapter._stats
+        stats["tree_fact_geometry_rows"] += len(missing)
+        stats["reclaim_event_coverage_prefix_rematches"] += len(missing)
+        stats["reclaim_event_coverage_prefix_reused_records"] += len(value.depths) - len(missing)
+        stats["reclaim_event_coverage_prefix_extensions" if extending else
+              "reclaim_event_coverage_prefix_truncations"] += 1
+        return True
+
     def _prepare_events(self, adapter, records, facts, transaction):
         """Consume fresh record proofs and native immutable-owner notifications.
 
@@ -177,7 +230,8 @@ class ReclaimLocalCoverage:
                    if key in current and current[key][0] is record]
         for group in tuple(self.groups):
             value = self.groups[group]
-            if group not in live or value.prefix is not live[group]:
+            if (group not in live or (value.prefix is not live[group]
+                    and not self._retarget_prefix(adapter, group, value, live[group], current, facts))):
                 for record_group in value.depths:
                     adapter._geometry.pop((group, record_group), None)
                 del self.groups[group]
