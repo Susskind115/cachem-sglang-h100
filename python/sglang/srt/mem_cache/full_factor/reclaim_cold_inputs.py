@@ -87,20 +87,30 @@ class ReclaimColdInputs:
         self.records = current
         return unchanged
 
-    def _apply_lightweight_withdraw(self, adapter, delta):
+    def _apply_lightweight_withdraw(self, adapter, delta, validation=None):
         """Drop settled whole-withdraw records from the existing cold view."""
+        current_proof = (validation is not None and validation.local_checked
+                         and adapter.snapshot is not None
+                         and validation.snapshot is adapter.snapshot
+                         and self.validation_token is not None
+                         and self.validation_token is validation.previous_token)
+        # Only the current linked proof excludes unpublished captures from the
+        # member domain. Without it, retain the conservative store-wide guard.
+        current = validation.records if current_proof else adapter.store.records
         applied_groups = delta.setdefault("cold_deleted_groups", set())
         deleted = tuple(group for group in delta.get("deleted_groups", ())
                         if group not in applied_groups)
         if (delta.get("cold_inputs_applied", False) or not deleted
                 or not self.records
-                or len(self.records) - len(deleted) != len(adapter.store.records)
+                or len(self.records) - len(deleted) != len(current)
                 or any(group not in self.records or group in adapter.store.records
+                       or group in current
                        for group in deleted)):
             return False
         retained = len(self.records) - len(deleted)
         self.records = {group: value for group, value in self.records.items()
                         if group not in deleted}
+        self.validation_token = validation.token if current_proof else None
         applied_groups.update(deleted)
         delta["cold_inputs_applied"] = True
         adapter._cold_stats["reclaim_cold_lightweight_withdraw_reuses"] += 1
@@ -120,10 +130,10 @@ class ReclaimColdInputs:
             lightweight_delta = get_delta() if callable(get_delta) else None
         lightweight_records = False
         if lightweight_delta is not None and lightweight_delta.get("valid"):
-            lightweight_records = self._apply_lightweight_withdraw(adapter, lightweight_delta)
+            lightweight_records = self._apply_lightweight_withdraw(
+                adapter, lightweight_delta, validation)
         if lightweight_records:
             unchanged = True
-            self.validation_token = None
         elif (validation is not None and validation.local_checked
                 and validation.snapshot is adapter.snapshot):
             # Valid now is insufficient: local must have compared against the
