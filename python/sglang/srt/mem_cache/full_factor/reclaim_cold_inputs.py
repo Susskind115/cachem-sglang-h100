@@ -179,11 +179,13 @@ class ReclaimColdInputs:
                         template = (*template, _immutable_entry(entry))
                     templates.append(template)
 
-                adapter._prepare_cold_group(group, context, retain)
+                scanned = adapter._prepare_cold_group(group, context, retain)
                 live_groups[group] = prefix, demand, adapter.cold_strength, tuple(templates)
                 stats["reclaim_cold_groups_rebuilt"] += 1
                 stats["reclaim_cold_templates_built"] += len(templates)
-                stats["reclaim_cold_record_scans"] += len(context["matches"]) if prefix else 0
+                # Legacy custom preparers may still return None after materializing.
+                stats["reclaim_cold_record_scans"] += (
+                    scanned if scanned is not None else len(context["matches"]) if prefix else 0)
                 continue
             if context.get("_cold_summary_requested"):
                 summary, record_count = adapter._cold_context_coverage(context)

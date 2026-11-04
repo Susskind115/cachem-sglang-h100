@@ -6,7 +6,15 @@ import math
 import os
 import time
 
+from sglang.srt.mem_cache.convreplay_demand_profile import DemandSnapshot, GroupDemandProfile
 from sglang.srt.mem_cache.full_factor.factor_reclaim_value import FactorReclaimValueAdapter
+from sglang.srt.mem_cache.full_factor.reclaim_local_coverage import (
+    ValuationMatchesSource,
+    materialize_valuation_matches,
+)
+
+
+_NATIVE_DEMAND_SNAPSHOT = GroupDemandProfile.snapshot
 
 
 class ColdTailValueAdapter(FactorReclaimValueAdapter):
@@ -121,23 +129,53 @@ class ColdTailValueAdapter(FactorReclaimValueAdapter):
             return None, count
         return self._cold_coverage(matches), count
 
+    def _current_cold_source(self, group, context):
+        reuse = self._reclaim_reuse
+        source = context.get("_matches_source")
+        if (self._dirty or self.snapshot is None
+                or self._valuation_contexts.get(group) is not context
+                or reuse is None or not reuse.active or not reuse.shared_validation
+                or reuse.validation is None or not reuse.validation.local_checked
+                or reuse.validation.snapshot is not self.snapshot
+                or type(source) is not ValuationMatchesSource or source.value is None
+                or reuse.local is None or reuse.local.groups.get(group) is not source.value
+                or source.order is not reuse.local.order):
+            return None
+        return source
+
+    def _native_cold_demand(self, group, demand):
+        # Provenance comes from the existing producer cache, not field annotations.
+        if type(demand) is not DemandSnapshot:
+            return False
+        planner = getattr(self.store.runtime, "_online_planner", None)
+        family = getattr(planner, "families", {}).get(group)
+        profile = getattr(family, "demand_profile", None)
+        return (type(profile) is GroupDemandProfile
+                and getattr(profile.snapshot, "__func__", None) is _NATIVE_DEMAND_SNAPSHOT
+                and profile._snapshot_cache is demand)
+
     def _prepare_cold_group(self, group, context, retain=None):
+        """Return scanned records for native inputs, or None for custom iterables."""
         # Reuse the existing group/record geometry and READY identities. Top-two
         # matches give the alternative prefix in O(1) for each potential victim.
         matches = context["matches"]
         prefix, demand = context["prefix"], context["demand"]
+        source = None
         if context.get("_cold_summary_requested"):
             summary, record_count = self._cold_context_coverage(context)
             if not prefix or not record_count:
-                return
+                return 0
             if matches is None:
-                from sglang.srt.mem_cache.full_factor.reclaim_local_coverage import materialize_valuation_matches
-                matches = materialize_valuation_matches(context)
+                if self._native_cold_demand(group, demand):
+                    source = self._current_cold_source(group, context)
+                if source is None:
+                    matches = materialize_valuation_matches(context)
             best, winners, second = summary
         else:
             if not prefix or not matches:
-                return
+                return 0
             best, winners, second = self._cold_coverage(matches)
+        snapshot = self.snapshot
         observed = max((endpoint for (endpoint, _), count in demand.joint_counts
                         if count > 0 and 0 < endpoint <= len(prefix)), default=0)
         evidence = max(0.0, demand.observed_mass - getattr(demand, "seed_miss_mass", 0.0))
@@ -147,6 +185,17 @@ class ColdTailValueAdapter(FactorReclaimValueAdapter):
             totals = [e + s for (e, s), count in demand.joint_counts if count > 0]
         total = max(totals, default=0)
         group_mass = self.cold_strength / (1.0 + evidence)
+        if matches is None:
+            if (best <= observed and self.snapshot is snapshot
+                    and self._current_cold_source(group, context) is source):
+                # matched <= best <= observed makes start >= stop for every record.
+                # Keep the source live for diagnostics; normal scope expiry still applies.
+                self._cold_stats["reclaim_cold_empty_groups"] += 1
+                self._cold_stats["reclaim_cold_record_scans_avoided"] += record_count
+                self._cold_stats["reclaim_cold_matches_materializations_avoided"] += 1
+                self._cold_stats["reclaim_cold_matches_record_scans_avoided"] += record_count
+                return 0
+            matches = materialize_valuation_matches(context)
         for frozen, matched in self.snapshot_matches(matches):
             record = self.store.records[frozen.group]
             span_start = getattr(record, "span_start", None)
@@ -165,6 +214,7 @@ class ColdTailValueAdapter(FactorReclaimValueAdapter):
             self.add_cold_entry(frozen.group, entry)
             if retain is not None:
                 retain(frozen.group, record, matched, entry)
+        return len(matches) if type(matches) in (tuple, list) else None
 
     def loss(self, record, keep_tokens):
         empirical = super().loss(record, keep_tokens)
