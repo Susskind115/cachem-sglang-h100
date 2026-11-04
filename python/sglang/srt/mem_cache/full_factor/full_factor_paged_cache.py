@@ -4,7 +4,7 @@ import time
 from array import array
 from collections import OrderedDict
 from collections.abc import Sequence
-from contextlib import ExitStack, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 
 import torch
 from sglang.srt.mem_cache.full_factor.full_factor_cache import KEY, FullFactorCache, Record
@@ -226,6 +226,17 @@ class PagedFullFactorCache(FullFactorCache):
         """Policy context for one allocation's capacity-shortage loop."""
         return nullcontext()
 
+    @contextmanager
+    def state_reclaim_scope(self):
+        """Isolate State observations for policies without their own scope."""
+        with ExitStack() as scope:
+            adapter = getattr(self, "value_adapter", None)
+            if getattr(adapter, "_reclaim_reuse", None) is not None:
+                scope.enter_context(adapter.reclaim_reuse_scope())
+                scope.enter_context(adapter.record_reuse_scope())
+            scope.enter_context(self.reclaim_scope())
+            yield
+
     def _available_capture_pages(self):
         if self.shared_storage is not None:
             return self.shared_storage.factor_available_pages()
@@ -254,14 +265,7 @@ class PagedFullFactorCache(FullFactorCache):
             return True
         required_pages = storage.arena.state_frames
         attempts = self.pool.page_capacity + len(self.records)
-        with ExitStack() as scope:
-            # A State fault can occur outside prepare, or inside an older
-            # prepare reuse scope. Never reuse its dynamic State observations.
-            adapter = getattr(self, "value_adapter", None)
-            if getattr(adapter, "_reclaim_reuse", None) is not None:
-                scope.enter_context(adapter.reclaim_reuse_scope())
-                scope.enter_context(adapter.record_reuse_scope())
-            scope.enter_context(self.reclaim_scope())
+        with self.state_reclaim_scope():
             self.stats["reclaim_scopes"] += 1
             for _ in range(attempts):
                 reclaim_started = time.perf_counter()

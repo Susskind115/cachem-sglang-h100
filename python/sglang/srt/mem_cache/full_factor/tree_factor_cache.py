@@ -97,6 +97,15 @@ class TreeFullFactorCache(PagedFullFactorCache):
 
             self._reclaim_static_facts = ReclaimStaticFacts(self)
 
+    def state_reclaim_scope(self):
+        if self.use_event_coverage and self.reclaim_context != "reference" and (
+                self._reclaim_candidate_reuse is not None
+                or self.reclaim_context in ("reuse_local", "reuse_local_cold", "reuse_shared")):
+            # The tree scope refreshes dynamic proofs and handles true nesting.
+            # A second adapter scope would discard still-valid coverage owners.
+            return self.reclaim_scope()
+        return super().state_reclaim_scope()
+
     @contextmanager
     def reclaim_scope(self):
         adapter = self.value_adapter
