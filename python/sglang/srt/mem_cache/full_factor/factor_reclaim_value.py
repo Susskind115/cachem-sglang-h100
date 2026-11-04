@@ -678,7 +678,23 @@ class FactorReclaimValueAdapter:
             previous_groups = tuple(memo)
             live_groups = tuple(group for group in previous_groups
                                 if group in self.store.records)
-            if (len(live_groups) == len(self.store.records)
+            current_count = len(self.store.records)
+            if len(live_groups) != current_count and shared:
+                from sglang.srt.mem_cache.full_factor.reclaim_tree_facts import TransactionTreeFacts
+                from sglang.srt.mem_cache.full_factor.tree_factor_facts import TreeFactorFacts
+
+                transaction = getattr(self.store, "_reclaim_tree_facts", None)
+                if (type(facts) is TreeFactorFacts
+                        and type(transaction) is TransactionTreeFacts
+                        and transaction._delta_reused
+                        and transaction._previous_facts is facts
+                        and lightweight_delta.get("tree_facts_applied", False)
+                        and facts.ownership_version == self.store._ownership_version
+                        and facts.cost_version == self.store._cost_version):
+                    # The current withdrawal producer already excluded captures.
+                    # The output loop below checks each surviving owner identity.
+                    current_count = len(facts._records)
+            if (len(live_groups) == current_count
                     and all(self.store.records[group] is memo[group][0]
                             for group in live_groups)):
                 records = [memo[group][1] for group in live_groups]
@@ -688,11 +704,6 @@ class FactorReclaimValueAdapter:
                 retained = {group: (self.store.records[group], frozen)
                             for group, frozen in zip(live_groups, records)}
                 lightweight_delta["capture_records_applied"] = True
-                self._stats["records_full_scans"] -= 1
-                self._stats["lightweight_withdraw_record_reuses"] += 1
-                self._stats["lightweight_withdraw_capture_visits_avoided"] += len(records)
-                self._validated_paths = validated_paths
-                self._reclaim_record_cache = retained
                 if shared:
                     from sglang.srt.mem_cache.full_factor.reclaim_tree_facts import TransactionTreeFacts
                     from sglang.srt.mem_cache.full_factor.tree_factor_facts import TreeFactorFacts
@@ -707,7 +718,7 @@ class FactorReclaimValueAdapter:
                         current = {}
                         for record, frozen in zip(real_records, records):
                             fact = facts._record(record)
-                            if fact is None:
+                            if fact is None or not fact.valid:
                                 lightweight_delta["valid"] = False
                                 break
                             current[record.group] = (
@@ -716,9 +727,14 @@ class FactorReclaimValueAdapter:
                         if lightweight_delta["valid"]:
                             reuse.validation = ReclaimValidation(current, transaction, topology)
                 if lightweight_delta["valid"]:
+                    self._stats["records_full_scans"] -= 1
+                    self._stats["lightweight_withdraw_record_reuses"] += 1
+                    self._stats["lightweight_withdraw_capture_visits_avoided"] += len(records)
+                    self._validated_paths = validated_paths
+                    self._reclaim_record_cache = retained
                     return records, real_records
                 lightweight_delta["capture_records_applied"] = False
-                self._stats["records_full_scans"] += 1
+                records, real_records, validated_paths, retained = [], [], {}, {}
         if _input_capture is not None:
             from sglang.srt.mem_cache.full_factor.reclaim_validation import RecordInputCapture, RecordInputProof, record_input_capture
             from sglang.srt.mem_cache.full_factor.tree_factor_facts import TreeFactorFacts
