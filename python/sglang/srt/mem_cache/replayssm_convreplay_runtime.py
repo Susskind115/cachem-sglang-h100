@@ -1321,7 +1321,7 @@ class ReplaySSMConvReplayRuntimeManager:
 
         return False
 
-    def planner_inventory(self) -> dict[str, UnifiedRuntimeFamily]:
+    def planner_inventory(self, *, states_only: bool = False) -> dict[str, UnifiedRuntimeFamily]:
         """Copy CPU-owned registration metadata once per planning update.
 
         Published objects may still carry stream-wait dependencies. No event is
@@ -1405,19 +1405,24 @@ class ReplaySSMConvReplayRuntimeManager:
             ):
                 item.factors[key] = factor
 
-        for (group, _), record in getattr(self, "_factors", {}).items():
-            record_factor(group, record.pool, record.ref, record.prefix_identity, phase=record.phase)
-        factor_pool = getattr(self, "shared_factor_pool", None)
-        if factor_pool is not None:
-            for pending in getattr(self, "_pending_graph_installs", ()):
-                record_factor(
-                    pending.group,
-                    factor_pool,
-                    pending.ref,
-                    pending.prefix_identity,
-                    pending=True,
-                )
+        if not states_only:
+            for (group, _), record in getattr(self, "_factors", {}).items():
+                record_factor(group, record.pool, record.ref, record.prefix_identity, phase=record.phase)
+            factor_pool = getattr(self, "shared_factor_pool", None)
+            if factor_pool is not None:
+                for pending in getattr(self, "_pending_graph_installs", ()):
+                    record_factor(
+                        pending.group,
+                        factor_pool,
+                        pending.ref,
+                        pending.prefix_identity,
+                        pending=True,
+                    )
         return inventory
+
+    def ready_state_inventory(self) -> dict[str, UnifiedRuntimeFamily]:
+        """Return the current State-only view used by Factor READY capture."""
+        return self.planner_inventory(states_only=True)
 
     def _observe_online_request(
         self, input_ids, *, evidence=None, native_depth=None, namespace=None

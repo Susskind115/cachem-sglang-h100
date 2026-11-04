@@ -977,7 +977,9 @@ class FactorReclaimValueAdapter:
             self._stats["demand_captures"] += 1
 
     def _capture_ready(self, runtime):
-        inventory = runtime.planner_inventory()
+        get_inventory = getattr(runtime, "ready_state_inventory", None)
+        inventory = (get_inventory() if callable(get_inventory)
+                     else runtime.planner_inventory())
         ready = []
         for group, item in sorted(inventory.items()):
             for endpoint in sorted(item.states):
