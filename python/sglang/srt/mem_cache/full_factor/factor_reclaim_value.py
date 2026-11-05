@@ -968,7 +968,15 @@ class FactorReclaimValueAdapter:
                 predicted = self._posterior_builder(
                     demand, len(prefix), config=self.demand_config,
                     prompt_lengths=tuple(getattr(family, "prompt_lengths", ())))
-                weighted_demand[group] = predicted.weighted_rows
+                weighted_rows = predicted.weighted_rows
+                previous_weighted_rows = self._weighted_demand.get(group)
+                # Preserve the producer-owned immutable tuple when the
+                # posterior values did not change. GroupRows uses this object
+                # identity as part of its existing reuse key.
+                if (previous_weighted_rows is not None
+                        and previous_weighted_rows == weighted_rows):
+                    weighted_rows = previous_weighted_rows
+                weighted_demand[group] = weighted_rows
                 posterior_reports[group] = predicted.report()
                 frozen_demand.append((group, prefix, demand))
             self._demand = tuple(frozen_demand)
