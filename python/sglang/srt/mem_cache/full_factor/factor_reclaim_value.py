@@ -1196,7 +1196,7 @@ class FactorReclaimValueAdapter:
             reuse.retain_groups(self._demand)
         dense_diagnostics = getattr(self.store, "reclaim_snapshot_diagnostics", False)
         dense_started = time.perf_counter() if dense_diagnostics else None
-        indexed = [[] for _ in records]
+        indexed = [() for _ in records]
         if dense_started is not None:
             self._stats["scope_dense_output_ms"] += (time.perf_counter() - dense_started) * 1000
         rows, mass, pairs, unavailable = 0, 0.0, 0, 0
@@ -1303,7 +1303,14 @@ class FactorReclaimValueAdapter:
                                   next(index for index, record in enumerate(records)
                                        if record.group == result.winner_group))
                         dense_started = time.perf_counter() if dense_diagnostics else None
-                        indexed[winner].extend(result.rows)
+                        # Borrow the current immutable contribution until another
+                        # group needs the same output row. Never mutate GroupRows.
+                        if not indexed[winner] and type(result.rows) is tuple:
+                            indexed[winner] = result.rows
+                        else:
+                            if type(indexed[winner]) is tuple:
+                                indexed[winner] = list(indexed[winner])
+                            indexed[winner].extend(result.rows)
                         if dense_started is not None:
                             self._stats["scope_dense_distribution_ms"] += (time.perf_counter() - dense_started) * 1000
                     continue
@@ -1345,12 +1352,16 @@ class FactorReclaimValueAdapter:
                 if self.use_coverage_summary:
                     # Clamping can create ties, but cannot make a tied max unique.
                     if best > 0 and max_count == 1 and endpoint > runner_up:
+                        if type(indexed[winner]) is tuple:
+                            indexed[winner] = list(indexed[winner])
                         indexed[winner].append(DemandCostRow(group, endpoint, suffix, count,
                                                             best, second, source, covered,
                                                             fallback))
                 else:
                     for index, depth in enumerate(depths):
                         if depth > 0 and depth == best and winners == 1:
+                            if type(indexed[index]) is tuple:
+                                indexed[index] = list(indexed[index])
                             indexed[index].append(DemandCostRow(group, endpoint, suffix, count,
                                                                depth, second, source, covered,
                                                                fallback))
