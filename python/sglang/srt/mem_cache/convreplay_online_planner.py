@@ -1040,9 +1040,13 @@ class ConvReplayOnlinePlanner:
             fallback = (family.observed_endpoint // STATE_STRIDE) * STATE_STRIDE
             if fallback > 0:
                 available_sources.append(fallback)
+        observed_overlap = (
+            evidence.matched_tokens if evidence is not None and evidence.observed else None
+        )
         self.last_event = {
             "family_id": family.family_id,
             "observed_endpoint": family.observed_endpoint,
+            "observed_overlap": observed_overlap,
             "source": available_sources[-1] if available_sources else 0,
         }
 
@@ -1285,6 +1289,7 @@ class ConvReplayOnlinePlanner:
             self.last_event = {
                 "family_id": family.family_id,
                 "observed_endpoint": family.observed_endpoint,
+                "observed_overlap": observed_overlap,
                 "source": selected_source,
                 "producer_source": producer_source,
                 "producer_group": producer_family.family_id,

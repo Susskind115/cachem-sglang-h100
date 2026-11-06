@@ -663,16 +663,23 @@ class TreeFullFactorCache(PagedFullFactorCache):
             return False
         total = len(req.origin_input_ids)
         event = getattr(req, "_convreplay_online_event", None)
-        observed = event.get("observed_endpoint", 0) if type(event) is dict else 0
+        # The planner endpoint is a capture hint, not a measured reuse depth.
+        observed = event.get("observed_overlap") if type(event) is dict else None
         if type(observed) is not int or not 0 <= observed <= total:
-            observed = 0
+            observed = None
         updates = []
         for node in nodes:
             record = self._node_records[node.id]
             previous = getattr(record, "_cold_branch_evidence", ())
             evidence = {name: (seen, size) for name, seen, size in previous}
-            seen, size = evidence.get(family, (0, 0))
-            evidence[family] = (max(seen, observed), max(size, total))
+            seen, size = evidence.get(family, (None, 0))
+            # An unavailable observation cannot replace earlier measured evidence.
+            if observed is not None:
+                evidence[family] = (
+                    observed if seen is None else max(seen, observed), max(size, total)
+                )
+            elif family not in evidence:
+                evidence[family] = (None, total)
             merged = tuple((name, *evidence[name]) for name in sorted(evidence))
             if merged != previous:
                 updates.append((record, merged))

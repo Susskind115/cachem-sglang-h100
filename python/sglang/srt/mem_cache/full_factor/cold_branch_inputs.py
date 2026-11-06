@@ -51,12 +51,16 @@ def prepare_branch_entries(adapter, capture):
             continue
         seen = set()
         for family, observed, total in evidence:
-            if (family in seen or family not in demands or type(observed) is not int
-                    or type(total) is not int or not 0 <= observed <= total
+            if (family in seen or family not in demands
+                    or type(total) is not int
+                    or (observed is not None and (type(observed) is not int or not 0 <= observed <= total))
                     or total < record.span_stop):
                 return "branch_evidence_unavailable"
             seen.add(family)
             totals[family] = totals.get(family, 0) + record.span_stop - record.span_start
+            if observed is None:
+                adapter._branch_unknown_records.add(record.group)
+                continue
             memberships.append((record, family, observed, total))
     if len(memberships) > adapter.limits.pairs:
         return "branch_membership_bound"
