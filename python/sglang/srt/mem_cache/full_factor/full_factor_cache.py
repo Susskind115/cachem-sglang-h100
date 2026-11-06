@@ -519,7 +519,7 @@ class FullFactorCache:
             self.stats["native_integer_hash_fallbacks"] = self.stats.get("native_integer_hash_fallbacks", 0) + 1
         return _token_prefix_identity(prefix)
 
-    def _restore_identity(self, record, position):
+    def _restore_identity(self, record, position, *, source="restore"):
         tokens = record.tokens
         if type(tokens) is not tuple:
             return _token_prefix_identity(tokens[:position])
@@ -539,9 +539,13 @@ class FullFactorCache:
         if position not in identities:
             identities[position] = self._hash_prefix(
                 tokens, position, integer_tokens=getattr(record, "_validated_tokens", None) is tokens,
-                source="restore")
+                source=source)
+            if source == "ready":
+                self.stats["ready_identity_cache_misses"] = self.stats.get("ready_identity_cache_misses", 0) + 1
             if len(identities) > self._restore_identity_position_limit:
                 identities.popitem(last=False)
+        elif source == "ready":
+            self.stats["ready_identity_cache_hits"] = self.stats.get("ready_identity_cache_hits", 0) + 1
         identities.move_to_end(position)
         return identities[position]
 

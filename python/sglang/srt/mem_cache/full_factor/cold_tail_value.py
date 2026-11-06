@@ -70,7 +70,6 @@ class ColdTailValueAdapter(FactorReclaimValueAdapter):
                 yield
         finally:
             self._branch_denominators = previous
-            self._branch_ready.clear()
             if self.cold_branch_coverage:
                 self.coverage_changed()
 
@@ -98,6 +97,39 @@ class ColdTailValueAdapter(FactorReclaimValueAdapter):
             raise KeyError(group)
         self._cold_entries.setdefault(self._indices[group], []).append(entry)
 
+    def coverage_record_removed(self, record):
+        self._branch_ready.pop(record.group, None)
+        super().coverage_record_removed(record)
+
+    def branch_ready_positions(self, record, ready, *, facts=None):
+        """Compare current READY identities with this Record's own content."""
+        store = self.store
+        boundary = {}
+        if (getattr(store, "use_boundary_identity_reuse", False)
+                and store._has_boundary_receipt(record)):
+            boundary = store._boundary_memo(record.tokens, record.ref)[1]
+        identities, positions = {}, set()
+        for position, expected in ready:
+            if not 0 < position <= len(record.tokens):
+                continue
+            actual = identities.get(position)
+            if actual is None:
+                actual = boundary.get(position)
+                if actual is not None:
+                    self._cold_stats["branch_ready_boundary_hits"] += 1
+                elif facts is not None:
+                    actual = facts.prefix_identity(record.tokens, position)
+                    if actual is not None:
+                        self._cold_stats["branch_ready_fact_hits"] += 1
+                if actual is None:
+                    before = store.stats.get("ready_identity_cache_misses", 0)
+                    actual = store._restore_identity(record, position, source="ready")
+                    self._stats["identity_hashes"] += store.stats.get("ready_identity_cache_misses", 0) - before
+                identities[position] = actual
+            if actual == expected:
+                positions.add(position)
+        return tuple(sorted(positions))
+
     def refresh(self):
         changed = super().refresh()
         capture, self._cold_branch_capture = self._cold_branch_capture, None
@@ -106,6 +138,7 @@ class ColdTailValueAdapter(FactorReclaimValueAdapter):
         self._cold_entries.clear()
         self._cold_results.clear()
         if not self._capture_valuation_context or self.snapshot.reason:
+            self._branch_ready.clear()
             if self._reclaim_cold_inputs is not None:
                 self._reclaim_cold_inputs.clear()
             return True

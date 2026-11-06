@@ -77,12 +77,15 @@ def prepare_branch_entries(adapter, capture):
             continue
         if alternatives[record.group] >= stop:
             continue
-        cached = adapter._branch_ready.get(record.group)
-        if cached is None or cached[0] is not record.tokens or cached[1] != ready_key:
-            positions = tuple(sorted(set(adapter._ready_positions(
-                facts, "cold-branch:" + record.group, record.tokens, ready, {}))))
-            cached = record.tokens, ready_key, positions
+        cached = live_ready.get(record.group, adapter._branch_ready.get(record.group))
+        identity_context = record.generation, getattr(record, "_extra_key", None)
+        if (cached is None or cached[0] is not record.tokens or cached[1] != ready_key
+                or cached[3] != identity_context):
+            positions = adapter.branch_ready_positions(record, ready, facts=facts)
+            cached = record.tokens, ready_key, positions, identity_context
             adapter._cold_stats["branch_ready_builds"] += 1
+        else:
+            adapter._cold_stats["branch_ready_reuses"] += 1
         live_ready[record.group] = cached
         demand = demands[family]
         mass = adapter.cold_strength / (1 + max(
