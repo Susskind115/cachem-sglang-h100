@@ -245,6 +245,27 @@ class TreeFactorFacts:
                 return fact.identity
         return None
 
+    def excludes_identity(self, prefix, position, expected) -> bool:
+        """Use an already computed LCP to exclude one current endpoint identity."""
+        if (type(prefix) is not tuple or type(position) is not int
+                or not 0 < position <= len(prefix) or not expected):
+            return False
+        cached = self._matches.get(id(prefix))
+        if cached is None or cached[0] is not prefix:
+            return False
+        for fact in self._records_by_stop.get(position, ()):
+            if (type(fact) is not _RecordFact or not fact.valid
+                    or fact.identity != expected or self._record(fact.record) is not fact
+                    or self._edges[fact.edge].stop != position
+                    or (self._needed_edges is not None and fact.edge not in self._needed_edges)):
+                continue
+            # Covered current endpoints inherit covered ancestors. A dormant
+            # edge's zero sentinel must never serve as negative evidence.
+            matched = cached[1][fact.edge]
+            if matched is not None and 0 <= matched < position:
+                return True
+        return False
+
 
 def _add_source_identity(store, record, edge, by_stop, endpoint_type, ref_type):
     """Index only an immutable source already proven by the tree producer."""

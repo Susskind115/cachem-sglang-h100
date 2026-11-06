@@ -105,6 +105,7 @@ class ColdTailValueAdapter(FactorReclaimValueAdapter):
         """Compare current READY identities with this Record's own content."""
         store = self.store
         boundary = {}
+        excludes_identity = getattr(facts, "excludes_identity", None)
         if (getattr(store, "use_boundary_identity_reuse", False)
                 and store._has_boundary_receipt(record)):
             boundary = store._boundary_memo(record.tokens, record.ref)[1]
@@ -122,6 +123,11 @@ class ColdTailValueAdapter(FactorReclaimValueAdapter):
                     if actual is not None:
                         self._cold_stats["branch_ready_fact_hits"] += 1
                 if actual is None:
+                    if excludes_identity is not None and excludes_identity(
+                        record.tokens, position, expected
+                    ):
+                        self._cold_stats["branch_ready_fact_rejections"] += 1
+                        continue
                     before = store.stats.get("ready_identity_cache_misses", 0)
                     actual = store._restore_identity(record, position, source="ready")
                     self._stats["identity_hashes"] += store.stats.get("ready_identity_cache_misses", 0) - before
