@@ -29,6 +29,7 @@ def create_store(runtime, config):
     store.use_native_state = False
     adapter = ColdTailValueAdapter(
         store, cold_enabled=True, cold_strength=config.cold_strength,
+        cold_branch_coverage=config.cold_branch_coverage,
         demand_config=config.demand_config(), use_reclaim_group_reuse=False,
     )
     adapter.use_record_input_proof = False

@@ -431,6 +431,7 @@ class TreeFullFactorCache(PagedFullFactorCache):
         record._tree_edge_key = node.key
         record.node, record.node_id, record.tree = node, node.id, tree
         record.span_start, record.span_stop, record.ref = start, stop, ref
+        record._cold_branch_evidence = getattr(source_record, "_cold_branch_evidence", ())
         if self.use_boundary_identity_reuse:
             record._tree_boundary_ref = ref
         record._extra_key = extra_key
@@ -648,6 +649,40 @@ class TreeFullFactorCache(PagedFullFactorCache):
                 observer.stats["coverage_index_update_ms"] += (time.perf_counter() - started) * 1000
         return result
 
+    def _publish_branch_evidence(self, req, nodes):
+        adapter = self.value_adapter
+        if not getattr(adapter, "cold_branch_coverage", False):
+            return False
+        custom = getattr(getattr(req, "sampling_params", None), "custom_params", None)
+        family = custom.get("convreplay_online_group") if type(custom) is dict else None
+        if type(family) is not str or not family:
+            stats = getattr(adapter, "_cold_stats", None)
+            if isinstance(stats, dict):
+                key = "branch_publish_missing_family"
+                stats[key] = stats.get(key, 0) + 1
+            return False
+        total = len(req.origin_input_ids)
+        event = getattr(req, "_convreplay_online_event", None)
+        observed = event.get("observed_endpoint", 0) if type(event) is dict else 0
+        if type(observed) is not int or not 0 <= observed <= total:
+            observed = 0
+        updates = []
+        for node in nodes:
+            record = self._node_records[node.id]
+            previous = getattr(record, "_cold_branch_evidence", ())
+            evidence = {name: (seen, size) for name, seen, size in previous}
+            seen, size = evidence.get(family, (0, 0))
+            evidence[family] = (max(seen, observed), max(size, total))
+            merged = tuple((name, *evidence[name]) for name in sorted(evidence))
+            if merged != previous:
+                updates.append((record, merged))
+        # Finish every read/merge before changing existing canonical records.
+        for record, merged in updates:
+            record._cold_branch_evidence = merged
+        if updates:
+            adapter.coverage_changed()
+        return bool(updates)
+
     def _publish_runtime(self, tree, req, tokens):
         started = time.perf_counter()
         capture = self.pending.get(req.rid)
@@ -692,6 +727,7 @@ class TreeFullFactorCache(PagedFullFactorCache):
             cursor = end
         if cursor != stop:
             raise RuntimeError("Tree Factor publication endpoint was not materialized in the tree")
+        self._publish_branch_evidence(req, nodes)
         self.pending.pop(req.rid)
         self.records.pop(capture.group, None)
         previous = self.continuations.pop(req.rid, None)

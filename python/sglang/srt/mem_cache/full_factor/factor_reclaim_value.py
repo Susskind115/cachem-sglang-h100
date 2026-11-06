@@ -1178,6 +1178,8 @@ class FactorReclaimValueAdapter:
         # Registration epochs do not include pool liveness/refcounts. READY
         # inventory must be read even when all registration fields match.
         ready = self._capture_ready(runtime)
+        if getattr(self, "cold_branch_coverage", False):
+            self._cold_branch_capture = (facts, real_records, ready)
         snapshot_scope = getattr(self, "_snapshot_scope_reuse", None)
         lightweight_delta = None
         if getattr(self.store, "use_lightweight_withdraw_delta", False):

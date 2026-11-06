@@ -2,6 +2,8 @@
 
 from bisect import bisect_right
 from collections import Counter
+from contextlib import contextmanager
+from dataclasses import replace
 import math
 import os
 import time
@@ -18,7 +20,8 @@ _NATIVE_DEMAND_SNAPSHOT = GroupDemandProfile.snapshot
 
 
 class ColdTailValueAdapter(FactorReclaimValueAdapter):
-    def __init__(self, store, *, cold_enabled=None, cold_strength=None, **kwargs):
+    def __init__(self, store, *, cold_enabled=None, cold_strength=None,
+                 cold_branch_coverage=False, **kwargs):
         super().__init__(store, **kwargs)
         mode = os.environ.get("DEFERIX_COLD_TAIL_MODE", "off")
         if cold_enabled is None:
@@ -40,20 +43,46 @@ class ColdTailValueAdapter(FactorReclaimValueAdapter):
         self._cold_results = {}
         self._cold_stats = Counter()
         self._reclaim_cold_inputs = None
+        if type(cold_branch_coverage) is not bool:
+            raise ValueError("Cold branch coverage must be boolean")
+        if cold_branch_coverage and not self._capture_valuation_context:
+            raise ValueError("Cold branch coverage requires enabled positive cold strength")
+        self.cold_branch_coverage = cold_branch_coverage
+        self._cold_branch_capture = None
+        self._branch_denominators = None
+        self._branch_ready = {}
+        self._branch_unknown_records = set()
 
+    @contextmanager
     def cold_reuse_scope(self):
         """Reuse cold preparation inputs within one reclaim transaction only."""
         from sglang.srt.mem_cache.full_factor.reclaim_cold_inputs import ReclaimColdInputs
 
         if self._reclaim_cold_inputs is None:
             self._reclaim_cold_inputs = ReclaimColdInputs()
-        return self._reclaim_cold_inputs.scope(self)
+        previous = self._branch_denominators
+        if self.cold_branch_coverage:
+            self._branch_denominators = {}
+            # The prior domain belongs to this transaction, not the last one.
+            self.coverage_changed()
+        try:
+            with self._reclaim_cold_inputs.scope(self):
+                yield
+        finally:
+            self._branch_denominators = previous
+            self._branch_ready.clear()
+            if self.cold_branch_coverage:
+                self.coverage_changed()
 
     def clear(self):
         super().clear()
         self._cold_entries.clear()
         self._cold_results.clear()
         self._cold_stats.clear()
+        self._cold_branch_capture = None
+        self._branch_denominators = None
+        self._branch_ready.clear()
+        self._branch_unknown_records.clear()
         if self._reclaim_cold_inputs is not None:
             self._reclaim_cold_inputs.clear()
 
@@ -71,6 +100,7 @@ class ColdTailValueAdapter(FactorReclaimValueAdapter):
 
     def refresh(self):
         changed = super().refresh()
+        capture, self._cold_branch_capture = self._cold_branch_capture, None
         if not changed:
             return False
         self._cold_entries.clear()
@@ -82,7 +112,15 @@ class ColdTailValueAdapter(FactorReclaimValueAdapter):
         started = time.perf_counter()
         reuse = self._reclaim_cold_inputs
         try:
-            if reuse is not None and reuse.active:
+            if self.cold_branch_coverage:
+                from .cold_branch_inputs import prepare_branch_entries
+
+                reason = prepare_branch_entries(self, capture)
+                if reason is not None:
+                    self._cold_entries.clear()
+                    self.snapshot = replace(self.snapshot, reason=reason)
+                    self._cold_stats[reason] += 1
+            elif reuse is not None and reuse.active:
                 reuse.prepare(self)
             else:
                 for group, context in self._valuation_contexts.items():
@@ -217,6 +255,12 @@ class ColdTailValueAdapter(FactorReclaimValueAdapter):
         return len(matches) if type(matches) in (tuple, list) else None
 
     def loss(self, record, keep_tokens):
+        if (self.cold_branch_coverage and type(keep_tokens) is int
+                and record.group in self._branch_unknown_records):
+            self._cold_results[record.group, record.generation, keep_tokens] = dict(
+                empirical_ms=None, cold_ms=None, total_ms=None,
+                reason="branch_family_evidence_unavailable", witnesses=[])
+            return self._reject("branch_family_evidence_unavailable")
         empirical = super().loss(record, keep_tokens)
         if type(keep_tokens) is not int:
             return empirical
@@ -294,11 +338,16 @@ class ColdTailValueAdapter(FactorReclaimValueAdapter):
 
     def cold_report(self):
         return dict(enabled=self.cold_enabled, strength=self.cold_strength,
+                    branch_coverage=self.cold_branch_coverage,
                     stats=dict(self._cold_stats), cached_scores=len(self._cold_results),
                     interval_groups=sum(map(len, self._cold_entries.values())),
                     estimator="one midpoint per unobserved owned tail and supporting group",
-                    mass="strength/(1+effective observed mass excluding seed miss) * tail_length/group_length",
-                    total_length="longest actually observed total in the frozen group snapshot",
+                    mass=("strength/(1+effective observed mass excluding seed miss) * tail_length/transaction_family_edge_length"
+                          if self.cold_branch_coverage else
+                          "strength/(1+effective observed mass excluding seed miss) * tail_length/group_length"),
+                    total_length=("longest published request total supporting this family/edge"
+                                  if self.cold_branch_coverage else
+                                  "longest actually observed total in the frozen group snapshot"),
                     limitations=["Unobserved tail only, not arbitrary histogram holes",
                                  "Single-point cost approximation; no exact future demand probability",
                                  "Unsupported cold probes retain the empirical loss and record their reason"])

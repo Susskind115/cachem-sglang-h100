@@ -313,6 +313,7 @@ class NativeInformationTreeMixin:
             self._drain()
             self.information_stats["publish_owner_rollbacks"] += 1
             raise
+        self._publish_branch_evidence(req, nodes)
         self.pending.pop(req.rid)
         self.records.pop(capture.group, None)
         previous = self.continuations.pop(req.rid, None)
