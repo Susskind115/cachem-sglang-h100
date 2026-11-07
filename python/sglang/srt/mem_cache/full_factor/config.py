@@ -23,6 +23,7 @@ class DeferixConfig:
     tail_headroom_pages: int = 8
     cold_strength: float = 1.0
     cold_branch_coverage: bool = False
+    reclaim_selection: str = "bounded_cover"
     profile: str = "selected-v1"
 
     def __post_init__(self):
@@ -40,6 +41,8 @@ class DeferixConfig:
                 raise ValueError("Deferix bins and local capacity must be positive integers")
         if self.reclaim_context != "reuse_candidates_eligible" or self.tail_headroom_pages != 8:
             raise ValueError("Selected Deferix retains eligible candidate reuse and tail8")
+        if self.reclaim_selection not in ("sequential", "satisfying", "bounded_cover"):
+            raise ValueError("Unsupported Deferix reclaim selection")
         if self.local_state_cap != 4:
             raise ValueError("Selected Deferix retains the four-State local menu cap")
         for path in (self.recovery_cost_path, self.prefill_cost_path, self.chain_cost_path):

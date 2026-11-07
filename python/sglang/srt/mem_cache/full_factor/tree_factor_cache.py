@@ -76,8 +76,10 @@ class TreeFullFactorCache(PagedFullFactorCache):
             "execution_rejections", "page_count_mismatches",
         ), 0)
         self._dirty = True
-        self.candidates = CandidateTable(selection_mode=reclaim_selection,
-                                         stable_order=reclaim_context in candidate_modes)
+        self.candidates = CandidateTable(
+            selection_mode=reclaim_selection,
+            lookahead=16 if reclaim_selection == "bounded_cover" else 8,
+            stable_order=reclaim_context in candidate_modes)
         self.value_adapter = value_adapter or FactorReclaimValueAdapter(self)
         self.tree_stats = dict.fromkeys((
             "installed_intervals", "split_intervals", "retired_intervals",
@@ -856,6 +858,11 @@ class TreeFullFactorCache(PagedFullFactorCache):
                 tuple((p, self.pool._cache_refs.get(p), self.pool._reader_refs.get(p))
                       for p in record.ref.pages))
 
+    @staticmethod
+    def _batch_reclaim_snapshot(snapshot):
+        # Global ownership/cost epochs legitimately advance within one cover.
+        return snapshot[:11] + snapshot[13:]
+
     def _tail_fallback(self, reason):
         self.tail_reclaim_reason = reason
         self.tail_stats["fallbacks"] += 1
@@ -869,6 +876,22 @@ class TreeFullFactorCache(PagedFullFactorCache):
         self._selected_action = self._selected_snapshot = None
         self._selected_plan = self._selected_whole_action = None
         self._selected_tail_request = None
+        self._selected_reclaims = {}
+
+    def validate_reclaim_action(self, action):
+        accepted = bool(action.group in self.records)
+        record = self.records.get(action.group)
+        accepted = bool(accepted and record.generation == action.generation
+                        and self._factor_leaf(record)
+                        and self.pool.can_retire_shared(record.ref))
+        if not self.tail_reclaim_enabled:
+            return accepted
+        accepted = bool(accepted and record.valid and record.last_used == action.recency
+                        and action.value_version == self._cost_version
+                        and self._reclaim_pages(record) == action.expected_pages)
+        if not accepted:
+            self._dirty = True
+        return accepted
 
     def select_reclaim_record(self, required_pages):
         try:
@@ -884,6 +907,39 @@ class TreeFullFactorCache(PagedFullFactorCache):
 
     def _select_reclaim_record_runtime(self, required_pages):
         return tree_reclaim_policy.select_record(self, required_pages)
+
+    def select_reclaim_records(self, required_pages):
+        try:
+            observer = getattr(self.runtime, "_deferix_observer", None)
+            if observer is not None:
+                return observer.invoke(self, "select", self._select_reclaim_records_runtime,
+                                       required_pages)
+            return self._select_reclaim_records_runtime(required_pages)
+        except BaseException:
+            self._clear_reclaim_selection()
+            self._dirty = True
+            raise
+
+    def _select_reclaim_records_runtime(self, required_pages):
+        return tree_reclaim_policy.select_records(self, required_pages)
+
+    def _install_reclaim_handoff(self, record, action, required_pages):
+        """Prepare one action in a bounded cover without mutating ownership."""
+        whole = action
+        snapshot = self._reclaim_snapshot(record)
+        selected = action
+        self._selected_tail_request = None
+        if self.tail_reclaim_enabled and action.expected_pages > required_pages:
+            selected = self._select_tail(record, action, required_pages)
+        if snapshot != self._reclaim_snapshot(record):
+            self._reject_reclaim("Tree Factor candidate changed during selection")
+        self._selected_reclaims[record.group] = (
+            selected, snapshot, whole, self._selected_tail_request, required_pages)
+        self._selected_action = selected
+        self._selected_snapshot = snapshot
+        self._selected_plan = selected
+        self._selected_whole_action = whole
+        return selected
 
     def _reject_reclaim(self, message):
         self.tail_stats["execution_rejections"] += 1
@@ -910,33 +966,49 @@ class TreeFullFactorCache(PagedFullFactorCache):
     def _reclaim_record_runtime(self, record, required_pages):
         # The default whole-leaf path does not pay for experimental cut validation.
         if not self.tail_reclaim_enabled:
-            self._clear_reclaim_selection()
+            self._selected_reclaims.pop(record.group, None)
+            if not self._selected_reclaims:
+                self._selected_action = self._selected_snapshot = None
+                self._selected_plan = self._selected_whole_action = None
+                self._selected_tail_request = None
             if not self.retire_node(record.group):
                 raise RuntimeError("Tree Factor reclaim candidate changed before execution")
             return
-        action = self._selected_action
-        if self.tail_reclaim_enabled and self._selected_snapshot is None:
+        handoff = self._selected_reclaims.get(record.group)
+        batched = handoff is not None
+        if batched:
+            action, selected_snapshot, whole, tail_request, planned_required = handoff
+            if required_pages != planned_required:
+                self._reject_reclaim("Tree Factor batch reclaim required pages changed")
+        else:
+            action = self._selected_action
+            selected_snapshot = self._selected_snapshot
+            whole = self._selected_whole_action
+            tail_request = self._selected_tail_request
+        if self.tail_reclaim_enabled and selected_snapshot is None:
             self._reject_reclaim("Tree Factor tail reclaim requires a selected action")
-        if self.tail_reclaim_enabled and self.value_adapter.refresh():
+        if self.tail_reclaim_enabled and not batched and self.value_adapter.refresh():
             self._cost_version += 1
             self._dirty = True
         if (self.records.get(record.group) is not record or not record.valid
                 or not self._factor_leaf(record) or not self.pool.can_retire_shared(record.ref)):
             self._reject_reclaim("Tree Factor reclaim candidate changed before execution")
-        if (self._selected_snapshot is not None
-                and self._selected_snapshot != self._reclaim_snapshot(record)):
+        current_snapshot = self._reclaim_snapshot(record)
+        expected_snapshot = (self._batch_reclaim_snapshot(current_snapshot)
+                             if batched else current_snapshot)
+        comparable_snapshot = (self._batch_reclaim_snapshot(selected_snapshot)
+                               if batched else selected_snapshot)
+        if comparable_snapshot != expected_snapshot:
             self._reject_reclaim("Tree Factor reclaim snapshot changed before execution")
-        if action != self._selected_plan:
+        if not batched and action != self._selected_plan:
             self._reject_reclaim("Tree Factor reclaim plan changed before execution")
         if action is not None and (action.group != record.group
                 or action.generation != record.generation
                 or action.recency != record.last_used or action.value_version != self._cost_version
-                or self._selected_snapshot is None):
+                or selected_snapshot is None):
             self._reject_reclaim("Tree Factor reclaim action changed before execution")
         k = action.keep_tokens if action is not None else 0
         if k:
-            tail_request = self._selected_tail_request
-            whole = self._selected_whole_action
             if (not isinstance(tail_request, tuple) or len(tail_request) != 3
                     or not all(isinstance(v, int) and not isinstance(v, bool) and v >= 0
                                for v in tail_request)
@@ -956,15 +1028,22 @@ class TreeFullFactorCache(PagedFullFactorCache):
         expected = self._reclaim_pages(record, k)
         if action is not None and expected != action.expected_pages:
             self._reject_reclaim("Tree Factor reclaim page yield changed before execution")
-        if (self._selected_snapshot is not None
-                and self._selected_snapshot != self._reclaim_snapshot(record)):
+        current_snapshot = self._reclaim_snapshot(record)
+        expected_snapshot = (self._batch_reclaim_snapshot(current_snapshot)
+                             if batched else current_snapshot)
+        comparable_snapshot = (self._batch_reclaim_snapshot(selected_snapshot)
+                               if batched else selected_snapshot)
+        if comparable_snapshot != expected_snapshot:
             self._reject_reclaim("Tree Factor reclaim changed during execution validation")
         before = self.pool.available_pages
         start, stop = record.span_start, record.span_stop
         old_pages, age = record.ref.pages, record.last_used
-        whole = self._selected_whole_action
-        tail_request = self._selected_tail_request
-        self._clear_reclaim_selection()
+        self._selected_reclaims.pop(record.group, None)
+        if not self._selected_reclaims:
+            self._selected_action = self._selected_snapshot = None
+            self._selected_plan = self._selected_whole_action = None
+            self._selected_tail_request = None
+            self._dirty = True
         if k:
             parent_id = split(record.node_id, k - start)
             left = self._node_records.get(parent_id)

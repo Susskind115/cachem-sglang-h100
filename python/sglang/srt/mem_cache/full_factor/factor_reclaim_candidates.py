@@ -7,6 +7,8 @@ first eight live cost candidates, the default satisfying mode prefers the
 satisfying action with minimum total loss; if none satisfies the shortage,
 choose the first ratio candidate. Sequential mode always takes the first live
 cost candidate so callers can accumulate releases toward the shortage.
+Bounded-cover mode returns a validated exact cover from a small window; see
+reclaim_cover_plan.py.
 
 Successful selection or validator rejection consumes the entire group. Refresh
 after execution (including failed execution). A validator may replace/discard a
@@ -23,6 +25,8 @@ from collections.abc import Callable, Hashable, Iterable
 from dataclasses import dataclass, replace
 import heapq
 import math
+
+from sglang.srt.mem_cache.full_factor.reclaim_cover_plan import plan_cover
 
 
 @dataclass(frozen=True)
@@ -59,8 +63,8 @@ class CandidateTable:
     def __init__(self, *, compact_min_entries: int = 64,
                  compact_factor: int = 4, lookahead: int = 8,
                  selection_mode: str = "satisfying", stable_order: bool = False) -> None:
-        if selection_mode not in ("satisfying", "sequential"):
-            raise ValueError("selection_mode must be satisfying or sequential")
+        if selection_mode not in ("satisfying", "sequential", "bounded_cover"):
+            raise ValueError("selection_mode must be satisfying, sequential or bounded_cover")
         if compact_min_entries < 0 or compact_factor < 2 or lookahead < 1:
             raise ValueError("invalid heap compaction limits")
         self._selection_mode = selection_mode
@@ -86,6 +90,8 @@ class CandidateTable:
             "stale_heap_pops", "stale_after_validation", "deferred_heap_pops",
             "compactions", "compacted_entries",
             "lookahead_candidates", "satisfying_selections",
+            "cover_calls", "cover_candidates", "cover_plans", "cover_actions",
+            "cover_replans",
         ), 0)
 
     def replace(self, group: Hashable,
@@ -290,6 +296,88 @@ class CandidateTable:
             if self._maintenance_pending:
                 self._maintenance_pending = False
                 self._maintain()
+
+    def select_cover(self, required_pages: int,
+                     validate: Callable[[ReclaimAction], bool],
+                     *, max_actions: int = 4) -> tuple[ReclaimAction, ...]:
+        """Validate and consume a bounded exact minimum-loss page cover.
+
+        Unknown-loss tables deliberately return no cover so the caller can use
+        the existing recency fallback. Invalid candidates are discarded and the
+        remaining bounded window is replanned; no selected group is consumed
+        until every action in the plan passes validation.
+        """
+        if self._selecting:
+            raise RuntimeError("nested select is not supported")
+        self._counts["select_calls"] += 1
+        self._counts["cover_calls"] += 1
+        if required_pages <= 0 or self._unknown_actions:
+            return ()
+        self._selecting = True
+        try:
+            while True:
+                window = self._cover_window(required_pages)
+                self._counts["cover_candidates"] = len(window)
+                plan = plan_cover(window, required_pages, max_actions=max_actions)
+                if plan is None:
+                    return ()
+                self._counts["cover_plans"] += 1
+                accepted = []
+                rejected = False
+                for action in plan.actions:
+                    current = self.current_action(action.group, action.keep_tokens)
+                    if current is None:
+                        self._retire(action.group)
+                        rejected = True
+                        break
+                    action = current if self._stable_order else action
+                    self._counts["validation_calls"] += 1
+                    try:
+                        valid = validate(action)
+                    except BaseException:
+                        self._counts["validation_errors"] += 1
+                        raise
+                    if not valid or self.current_action(action.group, action.keep_tokens) is None:
+                        self._counts["validation_rejections"] += 1
+                        self._retire(action.group)
+                        rejected = True
+                        break
+                    accepted.append(action)
+                if rejected:
+                    self._counts["cover_replans"] += 1
+                    continue
+                for action in accepted:
+                    self._retire(action.group)
+                self._counts["selected"] += len(accepted)
+                self._counts["cover_actions"] += len(accepted)
+                return tuple(accepted)
+        finally:
+            self._selecting = False
+            if self._maintenance_pending:
+                self._maintenance_pending = False
+                self._maintain()
+
+    def _cover_window(self, required_pages):
+        if self._lookahead < 2:
+            raise RuntimeError("bounded cover requires lookahead >= 2")
+        indexed = [
+            (index, action) for index, action in enumerate(self.active_actions())
+            if action.loss_ms is not None
+        ]
+        satisfying_count = min(4, self._lookahead)
+        ratio_count = max(1, self._lookahead - satisfying_count)
+        ratio_key = lambda item: (
+            item[1].loss_ms / item[1].expected_pages, item[1].loss_ms,
+            item[1].expected_pages, item[1].recency, item[0])
+        loss_key = lambda item: (
+            item[1].loss_ms, item[1].expected_pages, item[1].recency, item[0])
+        selected = heapq.nsmallest(ratio_count, indexed, ratio_key)
+        satisfying = [item for item in indexed
+                      if item[1].expected_pages >= required_pages]
+        selected.extend(item for item in heapq.nsmallest(
+            satisfying_count, satisfying, loss_key) if item not in selected)
+        selected.sort(key=lambda item: item[0])
+        return tuple(action for _, action in selected)
 
     def report(self) -> dict[str, int]:
         """Return O(1) live/storage gauges and cumulative maintenance counters."""

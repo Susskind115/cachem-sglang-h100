@@ -219,6 +219,10 @@ class PagedFullFactorCache(FullFactorCache):
         return next((r for r in self.records.values()
                      if r.valid and not r.readers and r.binding), None)
 
+    def select_reclaim_records(self, required_pages):
+        victim = self.select_reclaim_record(required_pages)
+        return ((victim, required_pages),) if victim is not None else ()
+
     def record_reserved(self, record):
         """Notify policy indexes after the physical ownership has changed."""
 
@@ -268,24 +272,28 @@ class PagedFullFactorCache(FullFactorCache):
         with self.state_reclaim_scope():
             self.stats["reclaim_scopes"] += 1
             for _ in range(attempts):
-                reclaim_started = time.perf_counter()
-                victim = self.select_reclaim_record(required_pages)
-                self.stats["reclaim_calls"] += 1
-                if victim is None:
+                selection_started = time.perf_counter()
+                selected = self.select_reclaim_records(required_pages)
+                if not selected:
+                    self.stats["reclaim_ms"] += (
+                        time.perf_counter() - selection_started) * 1000
+                    break
+                completed = []
+                for index, (victim, action_required) in enumerate(selected):
+                    reclaim_started = selection_started if index == 0 else time.perf_counter()
+                    self.stats["reclaim_calls"] += 1
+                    before = len(self.free)
+                    ownership = (victim.valid, victim.generation, victim.ref)
+                    self.reclaim_record(victim, action_required)
+                    freed = len(self.free) - before
+                    self.stats["reclaim_freed_tokens"] += freed
+                    self.stats["shared_state_reclaim_freed_pages"] += freed // 16
+                    self.stats["reclaim_zero_yield"] += int(freed == 0)
                     self.stats["reclaim_ms"] += (
                         time.perf_counter() - reclaim_started
                     ) * 1000
-                    break
-                before = len(self.free)
-                ownership = (victim.valid, victim.generation, victim.ref)
-                self.reclaim_record(victim, required_pages)
-                freed = len(self.free) - before
-                self.stats["reclaim_freed_tokens"] += freed
-                self.stats["shared_state_reclaim_freed_pages"] += freed // 16
-                self.stats["reclaim_zero_yield"] += int(freed == 0)
-                self.stats["reclaim_ms"] += (
-                    time.perf_counter() - reclaim_started
-                ) * 1000
+                    completed.append((victim, freed, ownership))
+                victim, freed, ownership = completed[-1]
                 if storage.state_available_slots() > 0:
                     self.stats["shared_state_reclaim_success"] += 1
                     return True
@@ -301,22 +309,24 @@ class PagedFullFactorCache(FullFactorCache):
         with self.reclaim_scope():
             self.stats["reclaim_scopes"] += 1
             while self._available_capture_pages() < new_pages:
-                reclaim_started = time.perf_counter()
-                victim = self.select_reclaim_record(new_pages - self._available_capture_pages())
-                self.stats["reclaim_calls"] += 1
-                if victim is None:
+                selection_started = time.perf_counter()
+                selected = self.select_reclaim_records(
+                    new_pages - self._available_capture_pages())
+                if not selected:
+                    self.stats["reclaim_ms"] += (
+                        time.perf_counter() - selection_started) * 1000
+                    break
+                for index, (victim, action_required) in enumerate(selected):
+                    reclaim_started = selection_started if index == 0 else time.perf_counter()
+                    self.stats["reclaim_calls"] += 1
+                    before = len(self.free)
+                    self.reclaim_record(victim, action_required)
+                    freed = len(self.free) - before
+                    self.stats["reclaim_freed_tokens"] += freed
+                    self.stats["reclaim_zero_yield"] += int(freed == 0)
                     self.stats["reclaim_ms"] += (
                         time.perf_counter() - reclaim_started
                     ) * 1000
-                    break
-                before = len(self.free)
-                self.reclaim_record(victim, new_pages - self._available_capture_pages())
-                freed = len(self.free) - before
-                self.stats["reclaim_freed_tokens"] += freed
-                self.stats["reclaim_zero_yield"] += int(freed == 0)
-                self.stats["reclaim_ms"] += (
-                    time.perf_counter() - reclaim_started
-                ) * 1000
 
     def prepare(self, requests):
         needed = sum(req.extend_range.length for req in requests)

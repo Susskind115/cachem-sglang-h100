@@ -91,18 +91,7 @@ def select_record(store, required_pages):
     store._maintain_candidates()
 
     def valid(action):
-        record = store.records.get(action.group)
-        accepted = bool(record and record.generation == action.generation
-                        and store._factor_leaf(record)
-                        and store.pool.can_retire_shared(record.ref))
-        if not store.tail_reclaim_enabled:
-            return accepted
-        accepted = bool(accepted and record.valid and record.last_used == action.recency
-                        and action.value_version == store._cost_version
-                        and store._reclaim_pages(record) == action.expected_pages)
-        if not accepted:
-            store._dirty = True
-        return accepted
+        return store.validate_reclaim_action(action)
 
     try:
         store._selected_action = store.candidates.select(required_pages, valid)
@@ -140,3 +129,53 @@ def select_record(store, required_pages):
                 store._selected_snapshot = store._reclaim_snapshot(record)
             return record
     return None
+
+
+def select_records(store, required_pages):
+    """Select one bounded cover transaction, falling back to one action.
+
+    All actions in a cover consume one score snapshot. The executor still
+    validates identity, leaf status, readers, snapshots and page counts before
+    every withdrawal; valuation refresh is deferred until the transaction ends.
+    """
+    store._clear_reclaim_selection()
+    store.tail_reclaim_reason = None
+    if required_pages <= 0:
+        return ()
+    store._maintain_candidates()
+
+    def valid(action):
+        return store.validate_reclaim_action(action)
+
+    actions = ()
+    try:
+        if store.candidates.selection_mode == "bounded_cover":
+            actions = store.candidates.select_cover(required_pages, valid, max_actions=4)
+        if not actions:
+            action = store.candidates.select(required_pages, valid)
+            actions = (action,) if action is not None else ()
+    except BaseException:
+        if store._reclaim_candidate_reuse is not None:
+            store._reclaim_candidate_reuse.clear()
+            store._dirty = True
+        raise
+
+    output = []
+    remaining = required_pages
+    try:
+        for whole_action in actions:
+            record = store.records.get(whole_action.group)
+            if record is None:
+                raise RuntimeError("Tree Factor cover selected a missing record")
+            if store._reclaim_candidate_reuse is not None:
+                store._reclaim_candidate_reuse.selected(record, whole_action)
+            selected = store._install_reclaim_handoff(record, whole_action, remaining)
+            output.append((record, remaining))
+            remaining -= selected.expected_pages
+            if remaining <= 0:
+                break
+    except BaseException:
+        store._clear_reclaim_selection()
+        store._dirty = True
+        raise
+    return tuple(output)

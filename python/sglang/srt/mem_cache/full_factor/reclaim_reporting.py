@@ -2,7 +2,9 @@
 
 
 def reclaim(store, record, required_pages, callback):
-    action, parent = store._selected_action, record.node.parent
+    handoff = store._selected_reclaims.get(record.group)
+    action = handoff[0] if handoff is not None else store._selected_action
+    parent = record.node.parent
     tail = dict(group=record.group, node_id=record.node_id,
         prefix_identity=record.ref.stop.prefix_hash, before_start=record.span_start,
         before_stop=record.span_stop, tree_parent_id=parent.id if parent is not None else None,
