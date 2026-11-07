@@ -82,14 +82,8 @@ def prepare_branch_entries(adapter, capture):
         if alternatives[record.group] >= stop:
             continue
         cached = live_ready.get(record.group, adapter._branch_ready.get(record.group))
-        identity_context = record.generation, getattr(record, "_extra_key", None)
-        if (cached is None or cached[0] is not record.tokens or cached[1] != ready_key
-                or cached[3] != identity_context):
-            positions = adapter.branch_ready_positions(record, ready, facts=facts)
-            cached = record.tokens, ready_key, positions, identity_context
-            adapter._cold_stats["branch_ready_builds"] += 1
-        else:
-            adapter._cold_stats["branch_ready_reuses"] += 1
+        cached = update_branch_ready(adapter, record, ready, ready_key, facts, cached)
+        positions = cached[2]
         live_ready[record.group] = cached
         demand = demands[family]
         mass = adapter.cold_strength / (1 + max(
@@ -106,3 +100,37 @@ def prepare_branch_entries(adapter, capture):
     adapter._cold_stats["branch_entries"] += entries
     adapter._cold_stats["branch_missing_evidence"] += len(adapter._branch_unknown_records)
     return None
+
+
+def update_branch_ready(adapter, record, ready, ready_key, facts, cached):
+    """Reuse per-position Record identities across partial READY changes."""
+    tokens = record.tokens
+    identity_context = record.generation, getattr(record, "_extra_key", None)
+    compatible = (cached is not None and len(cached) == 5
+                  and cached[0] is tokens and cached[3] == identity_context)
+    if compatible and cached[1] == ready_key:
+        adapter._cold_stats["branch_ready_reuses"] += 1
+        return cached
+
+    identities = cached[4] if compatible else {}
+    in_range = tuple((position, expected) for position, expected in ready
+                     if 0 < position <= len(tokens))
+    missing = [(position, expected) for position, expected in in_range
+               if position not in identities]
+    missing_positions = {position for position, _ in missing}
+    if len(identities) + len(missing_positions) > adapter.limits.states:
+        identities = {}
+        missing = list(in_range)
+        adapter._cold_stats["branch_ready_identity_resets"] += 1
+    if missing:
+        adapter.branch_ready_positions(record, missing, facts=facts,
+                                       identities=identities)
+        adapter._cold_stats["branch_ready_identity_misses"] += len(missing)
+    positions = tuple(sorted(
+        position for position, expected in in_range
+        if identities.get(position) == expected))
+    if compatible:
+        adapter._cold_stats["branch_ready_incremental_updates"] += 1
+    else:
+        adapter._cold_stats["branch_ready_builds"] += 1
+    return tokens, ready_key, positions, identity_context, identities

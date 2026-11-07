@@ -101,7 +101,7 @@ class ColdTailValueAdapter(FactorReclaimValueAdapter):
         self._branch_ready.pop(record.group, None)
         super().coverage_record_removed(record)
 
-    def branch_ready_positions(self, record, ready, *, facts=None):
+    def branch_ready_positions(self, record, ready, *, facts=None, identities=None):
         """Compare current READY identities with this Record's own content."""
         store = self.store
         boundary = {}
@@ -109,7 +109,8 @@ class ColdTailValueAdapter(FactorReclaimValueAdapter):
         if (getattr(store, "use_boundary_identity_reuse", False)
                 and store._has_boundary_receipt(record)):
             boundary = store._boundary_memo(record.tokens, record.ref)[1]
-        identities, positions = {}, set()
+        identities = {} if identities is None else identities
+        positions = set()
         for position, expected in ready:
             if not 0 < position <= len(record.tokens):
                 continue
