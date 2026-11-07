@@ -287,6 +287,11 @@ class FactorReclaimValueAdapter:
     use_incremental_records = False
     use_record_events = False
 
+    _REFRESH_EPOCH_PARTS = (
+        "demand", "records", "transition_counts", "tickets",
+        "state_refs", "states", "prefix_identities",
+    )
+
     def __init__(self, store, *, costs=None, limits=None, demand_config=None,
                  use_reclaim_group_reuse=None):
         from sglang.srt.mem_cache.convreplay_demand_posterior import (
@@ -596,6 +601,7 @@ class FactorReclaimValueAdapter:
             runtime, planner, epoch = self._registrations()
             if not self._dirty and epoch == self._epoch:
                 return False
+            self._record_refresh_reasons(epoch)
             started = time.perf_counter()
             try:
                 snapshot = self._capture(runtime, planner, epoch)
@@ -616,6 +622,7 @@ class FactorReclaimValueAdapter:
             epoch = ("unknown", reason)
             if not self._dirty and self._epoch == epoch:
                 return False
+            self._stats["refresh_reason_capture_error"] += 1
             snapshot = FactorCostSnapshot(epoch, reason=reason)
         self._epoch, self.snapshot, self._dirty = epoch, snapshot, False
         dense_started = (time.perf_counter()
@@ -631,6 +638,26 @@ class FactorReclaimValueAdapter:
         if snapshot_scope is not None:
             snapshot_scope.snapshot_published(snapshot)
         return True
+
+    def _record_refresh_reasons(self, epoch):
+        """Count input domains changed by a full capture without altering it."""
+        if self._epoch is None:
+            self._stats["refresh_reason_initial"] += 1
+            return
+        self._stats["refresh_reason_dirty"] += int(self._dirty)
+        previous = self._epoch
+        if (not isinstance(epoch, tuple) or not isinstance(previous, tuple)
+                or len(epoch) != len(previous)
+                or len(epoch) != len(self._REFRESH_EPOCH_PARTS)):
+            self._stats["refresh_reason_epoch_unknown"] += 1
+            return
+        changed = False
+        for index, name in enumerate(self._REFRESH_EPOCH_PARTS):
+            if epoch[index] != previous[index]:
+                changed = True
+                self._stats[f"refresh_reason_epoch_{name}"] += 1
+        if not changed:
+            self._stats["refresh_reason_epoch_unchanged"] += 1
 
     def _capture_records(self, facts, *, _input_capture=None):
         started = time.perf_counter()
@@ -1468,6 +1495,10 @@ class FactorReclaimValueAdapter:
                      "registration_materializations", "registration_materialized_entries",
                      "event_static_reuses", "event_record_writes", "event_directory_writes"):
             stats.setdefault("records_" + name, 0)
+        for name in ("initial", "dirty", "capture_error", "epoch_unknown",
+                     "epoch_unchanged", *(f"epoch_{name}"
+                                          for name in self._REFRESH_EPOCH_PARTS)):
+            stats.setdefault("refresh_reason_" + name, 0)
         stats["records_witness_failures"] = list(self._record_witness_failures)
         stats.setdefault("records_native_guards", 0)
         if self.use_reclaim_group_reuse:
