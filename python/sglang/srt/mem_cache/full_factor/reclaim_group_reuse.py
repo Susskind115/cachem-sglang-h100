@@ -201,7 +201,8 @@ class ReclaimGroupReuse:
         if not retain_rows:
             self.groups.clear()
         self.validation_memo.clear()
-        self.service_memo.clear()
+        if not retain_rows:
+            self.service_memo.clear()
         if self.local is not None:
             self.local.clear(retain_coverage=retain_coverage)
 
