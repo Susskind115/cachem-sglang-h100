@@ -23,12 +23,15 @@ class DeferixConfig:
     tail_headroom_pages: int = 8
     cold_strength: float = 1.0
     cold_branch_coverage: bool = False
+    reclaim_change_journal: bool = False
     reclaim_selection: str = "bounded_cover"
     profile: str = "selected-v1"
 
     def __post_init__(self):
         if type(self.cold_branch_coverage) is not bool:
             raise ValueError("Cold branch coverage must be boolean")
+        if type(self.reclaim_change_journal) is not bool:
+            raise ValueError("Reclaim change journal must be boolean")
         if self.profile != "selected-v1":
             raise ValueError("Unsupported Deferix profile")
         if self.state_prior_mode not in ("none", "tail") or self.demand_mode != "frequency":

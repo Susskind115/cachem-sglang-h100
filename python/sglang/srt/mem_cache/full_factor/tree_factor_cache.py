@@ -23,6 +23,12 @@ from sglang.srt.mem_cache.radix_cache import RadixKey
 from sglang.srt.mem_cache.replayssm_convreplay_factor import ReplaySSMConvReplayFactorDescriptor
 from sglang.srt.mem_cache.replayssm_convreplay_runtime import _token_prefix_identity
 from sglang.srt.mem_cache.replayssm_prefix_runtime import ReplaySSMLogicalNodeId
+from sglang.srt.mem_cache.full_factor.reclaim_change_journal import (
+    CoverageReset,
+    RecordPublished,
+    RecordSplit,
+    RecordWithdrawn,
+)
 from sglang.srt.mem_cache.unified_cache.unified_tree_core import ComponentType
 
 
@@ -418,8 +424,13 @@ class TreeFullFactorCache(PagedFullFactorCache):
     def _record_prefix(self, tokens, stop):
         return tuple(tokens[:stop])
 
+    def _append_change_event(self, event):
+        journal = getattr(self, "change_journal", None)
+        if journal is not None:
+            journal.append(event)
+
     def _new_interval(self, tree, node, tokens, start, stop, ref, extra_key, age=None,
-                      *, source_record=None):
+                      *, source_record=None, emit_change=True):
         self.serial += 1
         group = f"fullfactor-node-{node.id}-{self.serial}"
         record = Record(group, self._record_prefix(tokens, stop), range(stop), self.serial, valid=True)
@@ -451,6 +462,12 @@ class TreeFullFactorCache(PagedFullFactorCache):
                       and getattr(source_record, "_tree_prefix_tokens", None) is tokens
                       and source_record._extra_key == extra_key else None)
             self.value_adapter.coverage_record_added(record, source)
+        if emit_change:
+            source_group = (source_record.group if source_record is not None
+                            and getattr(source_record, "_tree_prefix_tokens", None) is tokens
+                            and source_record._extra_key == extra_key else None)
+            self._append_change_event(RecordPublished(
+                record.group, record.generation, record.tokens, source_group))
         self.tree_stats["installed_intervals"] += 1
         return record
 
@@ -497,15 +514,19 @@ class TreeFullFactorCache(PagedFullFactorCache):
         if self.use_boundary_identity_reuse:
             record._tree_boundary_ref = right
         record._tree_edge_key = child.key
-        self._new_interval(record.tree, new_parent, record.tokens, start, middle,
-                           left, record._extra_key, age=record.last_used,
-                           source_record=record)
+        left_record = self._new_interval(
+            record.tree, new_parent, record.tokens, start, middle, left,
+            record._extra_key, age=record.last_used, source_record=record,
+            emit_change=False)
         self._bind(record)
         self._index_record(record)
         self._release_owner(old_ref)
         self.tree_stats["split_intervals"] += 1
         self._changed()
         self._frontier_event("settled")
+        self._append_change_event(RecordSplit(
+            record.group, left_record.group, record.group,
+            left_record.tokens, record.tokens))
 
     def _path(self, record, endpoint):
         if not record.valid or not 0 < endpoint <= len(record.tokens):
@@ -792,6 +813,7 @@ class TreeFullFactorCache(PagedFullFactorCache):
                 reuse.withdrawn(record)
             if self.use_event_coverage:
                 self.value_adapter.coverage_record_removed(record)
+            self._append_change_event(RecordWithdrawn(record.group, record.generation))
         except BaseException:
             if self.use_event_coverage:
                 self.value_adapter.invalidate_coverage()
@@ -1100,6 +1122,7 @@ class TreeFullFactorCache(PagedFullFactorCache):
             self.coverage_index.clear()
             self._demand_reclaims, self._cold_trace, self._tail_trace = [], [], []
             self._demand_reclaims_dropped = self._cold_dropped = self._tail_dropped = 0
+        self._append_change_event(CoverageReset())
         return result
 
     def _clear_runtime(self):
@@ -1144,6 +1167,9 @@ class TreeFullFactorCache(PagedFullFactorCache):
                           cold_tail_values=self.value_adapter.cold_report(),
                           cold_tail_reclaims=dict(rows=self._cold_trace, dropped=self._cold_dropped),
                           tail_reclaim_trace=dict(rows=self._tail_trace, dropped=self._tail_dropped))
+            journal = getattr(self, "change_journal", None)
+            if journal is not None:
+                result["reclaim_change_events"] = journal.report()
         return result
 
     def _report_runtime(self):

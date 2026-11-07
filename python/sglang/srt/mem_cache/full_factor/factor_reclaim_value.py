@@ -35,6 +35,11 @@ import os
 import time
 
 from sglang.srt.mem_cache.convreplay_identity import canonical_prefix_identity
+from sglang.srt.mem_cache.full_factor.reclaim_change_journal import (
+    DemandGroupAdded,
+    DemandGroupRemoved,
+    DemandPrefixChanged,
+)
 
 
 def _identity(tokens):
@@ -971,6 +976,13 @@ class FactorReclaimValueAdapter:
         if self._demand is None or self._demand_token != epoch[0]:
             frozen_demand = []
             weighted_demand, posterior_reports = {}, {}
+            journal = getattr(self.store, "change_journal", None)
+            old_demand = ({group: prefix for group, prefix, _ in self._demand}
+                          if self._demand is not None else {})
+            if journal is not None:
+                for group, prefix in sorted(old_demand.items()):
+                    if group not in planner.families:
+                        journal.append(DemandGroupRemoved(group, prefix))
             for group, family in sorted(planner.families.items()):
                 source_prefix = getattr(family, "planning_prefix", None) or family.common_prefix
                 prefix = tuple(source_prefix)
@@ -1006,6 +1018,10 @@ class FactorReclaimValueAdapter:
                 weighted_demand[group] = weighted_rows
                 posterior_reports[group] = predicted.report()
                 frozen_demand.append((group, prefix, demand))
+                if journal is not None and group not in old_demand:
+                    journal.append(DemandGroupAdded(group, prefix))
+                elif journal is not None and old is not None and old is not prefix:
+                    journal.append(DemandPrefixChanged(group, old, prefix))
             self._demand = tuple(frozen_demand)
             self._weighted_demand, self._posterior_reports = weighted_demand, posterior_reports
             self._demand_token = epoch[0]
@@ -1236,7 +1252,12 @@ class FactorReclaimValueAdapter:
         track_local = reuse is not None and reuse.local_coverage
         cold_summary = reuse is not None and reuse.cold_summary
         local = reuse.local if track_local else None
-        if local is not None and not local.prepare(self, records, real_records, facts):
+        shadow_ledger = getattr(self.store, "change_shadow_ledger", None)
+        if shadow_ledger is not None and local is not None:
+            shadow_ledger.observe_before(local.groups, self.store.records.items())
+        local_prepared = local is not None and local.prepare(
+            self, records, real_records, facts)
+        if not local_prepared:
             local = None
         live_geometry = self._geometry if local is not None and local.retain_geometry else {}
         live_hashes = {}
@@ -1394,6 +1415,12 @@ class FactorReclaimValueAdapter:
                             indexed[index].append(DemandCostRow(group, endpoint, suffix, count,
                                                                depth, second, source, covered,
                                                                fallback))
+        if shadow_ledger is not None:
+            shadow_ledger.observe_after(
+                local.groups if local is not None else {},
+                self.store.change_journal,
+                fallback=not local_prepared,
+            )
         if event_revision is not None and not event_scope.capture_input_unchanged(event_revision):
             event_scope.disable("event_capture_changed")
             raise _Unknown("records_changed_during_capture")
@@ -1528,6 +1555,9 @@ class FactorReclaimValueAdapter:
                     limits=vars(self.limits).copy())
         if self._source_mapped_detail:
             result["identity_fallback_groups"] = dict(self._source_mapped_identity_groups)
+        ledger = getattr(self.store, "change_shadow_ledger", None)
+        if ledger is not None:
+            result["reclaim_change_shadow"] = ledger.report()
         return result
 
 

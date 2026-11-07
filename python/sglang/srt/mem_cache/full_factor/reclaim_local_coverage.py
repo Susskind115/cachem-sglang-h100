@@ -7,6 +7,18 @@ receipt proves structure; native immutable record values prove identity.
 from bisect import bisect_left, insort
 from dataclasses import dataclass, field
 
+from sglang.srt.mem_cache.full_factor.reclaim_change_journal import (
+    CoverageGroupInvalidated,
+    CoverageGroupRebuilt,
+)
+
+
+def _append_change_event(adapter, event):
+    journal = getattr(getattr(adapter, "store", None), "change_journal", None)
+    if journal is not None:
+        journal.append(event)
+
+
 
 def materialize_valuation_matches(context):
     """Return a real tuple, resolving only this capture's proven coverage.
@@ -237,6 +249,8 @@ class ReclaimLocalCoverage:
                 del self.groups[group]
                 self.summary_changes.pop(group, None)
                 stats["reclaim_event_coverage_query_invalidations"] += 1
+                _append_change_event(adapter, CoverageGroupInvalidated(
+                    group, value.prefix, "query_or_prefix"))
                 continue
             if not pending and len(value.depths) == len(records):
                 stats["reclaim_event_coverage_groups_retained"] += 1
@@ -250,6 +264,8 @@ class ReclaimLocalCoverage:
                 del self.groups[group]
                 self.summary_changes.pop(group, None)
                 stats["reclaim_event_coverage_membership_fallbacks"] += 1
+                _append_change_event(adapter, CoverageGroupInvalidated(
+                    group, value.prefix, "membership_count"))
                 continue
             missing = [record for record, source in additions
                        if source not in value.depths]
@@ -260,6 +276,8 @@ class ReclaimLocalCoverage:
                 del self.groups[group]
                 self.summary_changes.pop(group, None)
                 stats["reclaim_event_coverage_match_fallbacks"] += 1
+                _append_change_event(adapter, CoverageGroupInvalidated(
+                    group, value.prefix, "match_proof"))
                 continue
             stats["tree_fact_geometry_rows"] += len(missing)
             depths = dict(zip((record.group for record in missing), matches))
@@ -509,6 +527,7 @@ class ReclaimLocalCoverage:
     def build(self, adapter, group, prefix, matches):
         value = LocalGroupCoverage(prefix, dict(zip(self.order, matches)))
         self.groups[group] = value
+        _append_change_event(adapter, CoverageGroupRebuilt(group, prefix))
         stats = adapter._stats
         stats["reclaim_local_builds"] += 1
         stats["reclaim_local_summary_record_scans"] += len(self.order)

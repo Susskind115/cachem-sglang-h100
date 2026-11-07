@@ -20,6 +20,7 @@ from sglang.srt.mem_cache.base_prefix_cache import (
     InsertResult, MatchPrefixParams, PrefixMatchEvidence,
 )
 from sglang.srt.mem_cache.radix_cache import RadixKey
+from sglang.srt.mem_cache.full_factor.reclaim_change_journal import RecordSplit
 from sglang.srt.mem_cache.unified_cache.unified_tree_core import ComponentType
 
 
@@ -159,14 +160,19 @@ class NativeInformationTreeMixin:
         if self.use_boundary_identity_reuse:
             record._tree_boundary_ref = right
         record._tree_edge_key = child.key
-        self._new_interval(record.tree, new_parent, record.tokens, start, middle,
-                           left, record._extra_key, age=record.last_used, source_record=record)
+        left_record = self._new_interval(
+            record.tree, new_parent, record.tokens, start, middle,
+            left, record._extra_key, age=record.last_used,
+            source_record=record, emit_change=False)
         self._bind(record)
         self._index_record(record)
         self._release_owner(old_ref)
         self.tree_stats["split_intervals"] += 1
         self._changed()
         self._frontier_event("settled")
+        self._append_change_event(RecordSplit(
+            record.group, left_record.group, record.group,
+            left_record.tokens, record.tokens))
 
     def _information_insert_path(self, tree, req, result):
         """One fresh path; do not consume cached maps possibly predating a split."""
