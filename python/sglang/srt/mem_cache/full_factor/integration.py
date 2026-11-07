@@ -50,6 +50,7 @@ def create_store(runtime, config):
     store.coverage_index = IncrementalCoverageIndex(store)
     store.change_journal = None
     store.change_shadow_ledger = None
+    store.reclaim_change_consumer = False
     if config.reclaim_change_journal:
         from .reclaim_change_journal import (
             LocalCoverageShadowLedger,
@@ -58,6 +59,7 @@ def create_store(runtime, config):
 
         store.change_journal = ReclaimChangeJournal()
         store.change_shadow_ledger = LocalCoverageShadowLedger()
+        store.reclaim_change_consumer = True
     store._demand_reclaims, store._cold_trace, store._tail_trace = [], [], []
     store._demand_reclaims_dropped = store._cold_dropped = store._tail_dropped = 0
     return store

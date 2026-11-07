@@ -8,8 +8,15 @@ from bisect import bisect_left, insort
 from dataclasses import dataclass, field
 
 from sglang.srt.mem_cache.full_factor.reclaim_change_journal import (
+    CoverageReset,
+    DemandGroupAdded,
+    DemandGroupRemoved,
+    DemandPrefixChanged,
     CoverageGroupInvalidated,
     CoverageGroupRebuilt,
+    RecordPublished,
+    RecordSplit,
+    RecordWithdrawn,
 )
 
 
@@ -139,6 +146,7 @@ class ReclaimLocalCoverage:
         self.event_coverage = False
         self.pending_records = {}
         self.records_changed = False
+        self.change_dropped_seen = 0
 
     def clear(self, *, retain_coverage=False):
         # A shared proof can still be owned by the cold consumer.
@@ -177,6 +185,105 @@ class ReclaimLocalCoverage:
             previous = self.summary_changes.get(group)
             self.summary_changes[group] = (previous[0] if previous else before, after)
             adapter._stats["reclaim_event_coverage_deletions"] += 1
+
+    def _change_record(self, current, event):
+        group = event.group if isinstance(event, RecordPublished) else event.left_group
+        tokens = event.tokens if isinstance(event, RecordPublished) else event.left_tokens
+        item = current.get(group)
+        record = item[0] if isinstance(item, tuple) and item else None
+        if record is None or record.group != group or record.tokens != tokens:
+            return None
+        if isinstance(event, RecordPublished) and record.generation != event.generation:
+            return None
+        return record
+
+    def _apply_member_event(self, adapter, event, current, stats):
+        record = self._change_record(current, event)
+        if record is None:
+            return False
+        source_group = event.source_group
+        self.pending_records[record.group] = (record, source_group)
+        self.records_changed = True
+        for group, value in self.groups.items():
+            source_depth = value.depths.get(source_group)
+            if source_depth is None or record.group in value.depths:
+                continue
+            depth = min(source_depth, len(record.tokens))
+            before = value.summary_by_key()
+            value.add(record.group, depth)
+            adapter._geometry[group, record.group] = value.prefix, record.tokens, depth
+            previous = self.summary_changes.get(group)
+            self.summary_changes[group] = (
+                previous[0] if previous else before, value.summary_by_key())
+            stats["reclaim_event_coverage_split_inherited"] += 1
+            stats["reclaim_change_consumer_direct_additions"] += 1
+        return True
+
+    def _apply_change_events(self, adapter, events, dropped, current, stats):
+        if dropped < self.change_dropped_seen:
+            return False
+        if dropped > self.change_dropped_seen:
+            dropped_delta = dropped - self.change_dropped_seen
+            self.change_dropped_seen = dropped
+            stats["reclaim_change_consumer_dropped_events"] += dropped_delta
+            return False
+        reset_positions = [index for index, event in enumerate(events)
+                           if isinstance(event, CoverageReset)]
+        if reset_positions:
+            stats["reclaim_change_consumer_reset_batches"] += 1
+            events = events[reset_positions[-1] + 1:]
+        withdrawn_later = set()
+        folded_events = []
+        for event in reversed(events):
+            if isinstance(event, RecordWithdrawn):
+                withdrawn_later.add(event.group)
+                folded_events.append(event)
+                continue
+            if isinstance(event, (RecordPublished, RecordSplit)):
+                group = event.group if isinstance(event, RecordPublished) else event.left_group
+                if group in withdrawn_later:
+                    stats["reclaim_change_consumer_stale_member_events"] += 1
+                    continue
+            folded_events.append(event)
+        events = tuple(reversed(folded_events))
+        stats["reclaim_change_consumer_events"] += len(events)
+        for event in events:
+            if isinstance(event, RecordWithdrawn):
+                for group, value in self.groups.items():
+                    if event.group not in value.depths:
+                        continue
+                    before = value.summary_by_key()
+                    value.delete((event.group,))
+                    adapter._geometry.pop((group, event.group), None)
+                    previous = self.summary_changes.get(group)
+                    self.summary_changes[group] = (
+                        previous[0] if previous else before, value.summary_by_key())
+                    stats["reclaim_event_coverage_deletions"] += 1
+                    stats["reclaim_change_consumer_withdrawals"] += 1
+            elif isinstance(event, (RecordPublished, RecordSplit)):
+                if not self._apply_member_event(adapter, event, current, stats):
+                    stats["reclaim_change_consumer_member_failures"] += 1
+                    stats["reclaim_change_consumer_last_failure"] = (
+                        type(event).__name__ + ":"
+                        + (event.group if isinstance(event, RecordPublished)
+                           else event.left_group))
+                    return False
+            elif isinstance(event, DemandGroupRemoved):
+                value = self.groups.pop(event.group, None)
+                if value is not None:
+                    for record_group in value.depths:
+                        adapter._geometry.pop((event.group, record_group), None)
+                    self.summary_changes.pop(event.group, None)
+            elif isinstance(event, (DemandGroupAdded, DemandPrefixChanged,
+                                    CoverageReset, CoverageGroupInvalidated,
+                                    CoverageGroupRebuilt)):
+                # Demand and local lifecycle events are consumed by the normal
+                # prefix retarget/build path or are downstream observations.
+                continue
+            else:
+                stats["reclaim_change_consumer_unknown_events"] += 1
+                return False
+        return True
 
     def _retarget_prefix(self, adapter, group, value, prefix, current, facts):
         old = value.prefix
@@ -222,7 +329,8 @@ class ReclaimLocalCoverage:
               "reclaim_event_coverage_prefix_truncations"] += 1
         return True
 
-    def _prepare_events(self, adapter, records, facts, transaction):
+    def _prepare_events(self, adapter, records, facts, transaction, *,
+                        change_events=(), change_dropped=0):
         """Consume fresh record proofs and native immutable-owner notifications.
 
         Canonical owners have unique group keys and immutable token tuples.
@@ -237,6 +345,10 @@ class ReclaimLocalCoverage:
             self._fallback(stats, "event_missing_proof")
             return False
         current = validation.records
+        if not self._apply_change_events(adapter, change_events, change_dropped,
+                                         current, stats):
+            self._fallback(stats, "change_consumer")
+            return False
         live = {group: prefix for group, prefix, _ in adapter._demand}
         pending = [(record, source) for key, (record, source) in self.pending_records.items()
                    if key in current and current[key][0] is record]
@@ -315,7 +427,8 @@ class ReclaimLocalCoverage:
         stats["reclaim_local_fallback_" + reason] += 1
         self.clear()
 
-    def prepare(self, adapter, records, real_records, facts):
+    def prepare(self, adapter, records, real_records, facts, *,
+                change_events=(), change_dropped=0):
         """Validate current records, then prove stable survivors across captures.
 
         Native transaction facts prove current edges even when their containers
@@ -351,7 +464,9 @@ class ReclaimLocalCoverage:
             return False
         topology = transaction._topology
         if self.event_coverage:
-            return self._prepare_events(adapter, records, facts, transaction)
+            return self._prepare_events(adapter, records, facts, transaction,
+                                        change_events=change_events,
+                                        change_dropped=change_dropped)
         lightweight_delta = None
         if getattr(adapter.store, "use_lightweight_withdraw_delta", False):
             get_delta = getattr(adapter.store, "lightweight_withdraw_delta", None)

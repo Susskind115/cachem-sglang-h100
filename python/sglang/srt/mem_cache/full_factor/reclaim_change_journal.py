@@ -269,6 +269,10 @@ class ReclaimChangeJournal:
         events, self.events = tuple(self.events), []
         return events
 
+    def take(self):
+        """Drain events and return their cumulative drop count."""
+        return self.drain(), self.dropped
+
     def report(self):
         return dict(self.counts, queued=len(self.events), dropped=self.dropped)
 
@@ -323,11 +327,14 @@ class LocalCoverageShadowLedger:
         self.resyncs += 1
         self.last_reason = reason
 
-    def observe_after(self, actual_groups, journal, *, fallback=False):
+    def observe_after(self, actual_groups, events, *, dropped=None, fallback=False):
         self.captures += 1
-        report = journal.report()
-        dropped = report.get("dropped", 0)
-        events = journal.drain()
+        if hasattr(events, "take"):
+            events, journal_dropped = events.take()
+            if dropped is None:
+                dropped = journal_dropped
+        if dropped is None:
+            dropped = getattr(self, "_last_dropped", 0)
         self.last_event_count = len(events)
         if not self.initialized:
             self.shadow.sync(actual_groups, self._record_lengths())

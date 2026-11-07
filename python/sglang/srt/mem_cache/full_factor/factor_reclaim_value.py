@@ -367,12 +367,16 @@ class FactorReclaimValueAdapter:
         reuse = self._reclaim_reuse
         if reuse is not None and reuse.local is not None and reuse.local.event_coverage:
             reuse.release_contexts()
+            if getattr(self.store, "reclaim_change_consumer", False):
+                return
             reuse.local.record_added(self, record, source_group)
 
     def coverage_record_removed(self, record):
         reuse = self._reclaim_reuse
         if reuse is not None and reuse.local is not None and reuse.local.event_coverage:
             reuse.release_contexts()
+            if getattr(self.store, "reclaim_change_consumer", False):
+                return
             reuse.local.record_removed(self, record)
 
     def coverage_changed(self):
@@ -1253,10 +1257,15 @@ class FactorReclaimValueAdapter:
         cold_summary = reuse is not None and reuse.cold_summary
         local = reuse.local if track_local else None
         shadow_ledger = getattr(self.store, "change_shadow_ledger", None)
+        journal = getattr(self.store, "change_journal", None)
+        change_events, change_dropped = (), 0
+        if journal is not None and local is not None:
+            change_events, change_dropped = journal.take()
         if shadow_ledger is not None and local is not None:
             shadow_ledger.observe_before(local.groups, self.store.records.items())
         local_prepared = local is not None and local.prepare(
-            self, records, real_records, facts)
+            self, records, real_records, facts,
+            change_events=change_events, change_dropped=change_dropped)
         if not local_prepared:
             local = None
         live_geometry = self._geometry if local is not None and local.retain_geometry else {}
@@ -1415,10 +1424,15 @@ class FactorReclaimValueAdapter:
                             indexed[index].append(DemandCostRow(group, endpoint, suffix, count,
                                                                depth, second, source, covered,
                                                                fallback))
-        if shadow_ledger is not None:
+        if shadow_ledger is not None and journal is not None:
+            trailing_events, trailing_dropped = journal.take()
+            if trailing_events:
+                change_events = tuple(change_events) + trailing_events
+            change_dropped = trailing_dropped
             shadow_ledger.observe_after(
                 local.groups if local is not None else {},
-                self.store.change_journal,
+                change_events,
+                dropped=change_dropped,
                 fallback=not local_prepared,
             )
         if event_revision is not None and not event_scope.capture_input_unchanged(event_revision):
