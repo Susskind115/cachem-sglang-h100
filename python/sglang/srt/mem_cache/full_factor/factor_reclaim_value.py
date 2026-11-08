@@ -1091,11 +1091,14 @@ class FactorReclaimValueAdapter:
             elif ready_delta is not None:
                 live_hashes.update(ready_delta.receipt.hashes)
         matching_states = []
+        matched_pairs = []
         for position, identity in ready:
+            ready_pair = position, identity
             if (ready_delta is not None
-                    and position in ready_delta.unchanged_positions):
-                if position in ready_delta.unchanged_matches:
+                    and ready_pair in ready_delta.unchanged_pairs):
+                if ready_pair in ready_delta.inherited_matches:
                     matching_states.append(position)
+                    matched_pairs.append(ready_pair)
                 continue
             if not 0 < position <= len(prefix):
                 continue
@@ -1117,6 +1120,7 @@ class FactorReclaimValueAdapter:
                 self._stats["tree_fact_identity_cache_hits"] += 1
                 if identity == cached[1]:
                     matching_states.append(position)
+                    matched_pairs.append(ready_pair)
                 continue
             prefix_identity = (facts.prefix_identity(prefix, position)
                                if facts is not None else None)
@@ -1126,6 +1130,7 @@ class FactorReclaimValueAdapter:
                     live_hashes[key] = prefix, prefix_identity
                 if identity == prefix_identity:
                     matching_states.append(position)
+                    matched_pairs.append(ready_pair)
                 continue
             self._stats["tree_fact_identity_fallbacks"] += 1
             if cached is None or cached[0] is not prefix:
@@ -1146,6 +1151,7 @@ class FactorReclaimValueAdapter:
             live_hashes[key] = cached
             if identity == cached[1]:
                 matching_states.append(position)
+                matched_pairs.append(ready_pair)
         if lightweight_delta is not None and lightweight_delta["valid"]:
             hashes = {key: live_hashes[key]
                       for position, _ in tuple(ready)
@@ -1158,7 +1164,8 @@ class FactorReclaimValueAdapter:
         if (ready_reuse is not None
                 and getattr(self.store, "use_ready_position_reuse", False)):
             ready_reuse.remember(
-                self._stats, group, prefix, ready, matching_states, live_hashes)
+                self._stats, group, prefix, ready, matching_states,
+                matched_pairs, live_hashes)
         return matching_states
 
     def _capture(self, runtime, planner, epoch):
