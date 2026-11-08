@@ -38,7 +38,7 @@ class ReadyPositionReuse:
             return None
         live_hashes.update(receipt.hashes)
         stats["ready_position_reuses"] += 1
-        stats["ready_position_entries_reused"] += len(receipt.matching)
+        stats["ready_position_entries_reused"] += len(receipt.inventory)
         return list(receipt.matching)
 
     def remember(self, stats, group, prefix, ready, matching, live_hashes):
