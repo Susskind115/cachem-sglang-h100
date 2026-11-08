@@ -1076,30 +1076,14 @@ class FactorReclaimValueAdapter:
             if inherited is not None:
                 return inherited
         ready_reuse = getattr(self, "_ready_position_reuse", None)
-        ready_delta = None
         if (ready_reuse is not None
                 and getattr(self.store, "use_ready_position_reuse", False)):
-            ready_delta = ready_reuse.delta(
-                self._stats, group, prefix, ready)
-            if (ready_delta is not None and not ready_delta.changed
-                    and not ready_delta.removed):
-                live_hashes.update(ready_delta.receipt.hashes)
-                self._stats["ready_position_reuses"] += 1
-                self._stats["ready_position_entries_reused"] += len(
-                    ready_delta.receipt.inventory)
-                return list(ready_delta.receipt.matching)
-            elif ready_delta is not None:
-                live_hashes.update(ready_delta.receipt.hashes)
+            inherited = ready_reuse.positions(
+                self._stats, group, prefix, ready, live_hashes)
+            if inherited is not None:
+                return inherited
         matching_states = []
-        matched_pairs = []
         for position, identity in ready:
-            ready_pair = position, identity
-            if (ready_delta is not None
-                    and ready_pair in ready_delta.unchanged_pairs):
-                if ready_pair in ready_delta.inherited_matches:
-                    matching_states.append(position)
-                    matched_pairs.append(ready_pair)
-                continue
             if not 0 < position <= len(prefix):
                 continue
             key = group, position
@@ -1120,7 +1104,6 @@ class FactorReclaimValueAdapter:
                 self._stats["tree_fact_identity_cache_hits"] += 1
                 if identity == cached[1]:
                     matching_states.append(position)
-                    matched_pairs.append(ready_pair)
                 continue
             prefix_identity = (facts.prefix_identity(prefix, position)
                                if facts is not None else None)
@@ -1130,7 +1113,6 @@ class FactorReclaimValueAdapter:
                     live_hashes[key] = prefix, prefix_identity
                 if identity == prefix_identity:
                     matching_states.append(position)
-                    matched_pairs.append(ready_pair)
                 continue
             self._stats["tree_fact_identity_fallbacks"] += 1
             if cached is None or cached[0] is not prefix:
@@ -1151,7 +1133,6 @@ class FactorReclaimValueAdapter:
             live_hashes[key] = cached
             if identity == cached[1]:
                 matching_states.append(position)
-                matched_pairs.append(ready_pair)
         if lightweight_delta is not None and lightweight_delta["valid"]:
             hashes = {key: live_hashes[key]
                       for position, _ in tuple(ready)
@@ -1164,8 +1145,7 @@ class FactorReclaimValueAdapter:
         if (ready_reuse is not None
                 and getattr(self.store, "use_ready_position_reuse", False)):
             ready_reuse.remember(
-                self._stats, group, prefix, ready, matching_states,
-                matched_pairs, live_hashes)
+                self._stats, group, prefix, ready, matching_states, live_hashes)
         return matching_states
 
     def _capture(self, runtime, planner, epoch):
