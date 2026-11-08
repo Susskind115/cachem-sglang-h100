@@ -39,6 +39,7 @@ class TreeFullFactorCache(PagedFullFactorCache):
     default_reclaim_context = "reference"
     use_boundary_identity_reuse = False
     use_reclaim_snapshot_reuse = False
+    use_ready_position_reuse = False
     use_lightweight_withdraw_delta = False
     use_lightweight_split_publish = False
     use_event_coverage = False

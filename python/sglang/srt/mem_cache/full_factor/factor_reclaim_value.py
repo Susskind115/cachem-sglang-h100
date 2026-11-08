@@ -40,6 +40,7 @@ from sglang.srt.mem_cache.full_factor.reclaim_change_journal import (
     DemandGroupRemoved,
     DemandPrefixChanged,
 )
+from sglang.srt.mem_cache.full_factor.reclaim_ready_positions import ReadyPositionReuse
 
 
 def _identity(tokens):
@@ -327,6 +328,7 @@ class FactorReclaimValueAdapter:
         self._demand = None
         self._geometry = {}
         self._hashes = {}
+        self._ready_position_reuse = ReadyPositionReuse()
         self._validated_paths = {}
         self.use_reclaim_group_reuse = (type(self).use_reclaim_group_reuse
                                         if use_reclaim_group_reuse is None
@@ -415,6 +417,7 @@ class FactorReclaimValueAdapter:
         self._valuation_contexts.clear()
         self._geometry.clear()
         self._hashes.clear()
+        self._ready_position_reuse.clear()
         self._source_mapped_identity_groups.clear()
         self._validated_paths.clear()
         if self._reclaim_record_cache is not None:
@@ -1072,6 +1075,13 @@ class FactorReclaimValueAdapter:
             inherited = snapshot_scope.ready_positions(group, prefix, live_hashes)
             if inherited is not None:
                 return inherited
+        ready_reuse = getattr(self, "_ready_position_reuse", None)
+        if (ready_reuse is not None
+                and getattr(self.store, "use_ready_position_reuse", False)):
+            inherited = ready_reuse.positions(
+                self._stats, group, prefix, ready, live_hashes)
+            if inherited is not None:
+                return inherited
         matching_states = []
         for position, identity in ready:
             if not 0 < position <= len(prefix):
@@ -1132,6 +1142,10 @@ class FactorReclaimValueAdapter:
                                                              hashes)
         if snapshot_scope is not None:
             snapshot_scope.remember_positions(group, prefix, matching_states, live_hashes)
+        if (ready_reuse is not None
+                and getattr(self.store, "use_ready_position_reuse", False)):
+            ready_reuse.remember(
+                self._stats, group, prefix, ready, matching_states, live_hashes)
         return matching_states
 
     def _capture(self, runtime, planner, epoch):
