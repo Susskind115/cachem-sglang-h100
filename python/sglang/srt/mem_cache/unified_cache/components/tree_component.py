@@ -55,6 +55,15 @@ class ComponentData:
     session_ids: Optional[set[str]] = None
 
 
+@dataclasses.dataclass(frozen=True)
+class ComponentPeekBoundary:
+    """Component validity for a read-only prefix boundary."""
+
+    valid: bool
+    exact: bool
+    unsupported_reason: Optional[str] = None
+
+
 class EvictLayer(IntFlag):
     """Which storage layer(s) to evict.  Combinable via bitwise OR."""
 
@@ -352,6 +361,26 @@ class TreeComponent(ABC):
           when the contiguous window reaches swa_sliding_window_size.
         - Mamba: returns True iff the node has mamba component data."""
         ...
+
+    def peek_match_boundary(
+        self, child: UnifiedTreeNode, boundary: int, *, virtual_split: bool
+    ) -> ComponentPeekBoundary:
+        """Report whether a component is valid at a boundary without mutation."""
+        if virtual_split:
+            return ComponentPeekBoundary(
+                valid=False,
+                exact=False,
+                unsupported_reason=f"{self.component_type.name}-virtual-split",
+            )
+        valid = self.create_match_validator(match_device_only=True)(child)
+        component_data = child.component_data[self.component_type]
+        if not valid and component_data.host_value is not None:
+            return ComponentPeekBoundary(
+                valid=False,
+                exact=False,
+                unsupported_reason=f"{self.component_type.name}-host-backing",
+            )
+        return ComponentPeekBoundary(valid=valid, exact=True)
 
     def finalize_match_result_in_tree_core(
         self,

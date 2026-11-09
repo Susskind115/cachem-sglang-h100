@@ -32,6 +32,7 @@ from sglang.srt.mem_cache.unified_cache.cache_action import (
 )
 from sglang.srt.mem_cache.unified_cache.components.tree_component import (
     CacheTransferPhase,
+    ComponentPeekBoundary,
     ComponentType,
     EvictLayer,
     LRURefreshPhase,
@@ -279,6 +280,48 @@ class MambaComponent(TreeComponent):
         return lambda node: (
             has_device_state(node) or node.component_data[ct].host_value is not None
         )
+
+    def peek_match_boundary(
+        self, child: UnifiedTreeNode, boundary: int, *, virtual_split: bool
+    ) -> ComponentPeekBoundary:
+        """Whether a read-only Mamba boundary is valid and provably exact."""
+        cd = child.component_data[self.component_type]
+        if not virtual_split:
+            return super().peek_match_boundary(
+                child, boundary, virtual_split=False
+            )
+
+        runtime = getattr(
+            self.cache.req_to_token_pool, "_convreplay_runtime_manager", None
+        )
+        handled_metadata = {
+            _CONVREPLAY_LOGICAL_SPAN_KEY,
+            _CONVREPLAY_LOGICAL_SPAN_DEPENDENCIES_KEY,
+        }
+        if set(cd.metadata) - handled_metadata:
+            return ComponentPeekBoundary(
+                valid=False,
+                exact=False,
+                unsupported_reason="mamba-unhandled-split-metadata",
+            )
+        bindings = list(
+            cd.metadata.get(_CONVREPLAY_LOGICAL_SPAN_DEPENDENCIES_KEY, {}).values()
+        )
+        logical_span = cd.metadata.get(_CONVREPLAY_LOGICAL_SPAN_KEY)
+        if logical_span is not None:
+            bindings.append(logical_span)
+        if bindings and runtime is None:
+            return ComponentPeekBoundary(
+                valid=False,
+                exact=False,
+                unsupported_reason="mamba-runtime-unavailable",
+            )
+        valid = any(
+            binding.source < boundary <= binding.stop
+            and runtime.has_logical_span(binding, boundary)
+            for binding in bindings
+        )
+        return ComponentPeekBoundary(valid=valid, exact=True)
 
     def finalize_match_result_in_tree_core(
         self,

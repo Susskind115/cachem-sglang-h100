@@ -37,6 +37,8 @@ from sglang.srt.mem_cache.base_prefix_cache import (
     MatchPrefixParams,
     MatchResult,
     PrefixMatchEvidence,
+    PrefixPeekParams,
+    PrefixPeekResult,
 )
 from sglang.srt.mem_cache.hicache_storage import (
     PoolName,
@@ -675,6 +677,124 @@ class UnifiedTreeCore(UnifiedTreeCoreInterface):
             restore_accepted,
             evidence,
         )
+
+    def peek_prefix(self, params: PrefixPeekParams) -> PrefixPeekResult:
+        """Project match_prefix coverage without mutating the radix tree.
+
+        This path is for admission-time estimates. It deliberately does not
+        split a partially matched node, refresh LRU state, lock a component, or
+        materialize host/device indices.
+        """
+        if params.convreplay_restore_endpoint is not None:
+            return PrefixPeekResult(
+                device_match_length=0,
+                full_kv_hit_length=0,
+                host_hit_length=0,
+                restore_accepted=False,
+                evidence=PrefixMatchEvidence(0, "unsupported"),
+                exact=False,
+                unsupported_reason="restore-endpoint-peek",
+            )
+
+        key, _ = params.key.maybe_to_bigram_view(self.is_eagle)
+        key = key.page_aligned(self.page_size)
+        if len(key) == 0:
+            return PrefixPeekResult(
+                device_match_length=0,
+                full_kv_hit_length=0,
+                host_hit_length=0,
+                restore_accepted=False,
+                evidence=PrefixMatchEvidence(0, "page_boundary"),
+                exact=True,
+            )
+
+        node = self.root_node
+        matched_len = 0
+        traversal_len = 0
+        full_kv_hit_length = 0
+        exact = True
+        unsupported_reason = None
+        token_exact = self.page_size == 1 and not key.is_bigram
+        stop_reason = "tree_end"
+
+        def component_results(child, boundary, *, virtual_split):
+            nonlocal exact, unsupported_reason
+            results = tuple(
+                component.peek_match_boundary(
+                    child, boundary, virtual_split=virtual_split
+                )
+                for component in self.components
+            )
+            first_unsupported = next(
+                (result for result in results if not result.exact), None
+            )
+            if first_unsupported is not None:
+                exact = False
+                unsupported_reason = (
+                    first_unsupported.unsupported_reason or "component-peek"
+                )
+            return results
+
+        while len(key) > 0:
+            child = node.children.get(key.child_key(self.page_size))
+            if child is None:
+                stop_reason = (
+                    "token_divergence" if token_exact else "page_boundary"
+                )
+                break
+            if child.evicted and not child.backuped:
+                stop_reason = "evicted"
+                break
+            prefix_len = child.key.match(key, page_size=self.page_size)
+            if prefix_len == 0:
+                stop_reason = (
+                    "token_divergence" if token_exact else "page_boundary"
+                )
+                break
+            full_kv_hit_length += prefix_len
+            if prefix_len < len(child.key):
+                boundary = traversal_len + prefix_len
+                results = component_results(
+                    child, boundary, virtual_split=True
+                )
+                if all(result.valid for result in results):
+                    matched_len = boundary
+                stop_reason = (
+                    "query_limit"
+                    if prefix_len == len(key)
+                    else "token_divergence"
+                    if token_exact
+                    else "page_boundary"
+                )
+                break
+            results = component_results(
+                child, traversal_len + prefix_len, virtual_split=False
+            )
+            # A missing Mamba boundary does not stop the Full-KV walk: the
+            # authoritative matcher can continue to a deeper valid State.
+            if all(result.valid for result in results):
+                matched_len = traversal_len + prefix_len
+            traversal_len += prefix_len
+            node = child
+            key = key[prefix_len:]
+            if len(key):
+                stop_reason = "query_limit"
+            else:
+                stop_reason = "query_limit"
+
+        return PrefixPeekResult(
+            device_match_length=matched_len,
+            full_kv_hit_length=full_kv_hit_length,
+            host_hit_length=0,
+            restore_accepted=False,
+            evidence=PrefixMatchEvidence(full_kv_hit_length, stop_reason),
+            exact=exact,
+            unsupported_reason=unsupported_reason,
+        )
+
+    def peek_prefix_len(self, key: RadixKey) -> int:
+        """Compatibility wrapper for callers that only need coverage length."""
+        return self.peek_prefix(PrefixPeekParams(key=key)).device_match_length
 
     def _match_prefix_helper(
         self, key: RadixKey, *, restore_endpoint: Optional[int] = None

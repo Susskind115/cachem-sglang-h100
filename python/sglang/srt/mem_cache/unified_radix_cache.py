@@ -26,6 +26,9 @@ from sglang.srt.mem_cache.base_prefix_cache import (
     InsertResult,
     MatchPrefixParams,
     MatchResult,
+    PrefixMatchEvidence,
+    PrefixPeekParams,
+    PrefixPeekResult,
 )
 from sglang.srt.mem_cache.hicache_storage import (
     PoolHitPolicy,
@@ -472,6 +475,38 @@ class UnifiedRadixCache(BasePrefixCache):
         # Finalizers must not emit actions; the walk's were applied above.
         assert not result.cache_actions
         return result
+
+    def peek_prefix_len(self, key: RadixKey) -> int:
+        """Read-only prefix length used by admission-time estimators."""
+        peek = getattr(self.tree_core, "peek_prefix_len", None)
+        if peek is None:
+            return 0
+        return int(peek(key))
+
+    def peek_prefix(self, params: PrefixPeekParams) -> PrefixPeekResult:
+        """Return a read-only match projection without cache side effects."""
+        peek = getattr(self.tree_core, "peek_prefix", None)
+        if peek is None:
+            return PrefixPeekResult(
+                device_match_length=0,
+                full_kv_hit_length=0,
+                host_hit_length=0,
+                restore_accepted=False,
+                evidence=PrefixMatchEvidence(0, "unsupported"),
+                exact=False,
+                unsupported_reason="tree-core-peek-unavailable",
+            )
+        if self.enable_session_radix_cache:
+            return PrefixPeekResult(
+                device_match_length=0,
+                full_kv_hit_length=0,
+                host_hit_length=0,
+                restore_accepted=False,
+                evidence=PrefixMatchEvidence(0, "unsupported"),
+                exact=False,
+                unsupported_reason="session-radix-cache",
+            )
+        return peek(params)
 
     def register_convreplay_source_state(
         self, key: RadixKey, *, group: str, endpoint: int, generation: int,

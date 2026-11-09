@@ -58,6 +58,27 @@ class MatchPrefixParams:
 
 
 @dataclasses.dataclass(frozen=True)
+class PrefixPeekParams:
+    """Parameters for a side-effect-free prefix lookup."""
+
+    key: RadixKey
+    convreplay_restore_endpoint: Optional[int] = None
+
+
+@dataclasses.dataclass(frozen=True)
+class PrefixPeekResult:
+    """Read-only match projection used before admission commits resources."""
+
+    device_match_length: int
+    full_kv_hit_length: int
+    host_hit_length: int
+    restore_accepted: bool
+    evidence: PrefixMatchEvidence
+    exact: bool
+    unsupported_reason: Optional[str] = None
+
+
+@dataclasses.dataclass(frozen=True)
 class ConvReplayLogicalSpanBinding:
     """A tree-visible range backed by one source State and Factor chain."""
 

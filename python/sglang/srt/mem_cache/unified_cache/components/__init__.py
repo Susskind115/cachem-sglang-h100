@@ -5,6 +5,7 @@ from sglang.srt.mem_cache.unified_cache.components.tree_component import (
     _NUM_COMPONENT_TYPES,
     BASE_COMPONENT_TYPE,
     CacheTransferPhase,
+    ComponentPeekBoundary,
     ComponentData,
     ComponentType,
     EvictLayer,
@@ -19,6 +20,7 @@ from sglang.srt.mem_cache.unified_cache.components.tree_component import (
 __all__ = [
     "BASE_COMPONENT_TYPE",
     "ComponentData",
+    "ComponentPeekBoundary",
     "ComponentType",
     "EvictLayer",
     "FullComponent",

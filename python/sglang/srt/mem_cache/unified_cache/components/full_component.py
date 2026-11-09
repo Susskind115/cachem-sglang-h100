@@ -20,6 +20,7 @@ from sglang.srt.mem_cache.hicache_storage import (
 from sglang.srt.mem_cache.unified_cache.cache_action import FreeComponentDeviceSlot
 from sglang.srt.mem_cache.unified_cache.components.tree_component import (
     CacheTransferPhase,
+    ComponentPeekBoundary,
     ComponentType,
     EvictLayer,
     TreeComponent,
@@ -110,6 +111,20 @@ class FullComponent(TreeComponent):
         return lambda node: (
             node.component_data[self.component_type].value is not None or node.backuped
         )
+
+    def peek_match_boundary(
+        self, child: UnifiedTreeNode, boundary: int, *, virtual_split: bool
+    ) -> ComponentPeekBoundary:
+        component_data = child.component_data[self.component_type]
+        if component_data.value is not None:
+            return ComponentPeekBoundary(valid=True, exact=True)
+        if component_data.host_value is not None:
+            return ComponentPeekBoundary(
+                valid=False,
+                exact=False,
+                unsupported_reason="full-host-backing",
+            )
+        return ComponentPeekBoundary(valid=False, exact=True)
 
     def finalize_match_result_in_tree_core(
         self,
