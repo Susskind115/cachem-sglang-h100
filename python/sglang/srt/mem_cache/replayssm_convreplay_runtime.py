@@ -62,11 +62,14 @@ from sglang.srt.mem_cache.base_prefix_cache import (
     ConvReplayLogicalSpanBinding,
     ConvReplaySourceStateBinding,
     PrefixMatchEvidence,
+    PrefixPeekParams,
 )
 from sglang.srt.mem_cache.replayssm_prefix_runtime import (
     ReplaySSMCompatibilityKey,
     ReplaySSMPrefixStateBinding,
 )
+from sglang.srt.mem_cache.radix_cache import RadixKey
+from sglang.srt.environ import envs
 from sglang.srt.model_executor.gdn_convreplay_restore_graph import (
     ReplaySSMConvReplayRestoreGraphLibrary,
     canonical_convreplay_restore_lengths,
@@ -1320,6 +1323,95 @@ class ReplaySSMConvReplayRuntimeManager:
                 return True
 
         return False
+
+    def peek_prefill_coverage(self, request, tree_cache):
+        """Build a side-effect-free prefill estimate for admission policy."""
+        from sglang.srt.managers.schedule_batch import DeferixPrefillProbe
+
+        origin_ids = getattr(request, "origin_input_ids", None)
+        if origin_ids is None:
+            return None
+        full_ids = getattr(request, "full_untruncated_fill_ids", None)
+        output_ids = getattr(request, "output_ids", None)
+        if full_ids is not None and len(full_ids) >= len(origin_ids):
+            token_ids = full_ids
+            prompt_length = len(token_ids)
+        else:
+            token_ids = origin_ids + output_ids if output_ids else origin_ids
+            prompt_length = len(token_ids)
+        if prompt_length <= 0 or getattr(
+            request, "positional_embed_overrides", None
+        ) is not None:
+            return DeferixPrefillProbe(
+                prompt_length=prompt_length,
+                estimated_coverage=0,
+                estimated_extend=prompt_length,
+                group=None,
+                route_kind="miss",
+                inventory_generation=self._inventory_generation(),
+            )
+
+        key_limit = request._compute_max_prefix_len(prompt_length)
+        reprefill_tail = tree_cache.swa_reprefill_tail_tokens()
+        if reprefill_tail:
+            capped = max(0, prompt_length - reprefill_tail)
+            key_limit = capped if key_limit is None else min(key_limit, capped)
+
+        coverage = 0
+        peek_exact = True
+        unsupported_reason = None
+        if key_limit > 0 and not envs.SGLANG_RADIX_FORCE_MISS.get():
+            key = RadixKey(
+                token_ids=token_ids,
+                extra_key=request.extra_key,
+                limit=key_limit,
+            )
+            peek = getattr(tree_cache, "peek_prefix", None)
+            if peek is not None:
+                peek_result = peek(PrefixPeekParams(key=key))
+                coverage = peek_result.device_match_length
+                peek_exact = peek_result.exact
+                unsupported_reason = peek_result.unsupported_reason
+            else:
+                coverage = tree_cache.peek_prefix_len(key)
+                peek_exact = False
+                unsupported_reason = "structured-tree-peek-unavailable"
+            coverage = min(max(coverage, 0), key_limit)
+        elif envs.SGLANG_RADIX_FORCE_MISS.get():
+            # A forced miss is deterministic, but keep the explicit reason for
+            # shadow diagnostics.
+            unsupported_reason = "radix-force-miss"
+
+        custom = getattr(getattr(request, "sampling_params", None), "custom_params", None)
+        route_kind = "tree"
+        group = None
+        if isinstance(custom, dict):
+            endpoint = custom.get("convreplay_restore_endpoint")
+            if endpoint is not None:
+                endpoint = int(endpoint)
+                if 0 < endpoint <= key_limit and coverage >= endpoint:
+                    coverage = endpoint
+                    group = custom.get("convreplay_restore_group")
+                    route_kind = "restore"
+                else:
+                    route_kind = "invalid_restore"
+
+        return DeferixPrefillProbe(
+            prompt_length=prompt_length,
+            estimated_coverage=coverage,
+            estimated_extend=max(0, prompt_length - coverage),
+            group=str(group) if group is not None else None,
+            route_kind=route_kind,
+            inventory_generation=self._inventory_generation(),
+            exact=peek_exact,
+            unsupported_reason=unsupported_reason,
+        )
+
+    def _inventory_generation(self) -> int:
+        planner = getattr(self, "_online_planner", None)
+        if planner is not None:
+            return int(getattr(planner, "generation", 0))
+        return int(getattr(getattr(self, "_runtime_plan_catalog", None), "generation", 0))
 
     def planner_inventory(self, *, states_only: bool = False) -> dict[str, UnifiedRuntimeFamily]:
         """Copy CPU-owned registration metadata once per planning update.

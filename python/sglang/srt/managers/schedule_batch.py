@@ -141,6 +141,21 @@ INIT_INCREMENTAL_DETOKENIZATION_OFFSET = 5
 # This ensures pad_values don't overlap with valid text token IDs.
 MM_PAD_SHIFT_VALUE = 1_000_000
 
+
+@dataclasses.dataclass(frozen=True)
+class DeferixPrefillProbe:
+    """Read-only admission estimate; it owns no cache or runtime resource."""
+
+    prompt_length: int
+    estimated_coverage: int
+    estimated_extend: int
+    group: str | None
+    route_kind: str | None
+    inventory_generation: int
+    exact: bool = True
+    unsupported_reason: str | None = None
+
+
 logger = logging.getLogger(__name__)
 
 
@@ -1020,6 +1035,8 @@ class Req(ReqDllmMixin):
         self.swa_uuid_for_lock: Optional[int] = None
         # Whether the prefill-time SWA tree lock has been released early
         self.swa_prefix_lock_released: bool = False
+        # Policy-only estimate; admission clears it after each scheduling pass.
+        self.deferix_prefill_probe: DeferixPrefillProbe | None = None
         # per-component nodes this req skipped locking (e.g. mamba on the decode
         # hold, already COW'd), so their dec releases only what it took.
         self.skip_lock_node_ids: dict = {}

@@ -26,6 +26,11 @@ class DeferixConfig:
     reclaim_change_journal: bool = False
     reclaim_change_consumer: bool = False
     reclaim_selection: str = "bounded_cover"
+    prefill_batch_policy: str = "baseline"
+    prefill_tiny_extend_tokens: int = 256
+    prefill_fixed_batch_ms: float = 19.34
+    prefill_marginal_ms_per_token: float = 0.020292
+    prefill_split_min_saving_ms: float = 10.0
     profile: str = "selected-v1"
 
     def __post_init__(self):
@@ -49,6 +54,18 @@ class DeferixConfig:
             raise ValueError("Selected Deferix retains eligible candidate reuse and tail8")
         if self.reclaim_selection not in ("sequential", "satisfying", "bounded_cover"):
             raise ValueError("Unsupported Deferix reclaim selection")
+        if self.prefill_batch_policy not in ("baseline", "shadow", "split"):
+            raise ValueError("Unsupported Deferix prefill batch policy")
+        for value in (self.prefill_tiny_extend_tokens,):
+            if type(value) is not int or value <= 0:
+                raise ValueError("Deferix tiny prefill threshold must be positive")
+        for value in (
+            self.prefill_fixed_batch_ms,
+            self.prefill_marginal_ms_per_token,
+            self.prefill_split_min_saving_ms,
+        ):
+            if isinstance(value, bool) or not math.isfinite(value) or value < 0:
+                raise ValueError("Deferix prefill/install timing parameters must be finite and nonnegative")
         if self.local_state_cap != 4:
             raise ValueError("Selected Deferix retains the four-State local menu cap")
         for path in (self.recovery_cost_path, self.prefill_cost_path, self.chain_cost_path):

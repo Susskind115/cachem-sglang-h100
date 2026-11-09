@@ -241,6 +241,11 @@ from sglang.srt.managers.scheduler_components.output_streamer import (
 from sglang.srt.managers.scheduler_components.pool_stats_observer import (
     SchedulerPoolStatsObserver,
 )
+from sglang.srt.managers.scheduler_components.prefill_composition_policy import (
+    PrefillCompositionPolicy,
+    PrefillCompositionSettings,
+    log_prefill_composition_decision,
+)
 from sglang.srt.managers.scheduler_components.profiler_manager import (
     SchedulerProfilerManager,
 )
@@ -1488,6 +1493,23 @@ class Scheduler(
             self.schedule_low_priority_values_first,
         )
         self.prefill_delayer: Optional[PrefillDelayer] = None
+        self.prefill_composition_policy: Optional[PrefillCompositionPolicy] = None
+        convreplay_runtime = getattr(
+            self.req_to_token_pool, "_convreplay_runtime_manager", None
+        )
+        deferix_config = getattr(convreplay_runtime, "_deferix_config", None)
+        if deferix_config is not None:
+            self.prefill_composition_policy = PrefillCompositionPolicy(
+                PrefillCompositionSettings(
+                    mode=deferix_config.prefill_batch_policy,
+                    tiny_extend_tokens=deferix_config.prefill_tiny_extend_tokens,
+                    fixed_batch_ms=deferix_config.prefill_fixed_batch_ms,
+                    marginal_ms_per_token=(
+                        deferix_config.prefill_marginal_ms_per_token),
+                    min_split_saving_ms=(
+                        deferix_config.prefill_split_min_saving_ms),
+                )
+            )
         self.max_prefill_bs: float = 0.0
         if get_schedule().enable_prefill_delayer:
             if get_disagg().disaggregation_mode == "decode":
@@ -3506,6 +3528,7 @@ class Scheduler(
 
         # Get priority queue
         self.policy.calc_priority(self.waiting_queue, running_batch)
+        composition_queue: List[Req] = self.waiting_queue
 
         if TEST_RETRACT and running_bs > TEST_RETRACT_NO_PREFILL_BS:
             # If we are testing retraction and the running batch size exceeds
@@ -3547,6 +3570,7 @@ class Scheduler(
             waiting_queue_len=len(self.waiting_queue),
             prefill_tile_block_m=prefill_tile_block_m,
         )
+        composition_queue = self._prepare_prefill_composition_queue()
 
         if self.chunked_req is not None:
             self.chunked_req.init_next_round_input()
@@ -3567,9 +3591,9 @@ class Scheduler(
 
         mamba_allocator = getattr(self.req_to_token_pool, "mamba_allocator", None)
         if mamba_allocator is not None:
-            mamba_allocator.alloc_group_begin(len(self.waiting_queue))
+            mamba_allocator.alloc_group_begin(len(composition_queue))
         # Get requests from the waiting queue to a new prefill batch
-        for req in self.waiting_queue:
+        for req in composition_queue:
             if self.enable_lora and not self._can_schedule_lora_req(req, running_loras):
                 continue
 
@@ -3605,6 +3629,7 @@ class Scheduler(
                 has_chunked_req=(self.chunked_req is not None),
                 truncation_align_size=self.truncation_align_size,
             )
+            self._record_deferix_prefill_probe(req)
 
             if self.enable_lora:
                 running_loras.add(req.lora_id)
@@ -3649,6 +3674,8 @@ class Scheduler(
 
         if mamba_allocator is not None:
             mamba_allocator.alloc_group_end()
+
+        self._finish_deferix_prefill_probes()
 
         # Update waiting queue
         can_run_list: List[Req] = adder.can_run_list
@@ -3735,6 +3762,91 @@ class Scheduler(
             new_batch.decoding_reqs = None
 
         return new_batch, running_batch
+
+    def _prepare_prefill_composition_queue(self) -> List[Req]:
+        """Choose an admission queue before any request acquires resources."""
+        policy = self.prefill_composition_policy
+        if policy is None or policy.settings.mode == "baseline":
+            return self.waiting_queue
+        for request in self.waiting_queue:
+            request.deferix_prefill_probe = None
+        if self.chunked_req is not None:
+            return self.waiting_queue
+
+        token_budget = self.max_prefill_tokens
+        if self.chunked_prefill_size is not None:
+            token_budget = min(token_budget, self.chunked_prefill_size)
+        max_requests = get_schedule().prefill_max_requests
+        request_limit = (
+            len(self.waiting_queue)
+            if max_requests is None
+            else min(int(max_requests), len(self.waiting_queue))
+        )
+        runtime = getattr(
+            self.req_to_token_pool, "_convreplay_runtime_manager", None
+        )
+        peek = getattr(runtime, "peek_prefill_coverage", None)
+        if peek is None and self.ps.attn_tp_rank == 0:
+            logger.warning(
+                "Deferix prefill composition probe unavailable; using baseline queue"
+            )
+        candidates: List[Req] = []
+        for request in self.waiting_queue[:request_limit]:
+            probe = peek(request, self.tree_cache) if peek is not None else None
+            if probe is None:
+                # A missing probe must not silently turn split into a no-op.
+                return self.waiting_queue
+            request.deferix_prefill_probe = probe
+            candidates.append(request)
+
+        decision = policy.decide(
+            candidates,
+            token_budget=token_budget,
+            max_requests=request_limit,
+        )
+        if self.ps.attn_tp_rank == 0:
+            log_prefill_composition_decision(decision)
+        if decision.split:
+            return list(decision.selected_requests)
+        return self.waiting_queue
+
+    def _record_deferix_prefill_probe(self, req: Req) -> None:
+        policy = self.prefill_composition_policy
+        probe = req.deferix_prefill_probe
+        if (
+            policy is None
+            or policy.settings.mode != "shadow"
+            or probe is None
+            or req.extend_range is None
+        ):
+            return
+        actual = req.extend_range.length
+        tiny = policy.settings.tiny_extend_tokens
+        false_tiny = probe.estimated_extend <= tiny and actual > tiny
+        false_long = probe.estimated_extend > tiny and actual <= tiny
+        logger.info(
+            "Deferix prefill probe rid=%s route=%s generation=%d "
+            "prompt=%d estimated_coverage=%d estimated_extend=%d actual_extend=%d "
+            "exact=%s reason=%s false_tiny=%s false_long=%s",
+            req.rid,
+            probe.route_kind,
+            probe.inventory_generation,
+            probe.prompt_length,
+            probe.estimated_coverage,
+            probe.estimated_extend,
+            actual,
+            probe.exact,
+            probe.unsupported_reason,
+            false_tiny,
+            false_long,
+        )
+
+    def _finish_deferix_prefill_probes(self) -> None:
+        policy = self.prefill_composition_policy
+        if policy is None or policy.settings.mode == "baseline":
+            return
+        for request in self.waiting_queue:
+            request.deferix_prefill_probe = None
 
     def _can_schedule_lora_req(
         self, req: Req, running_loras: set[Optional[str]]
