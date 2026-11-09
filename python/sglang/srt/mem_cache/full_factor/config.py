@@ -31,6 +31,8 @@ class DeferixConfig:
     prefill_fixed_batch_ms: float = 19.34
     prefill_marginal_ms_per_token: float = 0.020292
     prefill_split_min_saving_ms: float = 10.0
+    accepted_plan_install: str = "async"
+    accepted_plan_sync_wait_ms: float = 50.0
     profile: str = "selected-v1"
 
     def __post_init__(self):
@@ -56,6 +58,8 @@ class DeferixConfig:
             raise ValueError("Unsupported Deferix reclaim selection")
         if self.prefill_batch_policy not in ("baseline", "shadow", "split"):
             raise ValueError("Unsupported Deferix prefill batch policy")
+        if self.accepted_plan_install not in ("async", "sync"):
+            raise ValueError("Unsupported Deferix accepted-plan install mode")
         for value in (self.prefill_tiny_extend_tokens,):
             if type(value) is not int or value <= 0:
                 raise ValueError("Deferix tiny prefill threshold must be positive")
@@ -63,6 +67,7 @@ class DeferixConfig:
             self.prefill_fixed_batch_ms,
             self.prefill_marginal_ms_per_token,
             self.prefill_split_min_saving_ms,
+            self.accepted_plan_sync_wait_ms,
         ):
             if isinstance(value, bool) or not math.isfinite(value) or value < 0:
                 raise ValueError("Deferix prefill/install timing parameters must be finite and nonnegative")

@@ -1593,6 +1593,76 @@ class ReplaySSMConvReplayRuntimeManager:
                         planner._async_observed-result["observed"], result["solve_ms"], result["cpu_ms"])
         planner.async_stats["main_ms"] += (time.perf_counter()-started)*1000
 
+    def wait_for_async_plan(self, revision, *, timeout_ms):
+        """Wait for the latest submitted async result before State capture."""
+        if not self._async_work:
+            return
+        started = time.perf_counter()
+        deadline = started + max(0.0, float(timeout_ms)) / 1000.0
+        packet = None
+        if self.model_runner.tp_group.rank_in_group == 0:
+            worker = self._async_worker
+            while worker is not None and time.perf_counter() < deadline:
+                remaining = max(0.0, deadline - time.perf_counter())
+                try:
+                    result = worker.results.get(timeout=remaining)
+                except Exception:
+                    break
+                worker.busy = False
+                worker._dispatch()
+                if "error" in result:
+                    packet = dict(result=result, active=False,
+                                  submitted=worker.submitted, replaced=worker.replaced)
+                    break
+                if int(result["revision"]) >= int(revision):
+                    packet = dict(
+                        result=result,
+                        active=worker.busy or worker.pending is not None,
+                        submitted=worker.submitted,
+                        replaced=worker.replaced,
+                    )
+                    break
+                logger.info(
+                    "ConvReplay sync install skipped stale revision=%d target=%d",
+                    result["revision"], revision,
+                )
+            if packet is None and worker is not None:
+                packet = dict(
+                    result=None,
+                    active=worker.busy or worker.pending is not None,
+                    submitted=worker.submitted,
+                    replaced=worker.replaced,
+                )
+        # Rank 0 owns the worker; broadcast keeps every TP rank on the same
+        # generation before State transition reservations are created.
+        packet = self.model_runner.tp_group.broadcast_object(packet)
+        self._async_work = bool(packet["active"])
+        planner = self._online_planner
+        planner.async_stats.update(
+            submitted=packet["submitted"], replaced=packet["replaced"])
+        result = packet["result"]
+        if result is None:
+            logger.info(
+                "ConvReplay sync install timeout target_revision=%d timeout_ms=%.3f",
+                revision, float(timeout_ms),
+            )
+            return
+        if "error" in result:
+            raise RuntimeError(result["error"])
+        if getattr(self, "_deferix_config", None) is not None:
+            from sglang.srt.mem_cache.full_factor.planner_runtime import validate_result
+
+            result = validate_result(self, result)
+        envelope = planner.accept_async(result)
+        if envelope is not None:
+            self._apply_online_envelope(envelope, planner_cpu_ms=0.0)
+        logger.info(
+            "ConvReplay sync accepted result revision=%d accepted=%s "
+            "target=%d waited_ms=%.3f solve_ms=%.3f",
+            result["revision"], envelope is not None, revision,
+            (time.perf_counter()-started)*1000, result["solve_ms"],
+        )
+
     def _plan_boundary_identities(self, group, tokens, boundaries):
         # Family prefixes are mutable. Prove the shared prefix once per plan,
         # rather than trusting family IDs or object identity across observations.

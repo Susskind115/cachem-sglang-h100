@@ -3676,6 +3676,8 @@ class Scheduler(
             mamba_allocator.alloc_group_end()
 
         self._finish_deferix_prefill_probes()
+        if adder.can_run_list:
+            self._maybe_install_accepted_plan_synchronously()
 
         # Update waiting queue
         can_run_list: List[Req] = adder.can_run_list
@@ -3762,6 +3764,24 @@ class Scheduler(
             new_batch.decoding_reqs = None
 
         return new_batch, running_batch
+
+    def _maybe_install_accepted_plan_synchronously(self) -> None:
+        runtime = getattr(
+            self.req_to_token_pool, "_convreplay_runtime_manager", None
+        )
+        config = getattr(runtime, "_deferix_config", None)
+        planner = getattr(runtime, "_online_planner", None)
+        if (
+            config is None
+            or config.accepted_plan_install != "sync"
+            or planner is None
+            or planner._async_revision <= planner._async_applied
+        ):
+            return
+        runtime.wait_for_async_plan(
+            planner._async_revision,
+            timeout_ms=config.accepted_plan_sync_wait_ms,
+        )
 
     def _prepare_prefill_composition_queue(self) -> List[Req]:
         """Choose an admission queue before any request acquires resources."""
