@@ -71,8 +71,8 @@ class DeferixConfig:
         ):
             if isinstance(value, bool) or not math.isfinite(value) or value < 0:
                 raise ValueError("Deferix prefill/install timing parameters must be finite and nonnegative")
-        if self.local_state_cap != 4:
-            raise ValueError("Selected Deferix retains the four-State local menu cap")
+        if self.local_state_cap not in (4, 8):
+            raise ValueError("Selected Deferix supports only the four- or eight-State local menu cap")
         for path in (self.recovery_cost_path, self.prefill_cost_path, self.chain_cost_path):
             if not isinstance(path, str) or not path:
                 raise ValueError("Deferix cost paths must be explicit")

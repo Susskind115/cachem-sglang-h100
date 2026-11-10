@@ -1,6 +1,6 @@
 """Explicit configuration and spawn-safe worker for the linear-hull planner."""
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 import traceback
 
 
@@ -18,6 +18,7 @@ class PlannerSettings:
     demand_strength: float = 4.0
     position_bins: int = 16
     length_bins: int = 4
+    local_state_cap: int = 4
 
 
 def create_solver(config, cost_path, settings):
@@ -32,6 +33,10 @@ def create_solver(config, cost_path, settings):
     )
     from sglang.srt.mem_cache.full_factor.linear_state_prior import LinearStatePriorConfig
 
+    config = replace(
+        config,
+        max_local_budget_state_equivalents=settings.local_state_cap,
+    )
     core = UnifiedValuePlanner(restore_table=RESTORE_CURVE, config=config)
     if core.config.enable_factors:
         raise ValueError("linear_hull formal arm requires online_state_only")
