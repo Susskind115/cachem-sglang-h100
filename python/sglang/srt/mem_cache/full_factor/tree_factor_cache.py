@@ -48,6 +48,14 @@ class TreeFullFactorCache(PagedFullFactorCache):
     def __init__(self, *args, value_adapter=None, reclaim_selection="sequential",
                  tail_reclaim=True, tail_reclaim_headroom_pages=8,
                  reclaim_context=None, **kwargs):
+        supported_selections = ("sequential", "satisfying", "bounded_cover", "tree_lru")
+        if reclaim_selection not in supported_selections:
+            raise ValueError("invalid reclaim selection")
+        if (reclaim_selection == "tree_lru"
+                and (reclaim_context not in (None, "reference") or tail_reclaim
+                     or tail_reclaim_headroom_pages != 0)):
+            raise ValueError(
+                "tree_lru requires reference context and no tail reclaim headroom")
         if reclaim_context is None:
             reclaim_context = self.default_reclaim_context
         candidate_modes = ("reuse_candidates", "reuse_candidates_short", "reuse_candidates_eligible")
@@ -83,8 +91,12 @@ class TreeFullFactorCache(PagedFullFactorCache):
             "execution_rejections", "page_count_mismatches",
         ), 0)
         self._dirty = True
+        self.tree_lru_reclaim = reclaim_selection == "tree_lru"
+        self.tree_lru_stats = dict.fromkeys((
+            "calls", "candidates", "selected", "zero_yield_selected", "scan_ms",
+        ), 0)
         self.candidates = CandidateTable(
-            selection_mode=reclaim_selection,
+            selection_mode="sequential" if self.tree_lru_reclaim else reclaim_selection,
             lookahead=16 if reclaim_selection == "bounded_cover" else 8,
             stable_order=reclaim_context in candidate_modes)
         self.value_adapter = value_adapter or FactorReclaimValueAdapter(self)
@@ -929,6 +941,8 @@ class TreeFullFactorCache(PagedFullFactorCache):
             raise
 
     def _select_reclaim_record_runtime(self, required_pages):
+        if self.tree_lru_reclaim:
+            return self._select_tree_lru_record()
         return tree_reclaim_policy.select_record(self, required_pages)
 
     def select_reclaim_records(self, required_pages):
@@ -944,7 +958,32 @@ class TreeFullFactorCache(PagedFullFactorCache):
             raise
 
     def _select_reclaim_records_runtime(self, required_pages):
+        if self.tree_lru_reclaim:
+            record = self._select_tree_lru_record()
+            return ((record, required_pages),) if record is not None else ()
         return tree_reclaim_policy.select_records(self, required_pages)
+
+    def _select_tree_lru_record(self):
+        started = time.perf_counter()
+        self.tree_lru_stats["calls"] += 1
+        candidates = [
+            record for record in self._node_records.values()
+            if record.valid and self._factor_leaf(record)
+            and self.pool.can_retire_shared(record.ref)
+        ]
+        selected = min(
+            candidates,
+            key=lambda record: (record.last_used, record.group),
+            default=None,
+        )
+        self.tree_lru_stats["candidates"] += len(candidates)
+        if selected is not None:
+            self.tree_lru_stats["selected"] += 1
+            self.tree_lru_stats["zero_yield_selected"] += (
+                self._reclaim_pages(selected) == 0
+            )
+        self.tree_lru_stats["scan_ms"] += (time.perf_counter() - started) * 1000
+        return selected
 
     def _install_reclaim_handoff(self, record, action, required_pages):
         """Prepare one action in a bounded cover without mutating ownership."""
@@ -1187,6 +1226,9 @@ class TreeFullFactorCache(PagedFullFactorCache):
         unused = used-sum(widths.values())
         return dict(self.stats, reclaim_strategy="tree_intervals", tree_intervals=dict(self.tree_stats),
                     reclaim_context=self.reclaim_context,
+                    reclaim_selection="tree_lru" if self.tree_lru_reclaim
+                                  else self.candidates.selection_mode,
+                    tree_lru=dict(self.tree_lru_stats),
                     reclaim_tree_facts=dict(self.reclaim_fact_stats),
                     **({"sglang.srt.mem_cache.full_factor.reclaim_static_facts": self._reclaim_static_facts.report()}
                        if self._reclaim_static_facts is not None else {}),
@@ -1195,7 +1237,6 @@ class TreeFullFactorCache(PagedFullFactorCache):
                     tail_reclaim_stats=dict(self.tail_stats),
                     tail_reclaim_reason=self.tail_reclaim_reason,
                     tail_reclaim_last_trim=self.tail_reclaim_last_trim,
-                    reclaim_selection=self.candidates.selection_mode,
                     restore_mode=self.restore_mode, eviction_policy="node_cost",
                     reuse_batch_restore=self.reuse_batch_restore,
                     direct_graphs=len(self.direct_library.graphs) if self.direct_library else 0,

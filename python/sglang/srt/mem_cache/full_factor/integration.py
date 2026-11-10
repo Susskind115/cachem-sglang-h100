@@ -43,7 +43,8 @@ def create_store(runtime, config):
         runtime, capacity=runtime._full_factor_token_capacity,
         max_batch_tokens=capture_mapping_capacity(runtime), restore_mode="direct",
         reuse_batch_restore=False, eviction_policy="lru", value_adapter=adapter,
-        reclaim_selection=config.reclaim_selection, tail_reclaim=True,
+        reclaim_selection=config.reclaim_selection,
+        tail_reclaim=config.reclaim_selection != "tree_lru",
         tail_reclaim_headroom_pages=config.tail_headroom_pages,
         reclaim_context=config.reclaim_context,
     )
