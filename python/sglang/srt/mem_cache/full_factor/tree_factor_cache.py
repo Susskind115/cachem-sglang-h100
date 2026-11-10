@@ -51,11 +51,11 @@ class TreeFullFactorCache(PagedFullFactorCache):
         supported_selections = ("sequential", "satisfying", "bounded_cover", "tree_lru")
         if reclaim_selection not in supported_selections:
             raise ValueError("invalid reclaim selection")
-        if (reclaim_selection == "tree_lru"
-                and (reclaim_context not in (None, "reference") or tail_reclaim
+        tree_lru_reclaim = reclaim_selection == "tree_lru"
+        if (tree_lru_reclaim
+                and (reclaim_context not in (None, "reference")
                      or tail_reclaim_headroom_pages != 0)):
-            raise ValueError(
-                "tree_lru requires reference context and no tail reclaim headroom")
+            raise ValueError("tree_lru requires reference context and no tail headroom")
         if reclaim_context is None:
             reclaim_context = self.default_reclaim_context
         candidate_modes = ("reuse_candidates", "reuse_candidates_short", "reuse_candidates_eligible")
@@ -78,7 +78,7 @@ class TreeFullFactorCache(PagedFullFactorCache):
         self._cost_version = 0
         self._clear_reclaim_selection()
         self._ownership_version = 0
-        self.tail_reclaim_enabled = bool(tail_reclaim)
+        self.tail_reclaim_enabled = not tree_lru_reclaim and bool(tail_reclaim)
         self.tail_reclaim_headroom_pages = tail_reclaim_headroom_pages
         self.tail_reclaim_reason = None
         self.tail_reclaim_last_trim = None
@@ -91,7 +91,7 @@ class TreeFullFactorCache(PagedFullFactorCache):
             "execution_rejections", "page_count_mismatches",
         ), 0)
         self._dirty = True
-        self.tree_lru_reclaim = reclaim_selection == "tree_lru"
+        self.tree_lru_reclaim = tree_lru_reclaim
         self.tree_lru_stats = dict.fromkeys((
             "calls", "candidates", "selected", "zero_yield_selected", "scan_ms",
         ), 0)
