@@ -14,6 +14,7 @@ import os
 import time
 
 from sglang.srt.mem_cache.full_factor.factor_reclaim_candidates import CandidateTable
+from sglang.srt.mem_cache.full_factor.factor_reclaim_candidates import ReclaimAction
 from sglang.srt.mem_cache.full_factor import tree_reclaim_policy
 from sglang.srt.mem_cache.full_factor.factor_reclaim_value import FactorReclaimValueAdapter
 from sglang.srt.mem_cache.full_factor.full_factor_cache import Record
@@ -48,14 +49,19 @@ class TreeFullFactorCache(PagedFullFactorCache):
     def __init__(self, *args, value_adapter=None, reclaim_selection="sequential",
                  tail_reclaim=True, tail_reclaim_headroom_pages=8,
                  reclaim_context=None, **kwargs):
-        supported_selections = ("sequential", "satisfying", "bounded_cover", "tree_lru")
+        supported_selections = (
+            "sequential", "satisfying", "bounded_cover", "tree_lru", "tree_lru_tail")
         if reclaim_selection not in supported_selections:
             raise ValueError("invalid reclaim selection")
         tree_lru_reclaim = reclaim_selection == "tree_lru"
+        tree_lru_tail_reclaim = reclaim_selection == "tree_lru_tail"
         if (tree_lru_reclaim
                 and (reclaim_context not in (None, "reference")
                      or tail_reclaim_headroom_pages != 0)):
             raise ValueError("tree_lru requires reference context and no tail headroom")
+        if (tree_lru_tail_reclaim
+                and (reclaim_context not in (None, "reference") or not tail_reclaim)):
+            raise ValueError("tree_lru_tail requires reference context and tail reclaim")
         if reclaim_context is None:
             reclaim_context = self.default_reclaim_context
         candidate_modes = ("reuse_candidates", "reuse_candidates_short", "reuse_candidates_eligible")
@@ -92,11 +98,14 @@ class TreeFullFactorCache(PagedFullFactorCache):
         ), 0)
         self._dirty = True
         self.tree_lru_reclaim = tree_lru_reclaim
+        self.tree_lru_tail_reclaim = tree_lru_tail_reclaim
         self.tree_lru_stats = dict.fromkeys((
             "calls", "candidates", "selected", "zero_yield_selected", "scan_ms",
         ), 0)
         self.candidates = CandidateTable(
-            selection_mode="sequential" if self.tree_lru_reclaim else reclaim_selection,
+            selection_mode=(
+                "sequential" if self.tree_lru_reclaim or self.tree_lru_tail_reclaim
+                else reclaim_selection),
             lookahead=16 if reclaim_selection == "bounded_cover" else 8,
             stable_order=reclaim_context in candidate_modes)
         self.value_adapter = value_adapter or FactorReclaimValueAdapter(self)
@@ -904,6 +913,8 @@ class TreeFullFactorCache(PagedFullFactorCache):
         self.tail_stats["fallback_" + reason] += 1
 
     def _select_tail(self, record, action, required_pages):
+        if self.tree_lru_tail_reclaim:
+            return self._select_tree_lru_tail(record, action, required_pages)
         return tree_reclaim_policy.select_tail(self, record, action, required_pages)
 
     def _clear_reclaim_selection(self):
@@ -941,8 +952,13 @@ class TreeFullFactorCache(PagedFullFactorCache):
             raise
 
     def _select_reclaim_record_runtime(self, required_pages):
-        if self.tree_lru_reclaim:
-            return self._select_tree_lru_record()
+        if self.tree_lru_reclaim or self.tree_lru_tail_reclaim:
+            self._clear_reclaim_selection()
+            self.tail_reclaim_reason = None
+            record = self._select_tree_lru_record()
+            if record is not None and self.tree_lru_tail_reclaim:
+                self._install_tree_lru_tail(record, required_pages)
+            return record
         return tree_reclaim_policy.select_record(self, required_pages)
 
     def select_reclaim_records(self, required_pages):
@@ -958,8 +974,12 @@ class TreeFullFactorCache(PagedFullFactorCache):
             raise
 
     def _select_reclaim_records_runtime(self, required_pages):
-        if self.tree_lru_reclaim:
+        if self.tree_lru_reclaim or self.tree_lru_tail_reclaim:
+            self._clear_reclaim_selection()
+            self.tail_reclaim_reason = None
             record = self._select_tree_lru_record()
+            if record is not None and self.tree_lru_tail_reclaim:
+                self._install_tree_lru_tail(record, required_pages)
             return ((record, required_pages),) if record is not None else ()
         return tree_reclaim_policy.select_records(self, required_pages)
 
@@ -984,6 +1004,46 @@ class TreeFullFactorCache(PagedFullFactorCache):
             )
         self.tree_lru_stats["scan_ms"] += (time.perf_counter() - started) * 1000
         return selected
+
+    def _install_tree_lru_tail(self, record, required_pages):
+        """Select one LRU leaf and trim only the smallest legal suffix."""
+        pages = self._reclaim_pages(record)
+        whole = ReclaimAction(
+            record.group, record.generation, 0, pages, 0.0,
+            self._cost_version, record.last_used)
+        self._install_reclaim_handoff(record, whole, required_pages)
+
+    def _select_tree_lru_tail(self, record, action, required_pages):
+        self.tail_stats["attempts"] += 1
+        tree = record.tree
+        can_split = getattr(tree, "can_split_node_for_maintenance", None)
+        split = getattr(tree, "split_node_for_maintenance", None)
+        if not callable(can_split) or not callable(split):
+            self._tail_fallback("capability")
+            return action
+        desired = min(required_pages + self.tail_reclaim_headroom_pages,
+                      action.expected_pages)
+        alignment = math.lcm(16, tree.page_size)
+        pages = 0
+        for offset in range(len(record.ref.pages) - 1, -1, -1):
+            page = record.ref.pages[offset]
+            pages += int(self.pool._cache_refs[page] == 1
+                         and self.pool._reader_refs[page] == 0)
+            keep = record.ref.source.token_length + offset * 16
+            if (record.span_start < keep < record.span_stop
+                    and keep % alignment == 0 and pages >= desired):
+                if not can_split(record.node_id, keep - record.span_start):
+                    self._tail_fallback("split_rejected")
+                    return action
+                self.tail_stats["selected"] += 1
+                self.tail_reclaim_reason = "selected"
+                self._selected_tail_request = (
+                    required_pages, desired, self.tail_reclaim_headroom_pages)
+                return ReclaimAction(
+                    record.group, record.generation, keep, pages, 0.0,
+                    action.value_version, record.last_used)
+        self._tail_fallback("geometry")
+        return action
 
     def _install_reclaim_handoff(self, record, action, required_pages):
         """Prepare one action in a bounded cover without mutating ownership."""
@@ -1226,8 +1286,10 @@ class TreeFullFactorCache(PagedFullFactorCache):
         unused = used-sum(widths.values())
         return dict(self.stats, reclaim_strategy="tree_intervals", tree_intervals=dict(self.tree_stats),
                     reclaim_context=self.reclaim_context,
-                    reclaim_selection="tree_lru" if self.tree_lru_reclaim
-                                  else self.candidates.selection_mode,
+                    reclaim_selection=(
+                        "tree_lru_tail" if self.tree_lru_tail_reclaim
+                        else "tree_lru" if self.tree_lru_reclaim
+                        else self.candidates.selection_mode),
                     tree_lru=dict(self.tree_lru_stats),
                     reclaim_tree_facts=dict(self.reclaim_fact_stats),
                     **({"sglang.srt.mem_cache.full_factor.reclaim_static_facts": self._reclaim_static_facts.report()}

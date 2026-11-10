@@ -52,11 +52,15 @@ class DeferixConfig:
         for value in (self.position_bins, self.length_bins, self.local_state_cap):
             if type(value) is not int or value <= 0:
                 raise ValueError("Deferix bins and local capacity must be positive integers")
-        if self.reclaim_selection not in ("sequential", "satisfying", "bounded_cover", "tree_lru"):
+        if self.reclaim_selection not in (
+            "sequential", "satisfying", "bounded_cover", "tree_lru", "tree_lru_tail"):
             raise ValueError("Unsupported Deferix reclaim selection")
         if self.reclaim_selection == "tree_lru":
             if self.reclaim_context != "reference" or self.tail_headroom_pages != 0:
                 raise ValueError("Tree-LRU reclaim requires the reference context without tail trimming")
+        elif self.reclaim_selection == "tree_lru_tail":
+            if self.reclaim_context != "reference" or self.tail_headroom_pages != 8:
+                raise ValueError("Tree-LRU tail reclaim requires the reference context and tail8")
         elif (self.reclaim_context != "reuse_candidates_eligible"
               or self.tail_headroom_pages != 8):
             raise ValueError("Selected Deferix retains eligible candidate reuse and tail8")
