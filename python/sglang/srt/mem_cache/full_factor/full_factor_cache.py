@@ -614,6 +614,10 @@ class FullFactorCache:
                     temporal, conv = runtime._states[route]
                     source_ref = ticket.ref
                     source_route = route
+            if source_route is not None:
+                touch = getattr(runtime, "_touch_natural_tree_state", None)
+                if touch is not None:
+                    touch(source_route)
             if source_ref is not None:
                 runtime.materialized_state_pool.acquire(source_ref)
                 readers.callback(

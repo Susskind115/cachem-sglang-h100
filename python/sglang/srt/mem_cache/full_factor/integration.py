@@ -82,8 +82,10 @@ def initialize_runtime(runtime):
     runtime._full_factor_store = store
     core = runtime._online_planner._unified_planner
     core.config = replace(core.config, max_local_budget_state_equivalents=config.local_state_cap)
-    runtime.candidate_maintenance = "lazy"
-    runtime.state_planner = "linear_hull"
+    runtime.state_planner = config.state_planner
+    runtime.candidate_maintenance = (
+        "natural_tree" if config.state_planner == "natural_tree" else "lazy"
+    )
     runtime.audited = False
     source = Path(__file__).with_name("group_rows_pre_rebind.py")
     current = source.with_name("reclaim_group_reuse.py")
@@ -94,6 +96,11 @@ def initialize_runtime(runtime):
         effective_source=str(source), effective_source_sha256=baseline_sha,
     )
     runtime._deferix_observer = None
+    if config.state_planner == "natural_tree":
+        from .natural_tree_state_planner import NaturalTreeStatePlanner
+
+        runtime._natural_tree_state_planner = NaturalTreeStatePlanner(
+            capacity=config.natural_state_capacity)
     if config.observation_output is not None:
         from .observation import DeferixObserver
 

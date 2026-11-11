@@ -19,6 +19,8 @@ class DeferixConfig:
     position_bins: int = 16
     length_bins: int = 4
     local_state_cap: int = 4
+    state_planner: str = "linear_hull"
+    natural_state_capacity: int = 64
     reclaim_context: str = "reuse_candidates_eligible"
     tail_headroom_pages: int = 8
     cold_strength: float = 1.0
@@ -55,6 +57,15 @@ class DeferixConfig:
         if self.reclaim_selection not in (
             "sequential", "satisfying", "bounded_cover", "tree_lru", "tree_lru_tail"):
             raise ValueError("Unsupported Deferix reclaim selection")
+        if self.state_planner not in ("linear_hull", "natural_tree"):
+            raise ValueError("Unsupported Deferix State planner")
+        if (
+            type(self.natural_state_capacity) is not int
+            or self.natural_state_capacity <= 0
+        ):
+            raise ValueError("Natural-tree State capacity must be a positive integer")
+        if self.state_planner == "natural_tree" and self.reclaim_selection != "tree_lru_tail":
+            raise ValueError("Natural-tree State planning requires tree-LRU tail Factor reclaim")
         if self.reclaim_selection == "tree_lru":
             if self.reclaim_context != "reference" or self.tail_headroom_pages != 0:
                 raise ValueError("Tree-LRU reclaim requires the reference context without tail trimming")
@@ -120,3 +131,10 @@ class DeferixConfig:
                 raise ValueError(f"Selected Deferix requires {key}={value!r}")
         if getattr(args, "convreplay_online_ab_cost_path", None) is None:
             raise ValueError("Selected Deferix requires the A/B calibration path")
+        if self.state_planner == "natural_tree":
+            materialized_capacity = int(args.convreplay_materialized_state_capacity)
+            shared_capacity = int(args.convreplay_full_factor_shared_budget)
+            if self.natural_state_capacity > min(materialized_capacity, shared_capacity):
+                raise ValueError(
+                    "Natural-tree State capacity exceeds the materialized shared budget"
+                )
