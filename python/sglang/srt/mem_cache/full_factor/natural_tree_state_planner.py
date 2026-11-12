@@ -56,6 +56,7 @@ class NaturalTreeStatePlanner:
             duplicate_candidates=0,
             resident_evictions=0,
             history_evictions=0,
+            physical_evictions=0,
             touches=0,
         )
 
@@ -99,6 +100,16 @@ class NaturalTreeStatePlanner:
             candidate.resident = True
             self._make_capacity()
         self.stats["touches"] += 1
+
+    def evict_resident(self, route: Route) -> dict[Route, object] | None:
+        candidate = self.history.get((str(route[0]), int(route[1])))
+        if candidate is None or not candidate.resident:
+            return None
+        candidate.resident = False
+        self.generation += 1
+        self.stats["physical_evictions"] += 1
+        self._make_history_capacity()
+        return self.desired()
 
     def desired(self) -> dict[Route, object]:
         return {

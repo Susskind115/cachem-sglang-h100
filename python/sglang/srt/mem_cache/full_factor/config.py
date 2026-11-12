@@ -28,7 +28,9 @@ class DeferixConfig:
     reclaim_change_journal: bool = False
     reclaim_change_consumer: bool = False
     reclaim_selection: str = "bounded_cover"
+    shared_lru_reclaim: bool = False
     prefill_batch_policy: str = "baseline"
+    prefill_batch_replay_path: str | None = None
     prefill_tiny_extend_tokens: int = 256
     prefill_fixed_batch_ms: float = 19.34
     prefill_marginal_ms_per_token: float = 0.020292
@@ -66,6 +68,10 @@ class DeferixConfig:
             raise ValueError("Natural-tree State capacity must be a positive integer")
         if self.state_planner == "natural_tree" and self.reclaim_selection != "tree_lru_tail":
             raise ValueError("Natural-tree State planning requires tree-LRU tail Factor reclaim")
+        if type(self.shared_lru_reclaim) is not bool:
+            raise ValueError("Shared-LRU reclaim must be boolean")
+        if self.shared_lru_reclaim and self.state_planner != "natural_tree":
+            raise ValueError("Shared-LRU reclaim requires natural-tree State planning")
         if self.reclaim_selection == "tree_lru":
             if self.reclaim_context != "reference" or self.tail_headroom_pages != 0:
                 raise ValueError("Tree-LRU reclaim requires the reference context without tail trimming")
@@ -75,8 +81,15 @@ class DeferixConfig:
         elif (self.reclaim_context != "reuse_candidates_eligible"
               or self.tail_headroom_pages != 8):
             raise ValueError("Selected Deferix retains eligible candidate reuse and tail8")
-        if self.prefill_batch_policy not in ("baseline", "shadow", "split"):
+        if self.prefill_batch_policy not in ("baseline", "shadow", "split", "replay"):
             raise ValueError("Unsupported Deferix prefill batch policy")
+        if self.prefill_batch_policy == "replay":
+            if not isinstance(self.prefill_batch_replay_path, str) or not self.prefill_batch_replay_path:
+                raise ValueError("Replay prefill composition requires a replay path")
+            if not Path(self.prefill_batch_replay_path).is_file():
+                raise ValueError("Replay prefill batch path does not exist")
+        elif self.prefill_batch_replay_path is not None:
+            raise ValueError("Prefill replay path requires replay mode")
         if self.accepted_plan_install not in ("async", "sync"):
             raise ValueError("Unsupported Deferix accepted-plan install mode")
         for value in (self.prefill_tiny_extend_tokens,):
@@ -100,7 +113,10 @@ class DeferixConfig:
     def load(cls, path):
         source = Path(path).resolve()
         data = json.loads(source.read_text())
-        for key in ("recovery_cost_path", "prefill_cost_path", "chain_cost_path", "observation_output"):
+        for key in (
+            "recovery_cost_path", "prefill_cost_path", "chain_cost_path",
+            "observation_output", "prefill_batch_replay_path",
+        ):
             if data.get(key) is not None:
                 value = Path(data[key])
                 data[key] = str(value if value.is_absolute() else source.parent / value)

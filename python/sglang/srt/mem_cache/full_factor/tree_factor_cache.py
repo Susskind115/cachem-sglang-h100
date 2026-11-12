@@ -455,6 +455,14 @@ class TreeFullFactorCache(PagedFullFactorCache):
                       *, source_record=None, emit_change=True):
         self.serial += 1
         group = f"fullfactor-node-{node.id}-{self.serial}"
+        publish_shared_lru = getattr(
+            self.runtime, "_publish_shared_lru_factor", None)
+        copy_shared_lru = getattr(
+            self.runtime, "_copy_shared_lru_factor", None)
+        if age is None and callable(publish_shared_lru):
+            publish_shared_lru(group)
+        elif source_record is not None and callable(copy_shared_lru):
+            copy_shared_lru(source_record.group, group)
         record = Record(group, self._record_prefix(tokens, stop), range(stop), self.serial, valid=True)
         if (self.use_native_prefix_invariants and type(source_record) is Record
                 and source_record.tokens is tokens
@@ -642,6 +650,10 @@ class TreeFullFactorCache(PagedFullFactorCache):
         self._clock += 1
         for segment in chain:
             segment.last_used = self._clock
+        touch_shared_lru = getattr(
+            self.runtime, "_touch_shared_lru_factors", None)
+        if callable(touch_shared_lru):
+            touch_shared_lru(segment.group for segment in chain)
         self._dirty = True
         return True
 
@@ -991,11 +1003,19 @@ class TreeFullFactorCache(PagedFullFactorCache):
             if record.valid and self._factor_leaf(record)
             and self.pool.can_retire_shared(record.ref)
         ]
-        selected = min(
-            candidates,
-            key=lambda record: (record.last_used, record.group),
-            default=None,
-        )
+        def recency(record):
+            config = getattr(self.runtime, "_deferix_config", None)
+            ticks = getattr(self.runtime, "_factor_shared_lru_ticks", None)
+            if (
+                config is not None
+                and getattr(config, "shared_lru_reclaim", False)
+                and ticks is not None
+                and record.group in ticks
+            ):
+                return ticks[record.group], record.group
+            return record.last_used, record.group
+
+        selected = min(candidates, key=recency, default=None)
         self.tree_lru_stats["candidates"] += len(candidates)
         if selected is not None:
             self.tree_lru_stats["selected"] += 1

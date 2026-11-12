@@ -1502,6 +1502,7 @@ class Scheduler(
             self.prefill_composition_policy = PrefillCompositionPolicy(
                 PrefillCompositionSettings(
                     mode=deferix_config.prefill_batch_policy,
+                    replay_path=deferix_config.prefill_batch_replay_path,
                     tiny_extend_tokens=deferix_config.prefill_tiny_extend_tokens,
                     fixed_batch_ms=deferix_config.prefill_fixed_batch_ms,
                     marginal_ms_per_token=(
@@ -3790,6 +3791,25 @@ class Scheduler(
             return self.waiting_queue
         for request in self.waiting_queue:
             request.deferix_prefill_probe = None
+
+        if policy.settings.mode == "replay":
+            token_budget = self.max_prefill_tokens
+            if self.chunked_prefill_size is not None:
+                token_budget = min(token_budget, self.chunked_prefill_size)
+            satisfied_rids = (
+                (self.chunked_req.rid,) if self.chunked_req is not None else ())
+            decision = policy.decide(
+                self.waiting_queue,
+                token_budget=token_budget,
+                max_requests=None,
+                satisfied_rids=satisfied_rids,
+            )
+            if self.ps.attn_tp_rank == 0:
+                log_prefill_composition_decision(decision)
+            if decision.replay:
+                return list(decision.selected_requests) if decision.replay_ready else []
+            return list(decision.selected_requests)
+
         if self.chunked_req is not None:
             return self.waiting_queue
 

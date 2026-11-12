@@ -498,6 +498,7 @@ class ReplaySSMConvReplayRuntimeManager:
                 self._tree_registered_state_routes.add(key)
                 if ticket is not None:
                     self._state_tree_caches[ticket.route] = tree_cache
+                    self._publish_shared_lru_state(ticket.route)
                     transition.publish(ticket)
                 logger.info(
                     "ConvReplay tree physical State registered group=%s "
@@ -569,6 +570,9 @@ class ReplaySSMConvReplayRuntimeManager:
         self._full_factor_shared_budget = 0
         self._full_factor_space_reclaimer = None
         self._natural_tree_state_planner = None
+        self._shared_lru_tick = 0
+        self._state_shared_lru_ticks = {}
+        self._factor_shared_lru_ticks = {}
         self.hot_arena = None
         self.conv_window_pool = None
         self.install_graph_state = None
@@ -1671,7 +1675,99 @@ class ReplaySSMConvReplayRuntimeManager:
     def _touch_natural_tree_state(self, route) -> None:
         planner = getattr(self, "_natural_tree_state_planner", None)
         if planner is not None:
+            self._shared_lru_tick += 1
+            self._state_shared_lru_ticks[tuple(route)] = self._shared_lru_tick
             planner.touch(route)
+
+    def _publish_shared_lru_state(self, route) -> None:
+        if (
+            getattr(self, "_deferix_config", None) is None
+            or self._deferix_config.state_planner != "natural_tree"
+        ):
+            return
+        self._shared_lru_tick += 1
+        self._state_shared_lru_ticks[tuple(route)] = self._shared_lru_tick
+
+    def _publish_shared_lru_factor(self, group) -> None:
+        if (
+            getattr(self, "_deferix_config", None) is None
+            or self._deferix_config.state_planner != "natural_tree"
+        ):
+            return
+        self._shared_lru_tick += 1
+        self._factor_shared_lru_ticks[str(group)] = self._shared_lru_tick
+
+    def _copy_shared_lru_factor(self, source_group, target_group) -> None:
+        tick = self._factor_shared_lru_ticks.get(str(source_group))
+        if tick is not None:
+            self._factor_shared_lru_ticks[str(target_group)] = tick
+
+    def _touch_shared_lru_factors(self, groups) -> None:
+        if (
+            getattr(self, "_deferix_config", None) is None
+            or self._deferix_config.state_planner != "natural_tree"
+        ):
+            return
+        self._shared_lru_tick += 1
+        tick = self._shared_lru_tick
+        for group in groups:
+            self._factor_shared_lru_ticks[str(group)] = tick
+
+    def _shared_lru_state_candidate(self):
+        transition = self._state_transition
+        pool = getattr(self, "materialized_state_pool", None)
+        if transition is None or pool is None:
+            return None
+        candidates = []
+        for route, ticket in transition.entries.items():
+            tick = self._state_shared_lru_ticks.get(tuple(route))
+            if (
+                tick is not None
+                and ticket.phase == "ready"
+                and pool.ref_counts(ticket.ref)[1] == 0
+                and transition.can_release(ticket)
+            ):
+                candidates.append((tick, route[0], route[1]))
+        return min(candidates, default=None)
+
+    def _shared_lru_factor_candidate(self, cache):
+        candidates = []
+        for record in cache._node_records.values():
+            tick = self._factor_shared_lru_ticks.get(record.group)
+            if (
+                tick is not None
+                and record.valid
+                and cache._factor_leaf(record)
+                and cache.pool.can_retire_shared(record.ref)
+            ):
+                candidates.append((
+                    tick, record.group, record.span_start, record.span_stop,
+                ))
+        return min(candidates, key=lambda item: (item[0], item[1]), default=None)
+
+    def _log_shared_lru_reclaim_shadow(self, cache, required_pages):
+        state = self._shared_lru_state_candidate()
+        factor = self._shared_lru_factor_candidate(cache)
+        if state is None and factor is None:
+            return
+        unified = min(
+            (item for item in (
+                ("state", state[0], state) if state is not None else None,
+                ("factor", factor[0], factor) if factor is not None else None,
+            ) if item is not None),
+            key=lambda item: (item[1], item[0]),
+        )
+        logger.info(
+            "ConvReplay shared-LRU shadow required_pages=%d state=%s factor=%s "
+            "unified=%s tick=%d",
+            required_pages,
+            ("group=%s endpoint=%d tick=%d" % (state[1], state[2], state[0]))
+            if state is not None else "none",
+            ("group=%s span=%d..%d tick=%d" % (
+                factor[1], factor[2], factor[3], factor[0]))
+            if factor is not None else "none",
+            unified[0], unified[1],
+        )
 
     def poll_async_plan(self):
         if not self._async_work:
@@ -2005,12 +2101,42 @@ class ReplaySSMConvReplayRuntimeManager:
             native.detach(ticket)
 
     def _reclaim_state_capacity(self):
+        if (
+            getattr(self, "_deferix_config", None) is not None
+            and self._deferix_config.state_planner == "natural_tree"
+            and self._deferix_config.shared_lru_reclaim
+            and self._reclaim_shared_lru_state()
+        ):
+            return
         if getattr(self, "_full_factor_shared_budget", 0):
             reclaim = getattr(self, "_full_factor_space_reclaimer", None)
             if reclaim is not None:
                 reclaim()
         elif self._factor_transition:
             self._factor_transition.settle(pressure=True)
+
+    def _reclaim_shared_lru_state(self) -> bool:
+        planner = getattr(self, "_natural_tree_state_planner", None)
+        state = self._shared_lru_state_candidate()
+        factor = self._shared_lru_factor_candidate(self._full_factor_store)
+        if planner is None or state is None:
+            return False
+        if factor is not None and factor[0] <= state[0]:
+            return False
+        route = state[1], state[2]
+        transition = self._state_transition
+        ticket = transition.entries.get(route)
+        if ticket is None:
+            return False
+        desired = planner.evict_resident(route)
+        if desired is None:
+            return False
+        transition.update(planner.generation, desired)
+        if transition.entries.get(route) is ticket:
+            transition.retire(ticket)
+        self._state_shared_lru_ticks.pop(route, None)
+        shared_storage = getattr(self, "shared_storage", None)
+        return shared_storage is None or shared_storage.state_available_slots() > 0
 
     def _factor_resource_units(self):
         pool = getattr(self, "shared_factor_pool", None)

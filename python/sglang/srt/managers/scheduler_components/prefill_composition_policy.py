@@ -1,16 +1,22 @@
 """Cost-aware composition policy for heterogeneous prefill batches."""
 
 from dataclasses import dataclass
+import json
 import logging
+from pathlib import Path
+import re
 from typing import Optional, Sequence
 
 
 logger = logging.getLogger(__name__)
 
+LIFE_STATE_RID = re.compile(r"life_state_\d+")
+
 
 @dataclass(frozen=True)
 class PrefillCompositionSettings:
     mode: str = "baseline"
+    replay_path: str | None = None
     tiny_extend_tokens: int = 256
     fixed_batch_ms: float = 19.34
     marginal_ms_per_token: float = 0.020292
@@ -21,6 +27,11 @@ class PrefillCompositionSettings:
 class PrefillCompositionDecision:
     selected_requests: tuple[object, ...]
     split: bool = False
+    replay: bool = False
+    replay_ready: bool = False
+    replay_sequence: int | None = None
+    replay_rids: tuple[str, ...] = ()
+    replay_missing_rids: tuple[str, ...] = ()
     would_split: bool = False
     tiny_count: int = 0
     other_count: int = 0
@@ -35,6 +46,11 @@ class PrefillCompositionPolicy:
 
     def __init__(self, settings: PrefillCompositionSettings):
         self.settings = settings
+        self._replay_batches: tuple[tuple[str, ...], ...] = ()
+        self._replay_cursor = 0
+        self._replay_seen: set[str] = set()
+        if settings.mode == "replay":
+            self._load_replay(settings.replay_path)
 
     @staticmethod
     def _predicted_extend_tokens(request) -> int:
@@ -58,15 +74,39 @@ class PrefillCompositionPolicy:
         prefix_length = len(prefix) if prefix is not None else 0
         return max(0, full_length - prefix_length)
 
+    def _load_replay(self, path):
+        document = json.loads(Path(path).read_text())
+        if document.get("schema") != 1:
+            raise ValueError("Unsupported prefill batch replay schema")
+        batches = document.get("batches")
+        if not isinstance(batches, list) or not batches:
+            raise ValueError("Prefill batch replay is empty")
+        normalized = []
+        for batch in batches:
+            rids = batch.get("rids") if isinstance(batch, dict) else None
+            if (
+                not isinstance(rids, list)
+                or not rids
+                or any(type(rid) is not str for rid in rids)
+                or len(set(rids)) != len(rids)
+            ):
+                raise ValueError("Prefill batch replay contains an invalid batch")
+            normalized.append(tuple(rids))
+        self._replay_batches = tuple(normalized)
+
     def decide(
         self,
         waiting_queue: Sequence[object],
         *,
         token_budget: int,
         max_requests: Optional[int],
+        satisfied_rids: Sequence[str] = (),
     ) -> PrefillCompositionDecision:
         if self.settings.mode == "baseline":
             return PrefillCompositionDecision(tuple(waiting_queue))
+        if self.settings.mode == "replay":
+            return self._decide_replay(
+                waiting_queue, satisfied_rids=satisfied_rids)
 
         window: list[object] = []
         extends: list[int] = []
@@ -125,8 +165,59 @@ class PrefillCompositionPolicy:
             inexact_count=inexact_count,
         )
 
+    def _decide_replay(self, waiting_queue, *, satisfied_rids):
+        waiting_by_rid = {str(request.rid): request for request in waiting_queue}
+        satisfied = {str(rid) for rid in satisfied_rids}
+        has_life_work = any(
+            LIFE_STATE_RID.fullmatch(rid)
+            for rid in (*waiting_by_rid, *satisfied)
+        )
+        if not has_life_work:
+            return PrefillCompositionDecision(tuple(waiting_queue))
+        if self._replay_cursor >= len(self._replay_batches):
+            raise RuntimeError("Prefill batch replay exhausted before workload completion")
+        sequence = self._replay_cursor
+        target = self._replay_batches[sequence]
+        missing = tuple(
+            rid for rid in target
+            if rid not in self._replay_seen
+            and rid not in waiting_by_rid and rid not in satisfied
+        )
+        if missing:
+            return PrefillCompositionDecision(
+                selected_requests=(),
+                replay=True,
+                replay_ready=False,
+                replay_sequence=sequence,
+                replay_rids=target,
+                replay_missing_rids=missing,
+            )
+        selected = tuple(
+            waiting_by_rid[rid] for rid in target if rid in waiting_by_rid
+        )
+        self._replay_cursor += 1
+        self._replay_seen.update(target)
+        return PrefillCompositionDecision(
+            selected_requests=selected,
+            replay=True,
+            replay_ready=True,
+            replay_sequence=sequence,
+            replay_rids=target,
+        )
+
 
 def log_prefill_composition_decision(decision: PrefillCompositionDecision) -> None:
+    if decision.replay:
+        logger.info(
+            "Deferix prefill replay decision ready=%s sequence=%s rids=%s "
+            "missing=%s selected=%s",
+            decision.replay_ready,
+            decision.replay_sequence,
+            list(decision.replay_rids),
+            list(decision.replay_missing_rids),
+            [getattr(request, "rid", None) for request in decision.selected_requests],
+        )
+        return
     if decision.split or decision.would_split or (
         decision.cost_eligible and decision.inexact_count
     ):

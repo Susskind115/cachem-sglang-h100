@@ -273,6 +273,10 @@ class PagedFullFactorCache(FullFactorCache):
             self.stats["reclaim_scopes"] += 1
             for _ in range(attempts):
                 selection_started = time.perf_counter()
+                log_shared_lru = getattr(
+                    self.runtime, "_log_shared_lru_reclaim_shadow", None)
+                if callable(log_shared_lru):
+                    log_shared_lru(self, required_pages)
                 selected = self.select_reclaim_records(required_pages)
                 if not selected:
                     self.stats["reclaim_ms"] += (
