@@ -189,6 +189,7 @@ class NaturalTreeStatePlanner:
             old.last_used = self.serial
             old.resident = True
             self.history[new_route] = old
+            self.last_route = new_route
         self._make_capacity()
         self._make_history_capacity()
         return True
