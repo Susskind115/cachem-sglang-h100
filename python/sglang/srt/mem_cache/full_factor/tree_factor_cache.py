@@ -654,12 +654,7 @@ class TreeFullFactorCache(PagedFullFactorCache):
         self.leases[rid] = view
         if previous is not None:
             self._release_record(previous)
-        self._clock += 1
-        for segment in chain:
-            segment.last_used = self._clock
-            segment.factor_uses = self._factor_uses(segment) + 1
-            segment.factor_uses_epoch = self._lfu_epoch
-        self._advance_lfu_epoch()
+        self._touch_chain(chain)
         touch_shared_lru = getattr(
             self.runtime, "_touch_shared_lru_factors", None)
         if callable(touch_shared_lru):
@@ -1038,6 +1033,15 @@ class TreeFullFactorCache(PagedFullFactorCache):
             )
         self.tree_lru_stats["scan_ms"] += (time.perf_counter() - started) * 1000
         return selected
+
+    def _touch_chain(self, chain):
+        """One lease of ``chain``: refresh recency and count a Factor LFU use."""
+        self._clock += 1
+        for segment in chain:
+            segment.last_used = self._clock
+            segment.factor_uses = self._factor_uses(segment) + 1
+            segment.factor_uses_epoch = self._lfu_epoch
+        self._advance_lfu_epoch()
 
     def _factor_lfu_config(self):
         """The Deferix config when Factor eviction is LFU, else None."""

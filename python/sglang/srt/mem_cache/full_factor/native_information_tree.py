@@ -59,9 +59,7 @@ class NativeInformationTreeMixin:
         self.leases[rid] = view
         if previous is not None:
             self._release_record(previous)
-        self._clock += 1
-        for segment in chain:
-            segment.last_used = self._clock
+        self._touch_chain(chain)
         self._dirty = True
         self.information_stats["chain_second_paths_avoided"] += 1
         return True
