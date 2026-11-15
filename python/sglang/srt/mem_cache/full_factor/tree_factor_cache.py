@@ -657,6 +657,7 @@ class TreeFullFactorCache(PagedFullFactorCache):
         if previous is not None:
             self._release_record(previous)
         self._touch_chain(chain)
+        self._log_lease(rid=rid, endpoint=endpoint, chain=chain, rematch=previous is not None)
         touch_shared_lru = getattr(
             self.runtime, "_touch_shared_lru_factors", None)
         if callable(touch_shared_lru):
@@ -1044,6 +1045,16 @@ class TreeFullFactorCache(PagedFullFactorCache):
             segment.factor_uses = self._factor_uses(segment) + 1
             segment.factor_uses_epoch = self._lfu_epoch
         self._advance_lfu_epoch()
+
+    def _log_lease(self, *, rid, endpoint, chain, rematch):
+        """factor_lease_log: one line per lease with the touched chain."""
+        config = getattr(self.runtime, "_deferix_config", None)
+        if config is None or not config.factor_lease_log:
+            return
+        logger.info(
+            "Deferix Factor lease rid=%s endpoint=%d rematch=%d clock=%d chain=%s",
+            rid, endpoint, rematch, self._clock,
+            ",".join(f"{s.span_start}-{s.span_stop}:{self._factor_uses(s)}" for s in chain))
 
     def _factor_lfu_config(self):
         """The Deferix config when Factor eviction is LFU, else None."""

@@ -26,6 +26,7 @@ class DeferixConfig:
     factor_eviction: str = "lru"
     factor_lfu_halving_restores: int = 1024
     factor_reclaim_log: bool = False
+    factor_lease_log: bool = False
     reclaim_context: str = "reuse_candidates_eligible"
     tail_headroom_pages: int = 8
     cold_strength: float = 1.0
@@ -51,6 +52,8 @@ class DeferixConfig:
             raise ValueError("Reclaim change journal must be boolean")
         if type(self.factor_reclaim_log) is not bool:
             raise ValueError("Factor reclaim log must be boolean")
+        if type(self.factor_lease_log) is not bool:
+            raise ValueError("Factor lease log must be boolean")
         if type(self.reclaim_change_consumer) is not bool:
             raise ValueError("Reclaim change consumer must be boolean")
         if self.profile != "selected-v1":

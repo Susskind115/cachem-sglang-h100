@@ -60,6 +60,7 @@ class NativeInformationTreeMixin:
         if previous is not None:
             self._release_record(previous)
         self._touch_chain(chain)
+        self._log_lease(rid=rid, endpoint=endpoint, chain=chain, rematch=previous is not None)
         self._dirty = True
         self.information_stats["chain_second_paths_avoided"] += 1
         return True
