@@ -22,6 +22,8 @@ class DeferixConfig:
     state_planner: str = "linear_hull"
     natural_state_capacity: int = 64
     tree_node_promote: bool = False
+    factor_eviction: str = "lru"
+    factor_lfu_halving_restores: int = 1024
     reclaim_context: str = "reuse_candidates_eligible"
     tail_headroom_pages: int = 8
     cold_strength: float = 1.0
@@ -73,10 +75,19 @@ class DeferixConfig:
             raise ValueError("Tree-node promotion must be boolean")
         if self.tree_node_promote and self.state_planner != "tree_node":
             raise ValueError("Tree-node promotion requires tree-node State planning")
+        if self.factor_eviction not in ("lru", "lfu"):
+            raise ValueError("Unsupported Factor eviction order")
+        if self.factor_eviction == "lfu" and self.reclaim_selection != "tree_lru_tail":
+            raise ValueError("Factor LFU requires tree-LRU tail Factor reclaim")
+        if (type(self.factor_lfu_halving_restores) is not int
+                or self.factor_lfu_halving_restores <= 0):
+            raise ValueError("Factor LFU halving interval must be a positive integer")
         if type(self.shared_lru_reclaim) is not bool:
             raise ValueError("Shared-LRU reclaim must be boolean")
         if self.shared_lru_reclaim and self.state_planner != "natural_tree":
             raise ValueError("Shared-LRU reclaim requires natural-tree State planning")
+        if self.shared_lru_reclaim and self.factor_eviction != "lru":
+            raise ValueError("Shared-LRU reclaim orders Factors by its own ticks")
         if self.reclaim_selection == "tree_lru":
             if self.reclaim_context != "reference" or self.tail_headroom_pages != 0:
                 raise ValueError("Tree-LRU reclaim requires the reference context without tail trimming")

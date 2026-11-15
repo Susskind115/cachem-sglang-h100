@@ -81,6 +81,10 @@ class TreeFullFactorCache(PagedFullFactorCache):
         self._node_records = {}
         self._deferred_refs = OrderedDict()
         self._clock = 0
+        # Factor LFU: per-record touch counts halve lazily once per epoch of
+        # ``factor_lfu_halving_restores`` leases, so old popularity fades.
+        self._lfu_epoch = 0
+        self._lfu_leases = 0
         self._cost_version = 0
         self._clear_reclaim_selection()
         self._ownership_version = 0
@@ -481,6 +485,7 @@ class TreeFullFactorCache(PagedFullFactorCache):
         record.binding = ConvReplayLogicalSpanBinding(group, 0, stop, record.generation, 0)
         self._clock += 1
         record.last_used = self._clock if age is None else age
+        record.factor_uses, record.factor_uses_epoch = 0, self._lfu_epoch
         self.records[group] = record
         self._node_records[node.id] = record
         self._frontier_event("new_interval", record)
@@ -548,6 +553,8 @@ class TreeFullFactorCache(PagedFullFactorCache):
             record.tree, new_parent, record.tokens, start, middle, left,
             record._extra_key, age=record.last_used, source_record=record,
             emit_change=False)
+        left_record.factor_uses = record.factor_uses
+        left_record.factor_uses_epoch = record.factor_uses_epoch
         self._bind(record)
         self._index_record(record)
         self._release_owner(old_ref)
@@ -650,6 +657,9 @@ class TreeFullFactorCache(PagedFullFactorCache):
         self._clock += 1
         for segment in chain:
             segment.last_used = self._clock
+            segment.factor_uses = self._factor_uses(segment) + 1
+            segment.factor_uses_epoch = self._lfu_epoch
+        self._advance_lfu_epoch()
         touch_shared_lru = getattr(
             self.runtime, "_touch_shared_lru_factors", None)
         if callable(touch_shared_lru):
@@ -1003,7 +1013,11 @@ class TreeFullFactorCache(PagedFullFactorCache):
             if record.valid and self._factor_leaf(record)
             and self.pool.can_retire_shared(record.ref)
         ]
+        lfu = self._factor_lfu_config() is not None
+
         def recency(record):
+            if lfu:
+                return self._factor_uses(record), record.last_used, record.group
             config = getattr(self.runtime, "_deferix_config", None)
             ticks = getattr(self.runtime, "_factor_shared_lru_ticks", None)
             if (
@@ -1024,6 +1038,23 @@ class TreeFullFactorCache(PagedFullFactorCache):
             )
         self.tree_lru_stats["scan_ms"] += (time.perf_counter() - started) * 1000
         return selected
+
+    def _factor_lfu_config(self):
+        """The Deferix config when Factor eviction is LFU, else None."""
+        config = getattr(self.runtime, "_deferix_config", None)
+        return config if config is not None and config.factor_eviction == "lfu" else None
+
+    def _factor_uses(self, record):
+        """Touch count after the halvings of the epochs it missed."""
+        return record.factor_uses >> min(self._lfu_epoch - record.factor_uses_epoch, 63)
+
+    def _advance_lfu_epoch(self):
+        config = getattr(self.runtime, "_deferix_config", None)
+        if config is None:
+            return
+        self._lfu_leases += 1
+        if self._lfu_leases % config.factor_lfu_halving_restores == 0:
+            self._lfu_epoch += 1
 
     def _install_tree_lru_tail(self, record, required_pages):
         """Select one LRU leaf and trim only the smallest legal suffix."""
