@@ -556,8 +556,7 @@ class TreeFullFactorCache(PagedFullFactorCache):
             record.tree, new_parent, record.tokens, start, middle, left,
             record._extra_key, age=record.last_used, source_record=record,
             emit_change=False)
-        left_record.factor_uses = record.factor_uses
-        left_record.factor_uses_epoch = record.factor_uses_epoch
+        self._inherit_factor_uses(left_record, record)
         self._bind(record)
         self._index_record(record)
         self._release_owner(old_ref)
@@ -1050,6 +1049,11 @@ class TreeFullFactorCache(PagedFullFactorCache):
         """The Deferix config when Factor eviction is LFU, else None."""
         config = getattr(self.runtime, "_deferix_config", None)
         return config if config is not None and config.factor_eviction == "lfu" else None
+
+    def _inherit_factor_uses(self, left_record, record):
+        """A split keeps the Factor LFU count on both halves."""
+        left_record.factor_uses = record.factor_uses
+        left_record.factor_uses_epoch = record.factor_uses_epoch
 
     def _factor_uses(self, record):
         """Touch count after the halvings of the epochs it missed."""

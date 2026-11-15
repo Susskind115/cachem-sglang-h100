@@ -162,6 +162,7 @@ class NativeInformationTreeMixin:
             record.tree, new_parent, record.tokens, start, middle,
             left, record._extra_key, age=record.last_used,
             source_record=record, emit_change=False)
+        self._inherit_factor_uses(left_record, record)
         self._bind(record)
         self._index_record(record)
         self._release_owner(old_ref)
