@@ -376,9 +376,30 @@ class MambaComponent(TreeComponent):
             runtime = getattr(
                 self.cache.req_to_token_pool, "_convreplay_runtime_manager", None
             )
-            if runtime is not None and runtime.has_logical_span(
+            align = getattr(runtime, "align_restore_endpoint", None)
+            if align is not None:
+                # Tree-node restores stop on the chunk lattice; the tail of
+                # the matched Full-KV prefix is recomputed by this request.
+                endpoint = align(endpoint)
+                if endpoint <= 0:
+                    # A sub-chunk Factor hit has no lattice restore point:
+                    # report a miss instead of reusing Full KV without State.
+                    root = self.cache.root_node_handle(extra_key=params.key.extra_key)
+                    return result._replace(
+                        device_indices=result.device_indices[:0],
+                        last_device_node=root,
+                        last_host_node=root,
+                        best_match_node=root,
+                        mamba_host_hit_length=0,
+                        convreplay_restore_accepted=False,
+                    )
+            if runtime is not None and endpoint > 0 and runtime.has_logical_span(
                 logical_span, endpoint
             ):
+                if endpoint < len(result.device_indices):
+                    result = result._replace(
+                        device_indices=result.device_indices[:endpoint]
+                    )
                 if not runtime.ensure_logical_factor_view(logical_span, endpoint):
                     raise RuntimeError("ConvReplay logical State lost its Factor view")
                 req = params.req

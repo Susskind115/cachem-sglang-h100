@@ -198,6 +198,14 @@ class ReplaySSMConvReplayRuntimeManager:
             self.endpoint_catalog.invalidate(entry.binding)
         self.materialized_state_pool.release_cache(state_ref)
 
+    def align_restore_endpoint(self, endpoint: int) -> int:
+        """Tree-node restores stop at floor(endpoint) on the State chunk lattice."""
+        config = getattr(self, "_deferix_config", None)
+        if config is None or config.state_planner != "tree_node":
+            return endpoint
+        chunk = int(self.model_runner.server_args.mamba_cache_chunk_size)
+        return endpoint // chunk * chunk
+
     def ensure_logical_factor_view(
         self, binding: ConvReplayLogicalSpanBinding, endpoint: int
     ) -> bool:
