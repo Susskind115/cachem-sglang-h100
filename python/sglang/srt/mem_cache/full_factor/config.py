@@ -27,6 +27,10 @@ class DeferixConfig:
     factor_lfu_halving_restores: int = 1024
     factor_reclaim_log: bool = False
     factor_lease_log: bool = False
+    shared_pool_eviction: str = "partition"
+    value_prefill_us: float = 22.68
+    value_replay_us: float = 2.0
+    value_state_prior: float = 0.5
     reclaim_context: str = "reuse_candidates_eligible"
     tail_headroom_pages: int = 8
     cold_strength: float = 1.0
@@ -93,6 +97,16 @@ class DeferixConfig:
         if (type(self.factor_lfu_halving_restores) is not int
                 or self.factor_lfu_halving_restores <= 0):
             raise ValueError("Factor LFU halving interval must be a positive integer")
+        if self.shared_pool_eviction not in ("partition", "value"):
+            raise ValueError("Unsupported shared-pool eviction")
+        if self.value_eviction and (
+                self.state_planner != "tree_node" or self.factor_eviction != "lfu"):
+            raise ValueError("Shared-pool value eviction requires tree-node States and Factor LFU")
+        for value in (self.value_prefill_us, self.value_replay_us, self.value_state_prior):
+            if isinstance(value, bool) or not math.isfinite(value) or value < 0:
+                raise ValueError("Shared-pool value costs must be finite and nonnegative")
+        if self.value_prefill_us <= self.value_replay_us:
+            raise ValueError("Shared-pool value eviction needs prefill dearer than replay")
         if type(self.shared_lru_reclaim) is not bool:
             raise ValueError("Shared-LRU reclaim must be boolean")
         if self.shared_lru_reclaim and self.state_planner != "natural_tree":
@@ -148,6 +162,16 @@ class DeferixConfig:
         P1 promotion or spacing (which can move a candidate onto the replay)."""
         return self.state_planner == "tree_node" and (
             self.tree_node_promote or self.tree_node_state_spacing > 0)
+
+    @property
+    def value_eviction(self):
+        """States and Factors compete in the shared pool by per-frame value.
+
+        One GreedyDual priority per frame: the inflation level at the last use
+        plus the accumulated saving (us) divided by the frames held. Under
+        pressure the lower priority yields, whichever type it is.
+        """
+        return self.shared_pool_eviction == "value"
 
     @classmethod
     def load(cls, path):

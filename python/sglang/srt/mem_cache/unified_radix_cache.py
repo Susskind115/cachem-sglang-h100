@@ -656,6 +656,30 @@ class UnifiedRadixCache(BasePrefixCache):
             below.extend((child, stop + len(child.key)) for child in node.children.values())
         return weakest, tuple(path_states)
 
+    def convreplay_value_view(
+        self, key: RadixKey, *, endpoint: int, ready,
+    ) -> tuple[tuple[int, ...], int]:
+        """Read-only path view of a State at ``endpoint`` for value accounting.
+
+        Returns ``(states, factor_end)``: the depths of ready States strictly
+        above the endpoint on the key's path, and the deepest depth up to the
+        endpoint covered by a logical Factor span (0 without coverage).
+        """
+        node, depth, states, factor_end = self.tree_core.root_node, 0, [], 0
+        key = key[:endpoint]
+        while depth < endpoint:
+            rest = key[depth:]
+            child = node.children.get(rest.child_key(self.page_size))
+            if (child is None or child.component_data[ComponentType.FULL].value is None
+                    or child.key.match(rest, page_size=self.page_size) < len(child.key)):
+                break
+            node, depth = child, depth + len(child.key)
+            if depth < endpoint and self._has_ready_convreplay_state(node, ready):
+                states.append(depth)
+            if _CONVREPLAY_LOGICAL_SPAN_KEY in node.component_data[ComponentType.MAMBA].metadata:
+                factor_end = depth
+        return tuple(states), factor_end
+
     @staticmethod
     def _has_ready_convreplay_state(node, ready) -> bool:
         bindings = node.component_data[ComponentType.MAMBA].metadata.get(

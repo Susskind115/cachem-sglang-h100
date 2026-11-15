@@ -511,6 +511,9 @@ class ReplaySSMConvReplayRuntimeManager:
                 if ticket is not None:
                     self._state_tree_caches[ticket.route] = tree_cache
                     self._publish_shared_lru_state(ticket.route)
+                    self._register_value_state(
+                        route=ticket.route, tree=tree_cache,
+                        key=RadixKey(token_ids[:endpoint], request.extra_key))
                     transition.publish(ticket)
                 logger.info(
                     "ConvReplay tree physical State registered group=%s "
@@ -586,6 +589,11 @@ class ReplaySSMConvReplayRuntimeManager:
         self._shared_lru_tick = 0
         self._state_shared_lru_ticks = {}
         self._factor_shared_lru_ticks = {}
+        # Shared-pool value eviction: GreedyDual inflation level, and per State
+        # route [level at the last use, accumulated saving us] and its prefix key.
+        self.value_level = 0.0
+        self._state_values = {}
+        self._state_value_keys = {}
         self.hot_arena = None
         self.conv_window_pool = None
         self.install_graph_state = None
@@ -1798,12 +1806,95 @@ class ReplaySSMConvReplayRuntimeManager:
             planner.stats,
         )
 
-    def _touch_natural_tree_state(self, route) -> None:
+    def _touch_natural_tree_state(self, route, *, exact=False) -> None:
         planner = getattr(self, "_natural_tree_state_planner", None)
         if planner is not None:
             self._shared_lru_tick += 1
             self._state_shared_lru_ticks[tuple(route)] = self._shared_lru_tick
             planner.touch(route)
+            self._use_value_state(route=tuple(route), exact=exact)
+
+    def _value_eviction_config(self):
+        config = self._deferix_config
+        return config if config is not None and config.value_eviction else None
+
+    def _register_value_state(self, *, route, tree, key) -> None:
+        """Price a new State at its prior: expected uses times the replay it saves."""
+        config = self._value_eviction_config()
+        if config is None:
+            return
+        states, _ = tree.convreplay_value_view(key, endpoint=route[1], ready=self.has_source_state)
+        prior = config.value_state_prior * config.value_replay_us * (
+            route[1] - max(states, default=0))
+        self._state_values[route] = [self.value_level, prior]
+        self._state_value_keys[route] = key
+
+    def _use_value_state(self, *, route, exact) -> None:
+        """Credit one use with its saving against the next best restore.
+
+        As a restore source it saves the replay from the next READY State above
+        it. An exact hit saves against the Factor restore the request would
+        get instead: prefill from the aligned Factor coverage, plus the replay
+        up to that coverage from the deepest State above it.
+        """
+        config = self._value_eviction_config()
+        entry = self._state_values.get(route)
+        tree = self._state_tree_caches.get(route)
+        if config is None or entry is None or tree is None:
+            return
+        endpoint = route[1]
+        states, factor_end = tree.convreplay_value_view(
+            self._state_value_keys[route], endpoint=endpoint, ready=self.has_source_state)
+        if exact:
+            covered = self.align_restore_endpoint(factor_end)
+            above = max((depth for depth in states if depth <= covered), default=0)
+            saving = ((endpoint - covered) * config.value_prefill_us
+                      + (covered - above) * config.value_replay_us)
+        else:
+            saving = (endpoint - max(states, default=0)) * config.value_replay_us
+        entry[0] = self.value_level
+        entry[1] += saving
+
+    def _value_state_candidate(self):
+        """(per-frame priority, route) of the cheapest releasable READY State."""
+        transition = self._state_transition
+        pool = self.materialized_state_pool
+        frames = self.hot_arena.state_frames
+        candidates = [
+            (entry[0] + entry[1] / frames, route)
+            for route, entry in self._state_values.items()
+            if (ticket := transition.entries.get(route)) is not None
+            and ticket.phase == "ready"
+            and pool.ref_counts(ticket.ref)[1] == 0
+            and transition.can_release(ticket)
+        ]
+        return min(candidates, default=None)
+
+    def evict_value_state(self, *, below: float) -> bool:
+        """Retire the cheapest State when its priority is below ``below``."""
+        candidate = self._value_state_candidate()
+        if candidate is None or candidate[0] >= below:
+            return False
+        priority, route = candidate
+        transition = self._state_transition
+        ticket = transition.entries[route]
+        desired = self._natural_tree_state_planner.evict_resident(route)
+        if desired is None:
+            return False
+        transition.update(self._natural_tree_state_planner.generation, desired)
+        if transition.entries.get(route) is ticket:
+            transition.retire(ticket)
+        self._forget_value_state(route)
+        self.raise_value_level(priority)
+        self._tree_node_capture_stats["value_state_evictions"] += 1
+        return True
+
+    def raise_value_level(self, priority: float) -> None:
+        self.value_level = max(self.value_level, priority)
+
+    def _forget_value_state(self, route) -> None:
+        self._state_values.pop(route, None)
+        self._state_value_keys.pop(route, None)
 
     def _publish_shared_lru_state(self, route) -> None:
         if (
@@ -2214,6 +2305,7 @@ class ReplaySSMConvReplayRuntimeManager:
         return self._state_transition
 
     def _detach_state_install(self, ticket):
+        self._forget_value_state(ticket.route)
         group, endpoint = ticket.route
         binding = ConvReplaySourceStateBinding(group, endpoint, ticket.ref.generation)
         tree = self._state_tree_caches.pop(ticket.route, None)
@@ -3973,7 +4065,7 @@ class ReplaySSMConvReplayRuntimeManager:
         for route, rows in rows_by_route.items():
             group, endpoint = route
             self._touch_group(group)
-            self._touch_natural_tree_state(route)
+            self._touch_natural_tree_state(route, exact=True)
             catalog_entry = self._materialized_entries_by_route.get(route)
             if (
                 catalog_entry is not None

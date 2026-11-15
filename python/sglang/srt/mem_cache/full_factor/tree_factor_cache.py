@@ -489,6 +489,7 @@ class TreeFullFactorCache(PagedFullFactorCache):
         self._clock += 1
         record.last_used = self._clock if age is None else age
         record.factor_uses, record.factor_uses_epoch = 0, self._lfu_epoch
+        record.value_level = self._value_level()
         self.records[group] = record
         self._node_records[node.id] = record
         self._frontier_event("new_interval", record)
@@ -1040,10 +1041,12 @@ class TreeFullFactorCache(PagedFullFactorCache):
     def _touch_chain(self, chain):
         """One lease of ``chain``: refresh recency and count a Factor LFU use."""
         self._clock += 1
+        level = self._value_level()
         for segment in chain:
             segment.last_used = self._clock
             segment.factor_uses = self._factor_uses(segment) + 1
             segment.factor_uses_epoch = self._lfu_epoch
+            segment.value_level = level
         self._advance_lfu_epoch()
 
     def _log_lease(self, *, rid, endpoint, chain, rematch):
@@ -1062,9 +1065,45 @@ class TreeFullFactorCache(PagedFullFactorCache):
         return config if config is not None and config.factor_eviction == "lfu" else None
 
     def _inherit_factor_uses(self, left_record, record):
-        """A split keeps the Factor LFU count on both halves."""
+        """A split keeps the Factor LFU count (and value level) on both halves."""
         left_record.factor_uses = record.factor_uses
         left_record.factor_uses_epoch = record.factor_uses_epoch
+        left_record.value_level = record.value_level
+
+    def _value_config(self):
+        """The Deferix config under shared-pool value eviction, else None."""
+        config = getattr(self.runtime, "_deferix_config", None)
+        return config if config is not None and config.value_eviction else None
+
+    def _value_level(self):
+        """The runtime GreedyDual inflation level (0 outside value eviction)."""
+        return self.runtime.value_level if self._value_config() is not None else 0.0
+
+    def _factor_value(self, record):
+        """Per-frame priority: each lease turns a page's 16 prefill tokens into replay."""
+        config = self._value_config()
+        per_use = 16 * (config.value_prefill_us - config.value_replay_us)
+        return record.value_level + self._factor_uses(record) * per_use
+
+    def _value_state_yields(self, selected):
+        """Shared-pool value eviction: a State priced below the Factor victim yields.
+
+        ``selected`` is this reclaim step's Factor selection (possibly empty).
+        When a State is retired instead, the pending Factor handoff is
+        discarded; otherwise the inflation level rises to the Factor victim,
+        which the caller reclaims next.
+        """
+        if self._value_config() is None:
+            return False
+        record = selected[0][0] if selected else None
+        below = self._factor_value(record) if record is not None else math.inf
+        if self.runtime.evict_value_state(below=below):
+            self._clear_reclaim_selection()
+            self.stats["value_state_yields"] += 1
+            return True
+        if record is not None:
+            self.runtime.raise_value_level(below)
+        return False
 
     def _factor_uses(self, record):
         """Touch count after the halvings of the epochs it missed."""

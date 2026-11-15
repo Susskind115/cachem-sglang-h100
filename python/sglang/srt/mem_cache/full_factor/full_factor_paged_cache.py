@@ -152,6 +152,7 @@ class PagedFullFactorCache(FullFactorCache):
                 "shared_state_reclaim_calls",
                 "shared_state_reclaim_success",
                 "shared_state_reclaim_freed_pages",
+                "value_state_yields",
             ),
             0,
         )
@@ -278,6 +279,13 @@ class PagedFullFactorCache(FullFactorCache):
                 if callable(log_shared_lru):
                     log_shared_lru(self, required_pages)
                 selected = self.select_reclaim_records(required_pages)
+                if self._value_state_yields(selected):
+                    self.stats["reclaim_ms"] += (
+                        time.perf_counter() - selection_started) * 1000
+                    if storage.state_available_slots() > 0:
+                        self.stats["shared_state_reclaim_success"] += 1
+                        return True
+                    continue
                 if not selected:
                     self.stats["reclaim_ms"] += (
                         time.perf_counter() - selection_started) * 1000
@@ -307,6 +315,10 @@ class PagedFullFactorCache(FullFactorCache):
                     break
         return False
 
+    def _value_state_yields(self, selected):
+        """Shared-pool value eviction hook; the tree cache retires a cheaper State."""
+        return False
+
     def _reclaim_for_pages(self, new_pages):
         if self._available_capture_pages() >= new_pages:
             return
@@ -316,6 +328,10 @@ class PagedFullFactorCache(FullFactorCache):
                 selection_started = time.perf_counter()
                 selected = self.select_reclaim_records(
                     new_pages - self._available_capture_pages())
+                if self._value_state_yields(selected):
+                    self.stats["reclaim_ms"] += (
+                        time.perf_counter() - selection_started) * 1000
+                    continue
                 if not selected:
                     self.stats["reclaim_ms"] += (
                         time.perf_counter() - selection_started) * 1000
