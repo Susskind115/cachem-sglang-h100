@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+
 from .natural_tree_state_planner import NaturalStateCandidate, NaturalTreeStatePlanner
 
 
@@ -72,6 +74,18 @@ class TreeNodeStateLRU(NaturalTreeStatePlanner):
         return self.desired()
 
 
+def tree_node_chunk_end_align(*, state_planner: str, page_size: int, state_chunk: int):
+    """Absolute alignment for the end of a truncated chunked-prefill forward.
+
+    Option A puts every restored prefix on the State lattice; aligning chunk
+    ends too makes each continuation forward start on it, so ``prefix + k *
+    state_chunk`` stays on the absolute lattice. None outside tree_node.
+    """
+    if state_planner != "tree_node":
+        return None
+    return math.lcm(page_size, state_chunk)
+
+
 def select_tree_node_candidate(*, prefix: int, end: int, first_forward: bool,
                                full_kv_hit: int, chunk: int, resident_at):
     """Return (endpoint, kind) for one forward, or (0, None).
@@ -79,7 +93,9 @@ def select_tree_node_candidate(*, prefix: int, end: int, first_forward: bool,
     The branching point is floor(Full-KV hit) on the chunk lattice. It is taken
     at the restored prefix (``fork_prefix``) or inside the extend
     (``fork_mid``); otherwise the last lattice boundary of an extend of at
-    least one chunk is the track point. Existing residents are skipped.
+    least one chunk is the track point. Existing residents are skipped, and
+    so is a track point off the absolute lattice (a forward that does not
+    start on it, e.g. a chunk split by an unaligned budget).
     """
     fork = full_kv_hit // chunk * chunk if first_forward else 0
     if 0 < fork and prefix <= fork < end and not resident_at(fork):
@@ -90,7 +106,7 @@ def select_tree_node_candidate(*, prefix: int, end: int, first_forward: bool,
     if end - prefix < chunk:
         return 0, None
     track = prefix + (end - prefix) // chunk * chunk
-    if resident_at(track):
+    if track % chunk or resident_at(track):
         return 0, None
     return track, "track"
 

@@ -268,6 +268,7 @@ from sglang.srt.managers.utils import (
 )
 from sglang.srt.mem_cache import kv_cache_builder
 from sglang.srt.mem_cache.common import maybe_cache_unfinished_req, release_kv_cache
+from sglang.srt.mem_cache.full_factor.tree_node_state_lru import tree_node_chunk_end_align
 from sglang.srt.model_executor.forward_batch_info import PPProxyTensors
 from sglang.srt.model_loader.utils import get_resolved_model_impl
 from sglang.srt.multiplex.multiplexing_mixin import SchedulerMultiplexMixin
@@ -1494,6 +1495,7 @@ class Scheduler(
         )
         self.prefill_delayer: Optional[PrefillDelayer] = None
         self.prefill_composition_policy: Optional[PrefillCompositionPolicy] = None
+        self.prefill_chunk_end_align: Optional[int] = None
         convreplay_runtime = getattr(
             self.req_to_token_pool, "_convreplay_runtime_manager", None
         )
@@ -1510,6 +1512,11 @@ class Scheduler(
                     min_split_saving_ms=(
                         deferix_config.prefill_split_min_saving_ms),
                 )
+            )
+            self.prefill_chunk_end_align = tree_node_chunk_end_align(
+                state_planner=deferix_config.state_planner,
+                page_size=self.page_size,
+                state_chunk=self.server_args.mamba_cache_chunk_size,
             )
         self.max_prefill_bs: float = 0.0
         if get_schedule().enable_prefill_delayer:
@@ -3570,6 +3577,7 @@ class Scheduler(
             dllm_config=self.dllm_config,
             waiting_queue_len=len(self.waiting_queue),
             prefill_tile_block_m=prefill_tile_block_m,
+            chunk_end_align=self.prefill_chunk_end_align,
         )
         composition_queue = self._prepare_prefill_composition_queue()
 

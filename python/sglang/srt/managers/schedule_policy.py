@@ -506,8 +506,10 @@ class PrefillAdder:
         dllm_config: Optional[DllmConfig] = None,
         waiting_queue_len: int = 0,
         prefill_tile_block_m: int = 64,
+        chunk_end_align: Optional[int] = None,
     ):
         self.page_size = page_size
+        self.chunk_end_align = chunk_end_align
         self.prefill_tile_block_m = prefill_tile_block_m
         self.tree_cache = tree_cache
         self.token_to_kv_pool_allocator = token_to_kv_pool_allocator
@@ -1018,6 +1020,10 @@ class PrefillAdder:
         )
         truncated = cand_extend_input_len > _rem_tokens
         new_len = min(cand_extend_input_len, _rem_tokens)
+        if truncated:
+            # The chunked request must run; keep the unaligned length when
+            # the budget holds no aligned end.
+            new_len = self._align_chunk_end(len(req.prefix_indices), new_len) or new_len
         req.set_extend_range(len(req.prefix_indices), len(req.prefix_indices) + new_len)
         self.can_run_list.append(req)
         self._update_prefill_budget(
@@ -1034,6 +1040,14 @@ class PrefillAdder:
 
         # Return if chunked prefill not finished
         return req if truncated else None
+
+    def _align_chunk_end(self, prefix_len: int, extend_len: int) -> int:
+        """Shorten a truncated chunk so its absolute end is a multiple of
+        ``chunk_end_align`` (may return <= 0)."""
+        if self.chunk_end_align is None:
+            return extend_len
+        end = (prefix_len + extend_len) // self.chunk_end_align * self.chunk_end_align
+        return end - prefix_len
 
     @contextmanager
     def _lock_node(self, last_node: TreeNode):
@@ -1387,6 +1401,7 @@ class PrefillAdder:
                 now_input_len = trunc_len + len(req.prefix_indices)
                 now_input_len = now_input_len // self.page_size * self.page_size
                 trunc_len = now_input_len - len(req.prefix_indices)
+                trunc_len = self._align_chunk_end(len(req.prefix_indices), trunc_len)
 
                 if trunc_len <= 0:
                     return AddReqResult.OTHER

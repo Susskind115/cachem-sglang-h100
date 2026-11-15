@@ -9,6 +9,7 @@ leaves only; State-backed interior holes are deliberately not enabled here.
 from array import array
 from collections import Counter, OrderedDict
 from contextlib import ExitStack, contextmanager, nullcontext
+import logging
 import math
 import os
 import time
@@ -31,6 +32,8 @@ from sglang.srt.mem_cache.full_factor.reclaim_change_journal import (
     RecordWithdrawn,
 )
 from sglang.srt.mem_cache.unified_cache.unified_tree_core import ComponentType
+
+logger = logging.getLogger(__name__)
 
 
 KEY = "convreplay_logical_span"
@@ -1127,6 +1130,21 @@ class TreeFullFactorCache(PagedFullFactorCache):
         raise RuntimeError(message)
 
     def reclaim_record(self, record, required_pages):
+        config = getattr(self.runtime, "_deferix_config", None)
+        if config is None or not config.factor_reclaim_log:
+            return self._reclaim_record_reported(record, required_pages)
+        start, stop, last_used = record.span_start, record.span_stop, record.last_used
+        uses, before = self._factor_uses(record), self.pool.available_pages
+        result = self._reclaim_record_reported(record, required_pages)
+        # A tail trim retires the right part, so its start moves to the cut.
+        logger.info(
+            "Deferix Factor reclaim group=%s start=%d stop=%d keep=%d freed=%d "
+            "required=%d last_used=%d uses=%d",
+            record.group, start, stop, record.span_start if record.span_start != start else 0,
+            self.pool.available_pages - before, required_pages, last_used, uses)
+        return result
+
+    def _reclaim_record_reported(self, record, required_pages):
         try:
             if (getattr(self.runtime, "_deferix_config", None) is not None
                     and getattr(self.runtime, "_deferix_observer", None) is not None):
