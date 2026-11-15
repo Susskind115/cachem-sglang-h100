@@ -9,7 +9,7 @@ import os
 import contextlib
 import copy
 from array import array
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass, replace
 
 import torch
@@ -578,6 +578,7 @@ class ReplaySSMConvReplayRuntimeManager:
         self._full_factor_shared_budget = 0
         self._full_factor_space_reclaimer = None
         self._natural_tree_state_planner = None
+        self._tree_node_capture_stats = Counter()
         self._shared_lru_tick = 0
         self._state_shared_lru_ticks = {}
         self._factor_shared_lru_ticks = {}
@@ -663,10 +664,7 @@ class ReplaySSMConvReplayRuntimeManager:
         self._group_access_tick = 0
         self._async_worker = None
         self._async_work = False
-        natural_tree_mode = (
-            getattr(self, "_deferix_config", None) is not None
-            and self._deferix_config.state_planner == "natural_tree"
-        )
+        natural_tree_mode = self._tree_state_planning()
         if (
             self._online_planner is not None
             and self._online_planner.async_planning
@@ -1560,11 +1558,8 @@ class ReplaySSMConvReplayRuntimeManager:
         )
         if native is not None:
             native.observe_namespace(input_ids, namespace)
-        if (
-            getattr(self, "_deferix_config", None) is not None
-            and self._deferix_config.state_planner == "natural_tree"
-        ):
-            # Natural-tree owns State desired synchronously. Keep family
+        if self._tree_state_planning():
+            # Tree State planning owns desired synchronously. Keep family
             # observation, but do not submit a linear-hull result that would
             # replace the natural layout on a later scheduler poll.
             self._online_planner._async_pending = None
@@ -1573,8 +1568,9 @@ class ReplaySSMConvReplayRuntimeManager:
             event = self._online_planner.last_event
             if event is not None:
                 logger.info(
-                    "ConvReplay natural-tree observation group=%s endpoint=%d "
+                    "ConvReplay %s observation group=%s endpoint=%d "
                     "planner_cpu_ms=%.4f",
+                    self._tree_state_label(),
                     event["family_id"],
                     event["observed_endpoint"],
                     planner_cpu_ms,
@@ -1604,18 +1600,87 @@ class ReplaySSMConvReplayRuntimeManager:
             return
         self._apply_online_envelope(envelope, evidence=evidence, planner_cpu_ms=planner_cpu_ms)
 
+    def _tree_state_planning(self) -> bool:
+        config = getattr(self, "_deferix_config", None)
+        return config is not None and config.tree_state_planning
+
+    def _tree_state_label(self) -> str:
+        return "tree-node" if self._deferix_config.state_planner == "tree_node" else "natural-tree"
+
     def _get_natural_tree_state_planner(self):
         if getattr(self, "_natural_tree_state_planner", None) is None:
-            config = getattr(self, "_deferix_config", None)
-            if config is None or config.state_planner != "natural_tree":
+            if not self._tree_state_planning():
                 return None
-            from sglang.srt.mem_cache.full_factor.natural_tree_state_planner import (
-                NaturalTreeStatePlanner,
-            )
+            config = self._deferix_config
+            if config.state_planner == "tree_node":
+                from sglang.srt.mem_cache.full_factor.tree_node_state_lru import (
+                    TreeNodeStateLRU,
+                )
 
-            self._natural_tree_state_planner = NaturalTreeStatePlanner(
-                capacity=config.natural_state_capacity)
+                self._natural_tree_state_planner = TreeNodeStateLRU(
+                    capacity=config.natural_state_capacity)
+            else:
+                from sglang.srt.mem_cache.full_factor.natural_tree_state_planner import (
+                    NaturalTreeStatePlanner,
+                )
+
+                self._natural_tree_state_planner = NaturalTreeStatePlanner(
+                    capacity=config.natural_state_capacity)
         return self._natural_tree_state_planner
+
+    def _observe_tree_node_request(self, request, event) -> None:
+        """Propose at most one lattice State for this forward: fork, else track."""
+        from sglang.srt.mem_cache.full_factor.tree_node_state_lru import (
+            select_tree_node_candidate,
+        )
+
+        planner = self._get_natural_tree_state_planner()
+        transition = self._get_state_transition()
+        request._convreplay_tree_node_candidate = None
+        if planner is None or transition is None or event is None:
+            return
+        tokens = request.origin_input_ids
+        prefix = len(request.prefix_indices)
+        end = prefix + request.extend_range.length
+        if not tokens or end <= 0 or end > len(tokens):
+            return
+        if getattr(request, "_convreplay_tree_node_prefix", None) is None:
+            request._convreplay_tree_node_prefix = prefix
+        identities = {}
+
+        def identity(position):
+            if position not in identities:
+                identities[position] = _token_prefix_identity(tokens[:position])
+            return identities[position]
+
+        planner.prune(transition.entries)
+        endpoint, kind = select_tree_node_candidate(
+            prefix=prefix,
+            end=end,
+            first_forward=prefix == request._convreplay_tree_node_prefix,
+            full_kv_hit=int(getattr(request, "_convreplay_full_kv_hit", 0) or 0),
+            chunk=int(self.model_runner.server_args.mamba_cache_chunk_size),
+            resident_at=lambda position: planner.resident_at(position, identity(position)),
+        )
+        desired = planner.observe_candidate(
+            group=str(event["family_id"]),
+            endpoint=endpoint,
+            identity=identity(endpoint) if kind is not None else None,
+            kind=kind or "none",
+        )
+        transition.update(planner.generation, desired)
+        if kind is not None and planner.last_route is not None:
+            request._convreplay_tree_node_candidate = planner.last_route
+            event["family_id"] = planner.last_route[0]
+            custom = getattr(request.sampling_params, "custom_params", None)
+            if isinstance(custom, dict):
+                custom["convreplay_online_group"] = planner.last_route[0]
+        logger.info(
+            "ConvReplay tree-node plan generation=%d residents=%d/%d group=%s "
+            "prefix=%d end=%d candidate=%d kind=%s stats=%s capture=%s",
+            planner.generation, len(desired), planner.capacity, event["family_id"],
+            prefix, end, endpoint, kind, planner.stats, dict(self._tree_node_capture_stats),
+        )
 
     def _observe_natural_tree_request(self, request, event, branch) -> None:
         planner = self._get_natural_tree_state_planner()
@@ -2368,6 +2433,12 @@ class ReplaySSMConvReplayRuntimeManager:
                 continue
             if (
                 getattr(self, "_deferix_config", None) is not None
+                and self._deferix_config.state_planner == "tree_node"
+            ):
+                self._observe_tree_node_request(
+                    request, getattr(request, "_convreplay_online_event", None))
+            elif (
+                getattr(self, "_deferix_config", None) is not None
                 and self._deferix_config.state_planner == "natural_tree"
             ):
                 if not getattr(request, "_convreplay_natural_boundary_updated", False):
@@ -2478,9 +2549,13 @@ class ReplaySSMConvReplayRuntimeManager:
                         )
                 if observation is not None:
                     probe.stage("kmax")
+                own_candidate = route == getattr(
+                    request, "_convreplay_tree_node_candidate", None)
                 if middle and (used >= kmax if kmax else legacy_used):
                     if observation is not None:
                         probe.finish(observation, "KMAX", dict(legacy_used=legacy_used))
+                    if own_candidate:
+                        self._tree_node_capture_stats["skipped_kmax"] += 1
                     continue
                 if observation is not None:
                     probe.stage("identity")
@@ -2501,6 +2576,9 @@ class ReplaySSMConvReplayRuntimeManager:
                     probe.finish(observation, diagnostic.pop("code"), diagnostic or None)
                 else:
                     ticket = transition.reserve(route, identity, request.rid)
+                if own_candidate:
+                    self._tree_node_capture_stats[
+                        "reserved" if ticket is not None else "skipped_capacity"] += 1
                 if ticket is None:
                     continue
                 self._state_replica_refs[route] = ticket.ref
@@ -2780,12 +2858,12 @@ class ReplaySSMConvReplayRuntimeManager:
             request._convreplay_online_event = event
             request._convreplay_online_observed = True
             request._convreplay_tree_observed = match_result is not None
-            if (
-                getattr(self, "_deferix_config", None) is not None
-                and self._deferix_config.state_planner == "natural_tree"
-            ):
+            if self._tree_state_planning():
                 request._convreplay_natural_branch_endpoint = int(
                     getattr(match_result, "mamba_branching_seqlen", None) or 0
+                )
+                request._convreplay_full_kv_hit = int(
+                    getattr(match_result, "full_kv_hit_length", 0) or 0
                 )
         else:
             event = getattr(request, "_convreplay_online_event", None)

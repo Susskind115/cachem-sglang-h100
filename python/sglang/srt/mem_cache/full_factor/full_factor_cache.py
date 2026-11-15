@@ -557,6 +557,12 @@ class FullFactorCache:
         cache = runtime.model_runner.req_to_token_pool.mamba_pool.mamba_cache
         transfer = runtime.materialized_state_pool.transfer_graph
         assert transfer is not None
+        config = getattr(runtime, "_deferix_config", None)
+        # Tree-node States come only from forward capture unless P1 is enabled.
+        promotion_enabled = not (
+            config is not None and config.state_planner == "tree_node"
+            and not config.tree_node_promote
+        )
         work = {}
         for row, (group, endpoint) in enumerate(zip(groups, endpoints)):
             if not self.owns(group) or endpoint is None:
@@ -571,7 +577,7 @@ class FullFactorCache:
             endpoint = int(endpoints[rows[0]])
             # Promotion changes the segmented restore path for later rows.
             # Preserve the original per-request rounding/order in that case.
-            promoting = len(rows) > 1 and any(
+            promoting = promotion_enabled and len(rows) > 1 and any(
                 route not in transition.entries and 0 < route[1] <= endpoint
                 and wanted == (
                     self._restore_identity(record, route[1])
@@ -624,7 +630,7 @@ class FullFactorCache:
                     runtime.materialized_state_pool.release_reader, source_ref
                 )
             promote = {}
-            for route, wanted in transition.desired.items():
+            for route, wanted in (transition.desired.items() if promotion_enabled else ()):
                 position = route[1]
                 if (
                     source < position <= endpoint

@@ -84,7 +84,7 @@ def initialize_runtime(runtime):
     core.config = replace(core.config, max_local_budget_state_equivalents=config.local_state_cap)
     runtime.state_planner = config.state_planner
     runtime.candidate_maintenance = (
-        "natural_tree" if config.state_planner == "natural_tree" else "lazy"
+        config.state_planner if config.tree_state_planning else "lazy"
     )
     runtime.audited = False
     source = Path(__file__).with_name("group_rows_pre_rebind.py")
@@ -96,7 +96,12 @@ def initialize_runtime(runtime):
         effective_source=str(source), effective_source_sha256=baseline_sha,
     )
     runtime._deferix_observer = None
-    if config.state_planner == "natural_tree":
+    if config.state_planner == "tree_node":
+        from .tree_node_state_lru import TreeNodeStateLRU
+
+        runtime._natural_tree_state_planner = TreeNodeStateLRU(
+            capacity=config.natural_state_capacity)
+    elif config.state_planner == "natural_tree":
         from .natural_tree_state_planner import NaturalTreeStatePlanner
 
         runtime._natural_tree_state_planner = NaturalTreeStatePlanner(
