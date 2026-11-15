@@ -21,6 +21,7 @@ class DeferixConfig:
     local_state_cap: int = 4
     state_planner: str = "linear_hull"
     natural_state_capacity: int = 64
+    tree_node_promote: bool = False
     reclaim_context: str = "reuse_candidates_eligible"
     tail_headroom_pages: int = 8
     cold_strength: float = 1.0
@@ -59,15 +60,19 @@ class DeferixConfig:
         if self.reclaim_selection not in (
             "sequential", "satisfying", "bounded_cover", "tree_lru", "tree_lru_tail"):
             raise ValueError("Unsupported Deferix reclaim selection")
-        if self.state_planner not in ("linear_hull", "natural_tree"):
+        if self.state_planner not in ("linear_hull", "natural_tree", "tree_node"):
             raise ValueError("Unsupported Deferix State planner")
         if (
             type(self.natural_state_capacity) is not int
             or self.natural_state_capacity <= 0
         ):
             raise ValueError("Natural-tree State capacity must be a positive integer")
-        if self.state_planner == "natural_tree" and self.reclaim_selection != "tree_lru_tail":
-            raise ValueError("Natural-tree State planning requires tree-LRU tail Factor reclaim")
+        if self.tree_state_planning and self.reclaim_selection != "tree_lru_tail":
+            raise ValueError("Tree State planning requires tree-LRU tail Factor reclaim")
+        if type(self.tree_node_promote) is not bool:
+            raise ValueError("Tree-node promotion must be boolean")
+        if self.tree_node_promote and self.state_planner != "tree_node":
+            raise ValueError("Tree-node promotion requires tree-node State planning")
         if type(self.shared_lru_reclaim) is not bool:
             raise ValueError("Shared-LRU reclaim must be boolean")
         if self.shared_lru_reclaim and self.state_planner != "natural_tree":
@@ -109,6 +114,11 @@ class DeferixConfig:
             if not isinstance(path, str) or not path:
                 raise ValueError("Deferix cost paths must be explicit")
 
+    @property
+    def tree_state_planning(self):
+        """Natural-tree and tree-node share the synchronous tree State pipeline."""
+        return self.state_planner in ("natural_tree", "tree_node")
+
     @classmethod
     def load(cls, path):
         source = Path(path).resolve()
@@ -147,10 +157,10 @@ class DeferixConfig:
                 raise ValueError(f"Selected Deferix requires {key}={value!r}")
         if getattr(args, "convreplay_online_ab_cost_path", None) is None:
             raise ValueError("Selected Deferix requires the A/B calibration path")
-        if self.state_planner == "natural_tree":
+        if self.tree_state_planning:
             materialized_capacity = int(args.convreplay_materialized_state_capacity)
             shared_capacity = int(args.convreplay_full_factor_shared_budget)
             if self.natural_state_capacity > min(materialized_capacity, shared_capacity):
                 raise ValueError(
-                    "Natural-tree State capacity exceeds the materialized shared budget"
+                    "Tree State capacity exceeds the materialized shared budget"
                 )
