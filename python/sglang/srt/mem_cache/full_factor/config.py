@@ -22,6 +22,7 @@ class DeferixConfig:
     state_planner: str = "linear_hull"
     natural_state_capacity: int = 64
     tree_node_promote: bool = False
+    tree_node_state_spacing: int = 0
     factor_eviction: str = "lru"
     factor_lfu_halving_restores: int = 1024
     reclaim_context: str = "reuse_candidates_eligible"
@@ -75,6 +76,10 @@ class DeferixConfig:
             raise ValueError("Tree-node promotion must be boolean")
         if self.tree_node_promote and self.state_planner != "tree_node":
             raise ValueError("Tree-node promotion requires tree-node State planning")
+        if type(self.tree_node_state_spacing) is not int or self.tree_node_state_spacing < 0:
+            raise ValueError("Tree-node State spacing must be a nonnegative integer")
+        if self.tree_node_state_spacing and self.state_planner != "tree_node":
+            raise ValueError("Tree-node State spacing requires tree-node State planning")
         if self.factor_eviction not in ("lru", "lfu"):
             raise ValueError("Unsupported Factor eviction order")
         if self.factor_eviction == "lfu" and self.reclaim_selection != "tree_lru_tail":
@@ -129,6 +134,14 @@ class DeferixConfig:
     def tree_state_planning(self):
         """Natural-tree and tree-node share the synchronous tree State pipeline."""
         return self.state_planner in ("natural_tree", "tree_node")
+
+    @property
+    def tree_node_restore_promotion(self):
+        """Tree-node restore may materialize this batch's candidates on its replay.
+
+        P1 promotion or spacing (which can move a candidate onto the replay)."""
+        return self.state_planner == "tree_node" and (
+            self.tree_node_promote or self.tree_node_state_spacing > 0)
 
     @classmethod
     def load(cls, path):

@@ -93,3 +93,27 @@ def select_tree_node_candidate(*, prefix: int, end: int, first_forward: bool,
     if resident_at(track):
         return 0, None
     return track, "track"
+
+
+def shift_for_spacing(*, endpoint: int, weakest, spacing: int, chunk: int,
+                      capture_low: int, path_states=()):
+    """Move a candidate toward the root to keep ``spacing`` above downstream States.
+
+    ``weakest`` is the strict weakest-branch distance to the first downstream
+    State (None when some path below has none within ``spacing``). Returns
+    ``(position, reason)``: the candidate unchanged ("kept"), moved to
+    floor(endpoint + weakest - spacing) on the chunk lattice ("shifted"), or
+    ``(0, reason)`` when the moved position cannot be captured ("infeasible":
+    above the restore replay of this request) or a State already sits on the
+    path between the moved and the original position ("occupied"). There is no
+    upstream check: a new State next to an older shallow one lets LRU retire
+    whichever goes unused.
+    """
+    if not spacing or weakest is None or weakest >= spacing:
+        return endpoint, "kept"
+    target = (endpoint + weakest - spacing) // chunk * chunk
+    if target <= 0 or target < capture_low:
+        return 0, "infeasible"
+    if any(target <= depth < endpoint for depth in path_states):
+        return 0, "occupied"
+    return target, "shifted"

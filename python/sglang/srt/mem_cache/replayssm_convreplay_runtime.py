@@ -368,6 +368,10 @@ class ReplaySSMConvReplayRuntimeManager:
             store.publish_from_insert(tree_cache, request, token_ids, result)
 
     def on_full_factor_request_match(self, tree_cache, request, result):
+        config = getattr(self, "_deferix_config", None)
+        if config is not None and config.tree_node_state_spacing:
+            # Tree-node spacing reads this request's State neighbourhood later.
+            request._convreplay_tree_cache = tree_cache
         store = getattr(self, "_full_factor_store", None)
         if store is not None and store.runtime is self:
             observe = getattr(store, "observe_match", None)
@@ -1654,14 +1658,21 @@ class ReplaySSMConvReplayRuntimeManager:
             return identities[position]
 
         planner.prune(transition.entries)
+        first_forward = prefix == request._convreplay_tree_node_prefix
+        resident_at = lambda position: planner.resident_at(position, identity(position))
         endpoint, kind = select_tree_node_candidate(
             prefix=prefix,
             end=end,
-            first_forward=prefix == request._convreplay_tree_node_prefix,
+            first_forward=first_forward,
             full_kv_hit=int(getattr(request, "_convreplay_full_kv_hit", 0) or 0),
             chunk=int(self.model_runner.server_args.mamba_cache_chunk_size),
-            resident_at=lambda position: planner.resident_at(position, identity(position)),
+            resident_at=resident_at,
         )
+        if kind is not None and self._deferix_config.tree_node_state_spacing:
+            endpoint, kind = self._space_tree_node_candidate(
+                request, tokens=tokens, prefix=prefix, endpoint=endpoint, kind=kind,
+                first_forward=first_forward, resident_at=resident_at,
+            )
         desired = planner.observe_candidate(
             group=str(event["family_id"]),
             endpoint=endpoint,
@@ -1681,6 +1692,48 @@ class ReplaySSMConvReplayRuntimeManager:
             planner.generation, len(desired), planner.capacity, event["family_id"],
             prefix, end, endpoint, kind, planner.stats, dict(self._tree_node_capture_stats),
         )
+
+    def _space_tree_node_candidate(self, request, *, tokens, prefix, endpoint, kind,
+                                   first_forward, resident_at):
+        """Apply strict downstream spacing; returns the (endpoint, kind) to propose.
+
+        A moved candidate below this forward's prefix is materialized by the
+        Factor restore replay (promotion), so it must lie above the replay
+        source: the deepest ready State on the path at or below the prefix of a
+        Factor-routed first forward. Otherwise this forward's prefix bounds it.
+        """
+        from sglang.srt.mem_cache.full_factor.tree_node_state_lru import shift_for_spacing
+        from sglang.srt.mem_cache.radix_cache import RadixKey
+
+        tree = getattr(request, "_convreplay_tree_cache", None)
+        if tree is None:
+            return endpoint, kind
+        spacing = self._deferix_config.tree_node_state_spacing
+        stats = self._tree_node_capture_stats
+        stats["spacing_searches"] += 1
+        weakest, path_states = tree.convreplay_state_spacing_view(
+            RadixKey(tokens[:endpoint], request.extra_key),
+            endpoint=endpoint, limit=spacing, ready=self.has_source_state,
+        )
+        custom = getattr(request.sampling_params, "custom_params", None) or {}
+        factor_route = str(custom.get("convreplay_restore_group") or "").startswith("fullfactor-")
+        capture_low = prefix
+        if first_forward and factor_route:
+            capture_low = max((depth for depth in path_states if depth <= prefix), default=0)
+        target, reason = shift_for_spacing(
+            endpoint=endpoint, weakest=weakest, spacing=spacing,
+            chunk=int(self.model_runner.server_args.mamba_cache_chunk_size),
+            capture_low=capture_low, path_states=path_states,
+        )
+        if reason == "kept":
+            return endpoint, kind
+        if reason == "shifted" and resident_at(target):
+            reason, target = "occupied", 0
+        stats[f"spacing_{reason}"] += 1
+        if reason != "shifted":
+            return 0, None
+        stats["spacing_into_replay"] += int(target < prefix)
+        return target, f"{kind}_shifted"
 
     def _observe_natural_tree_request(self, request, event, branch) -> None:
         planner = self._get_natural_tree_state_planner()

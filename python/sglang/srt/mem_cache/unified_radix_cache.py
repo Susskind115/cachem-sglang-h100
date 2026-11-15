@@ -606,6 +606,63 @@ class UnifiedRadixCache(BasePrefixCache):
             endpoints[endpoint].id, group=group, endpoint=endpoint, generation=generation
         )
 
+    def convreplay_state_spacing_view(
+        self, key: RadixKey, *, endpoint: int, limit: int, ready,
+    ) -> tuple[Optional[int], tuple[int, ...]]:
+        """Read-only State neighbourhood of a tree-node candidate at ``endpoint``.
+
+        Returns ``(weakest, path_states)``. ``path_states`` are the depths of
+        ready States (``ready(binding)``) on the key's path up to the endpoint.
+        ``weakest`` is the strict weakest-branch distance below the endpoint:
+        every device path is followed until its first ready State; any path
+        that reaches ``limit`` tokens or a leaf without one makes the result
+        None (the candidate is useful there), as does an endpoint missing from
+        the tree. Otherwise it is the largest first-State distance. The search
+        never goes deeper than ``limit`` below the endpoint.
+        """
+        core = self.tree_core
+        node, depth, path_states = core.root_node, 0, []
+        key = key[:endpoint]
+        below = None
+        while depth < endpoint:
+            rest = key[depth:]
+            child = node.children.get(rest.child_key(self.page_size))
+            if child is None or child.component_data[ComponentType.FULL].value is None:
+                return None, tuple(path_states)
+            matched = child.key.match(rest, page_size=self.page_size)
+            if matched < len(child.key):
+                if depth + matched < endpoint:
+                    return None, tuple(path_states)
+                below = [(child, depth + len(child.key))]
+                break
+            node, depth = child, depth + len(child.key)
+            if self._has_ready_convreplay_state(node, ready):
+                path_states.append(depth)
+        if below is None:
+            below = [(child, depth + len(child.key)) for child in node.children.values()]
+        weakest = None
+        while below:
+            node, stop = below.pop()
+            if node.component_data[ComponentType.FULL].value is None:
+                continue
+            distance = stop - endpoint
+            if distance >= limit:
+                return None, tuple(path_states)
+            if self._has_ready_convreplay_state(node, ready):
+                weakest = distance if weakest is None else max(weakest, distance)
+                continue
+            if not node.children:
+                return None, tuple(path_states)
+            below.extend((child, stop + len(child.key)) for child in node.children.values())
+        return weakest, tuple(path_states)
+
+    @staticmethod
+    def _has_ready_convreplay_state(node, ready) -> bool:
+        bindings = node.component_data[ComponentType.MAMBA].metadata.get(
+            _CONVREPLAY_SOURCE_STATES_KEY
+        )
+        return bool(bindings) and any(ready(binding) for binding in bindings.values())
+
     def unregister_convreplay_source_state(self, binding) -> None:
         """Detach only this generation without another prefix-tree traversal."""
         bindings = getattr(self, "_convreplay_source_binding_owners", {}).pop(

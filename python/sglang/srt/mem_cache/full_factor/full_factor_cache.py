@@ -558,10 +558,11 @@ class FullFactorCache:
         transfer = runtime.materialized_state_pool.transfer_graph
         assert transfer is not None
         config = getattr(runtime, "_deferix_config", None)
-        # Tree-node States come only from forward capture unless P1 is enabled.
+        # Tree-node States come only from forward capture unless P1 or spacing
+        # lets the restore replay materialize this batch's candidates.
         promotion_enabled = not (
             config is not None and config.state_planner == "tree_node"
-            and not config.tree_node_promote
+            and not config.tree_node_restore_promotion
         )
         work = {}
         for row, (group, endpoint) in enumerate(zip(groups, endpoints)):
