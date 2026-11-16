@@ -2,7 +2,9 @@
 
 from dataclasses import replace
 import hashlib
+import logging
 from pathlib import Path
+import time
 
 
 STORE_FLAGS = (
@@ -74,6 +76,13 @@ def initialize_runtime(runtime):
 
     if prefix_identity_mode() != "sglang_uint32":
         raise ValueError("Selected Deferix requires the uint32 identity producer at startup")
+    # Load required identity code before serving, without populating any cache.
+    from sglang.srt.mem_cache.cpp_utils.native_hash import get_native_hash
+
+    started = time.perf_counter()
+    get_native_hash((), None)
+    logging.getLogger(__name__).info("Deferix native identity startup_ms=%.3f",
+                                     (time.perf_counter() - started) * 1000)
     if runtime.shared_factor_pool is None or runtime._full_factor_token_capacity <= 0:
         raise ValueError("Deferix requires the configured Full Factor pool")
     if runtime._online_planner is not None and runtime._online_planner.enable_factors:
