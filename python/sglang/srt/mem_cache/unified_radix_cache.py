@@ -1371,9 +1371,8 @@ class UnifiedRadixCache(BasePrefixCache):
         # inserted for ownership/locking, independently of reusable checkpoints.
         from sglang.srt.runtime_context import get_server_args
 
-        retain_chunk_kv = (
-            chunked
-            and insert_params.mamba_planner_managed
+        retain_live_kv = (
+            insert_params.mamba_planner_managed
             and getattr(get_server_args(), "convreplay_online_cache_budget", None)
             is not None
             and set(self.tree_components) == {ComponentType.FULL, ComponentType.MAMBA}
@@ -1383,14 +1382,14 @@ class UnifiedRadixCache(BasePrefixCache):
             MatchPrefixParams(
                 key=radix_key,
                 cow_mamba=False,
-                convreplay_restore_endpoint=page_aligned_len if retain_chunk_kv else None,
+                convreplay_restore_endpoint=page_aligned_len if retain_live_kv else None,
             )
         )
-        if retain_chunk_kv and (
+        if retain_live_kv and (
             not match_result.convreplay_restore_accepted
             or len(match_result.device_indices) != page_aligned_len
         ):
-            raise RuntimeError("Chunk continuation lost its inserted Full-KV prefix")
+            raise RuntimeError("Live continuation lost its inserted Full-KV prefix")
         new_indices = match_result.device_indices
         new_last_node = match_result.last_device_node
         new_prefix_len = result.prefix_len
