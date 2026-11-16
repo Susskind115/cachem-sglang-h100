@@ -1505,6 +1505,7 @@ class Scheduler(
                 PrefillCompositionSettings(
                     mode=deferix_config.prefill_batch_policy,
                     replay_path=deferix_config.prefill_batch_replay_path,
+                    hold_continuations=deferix_config.prefill_batch_replay_hold_continuations,
                     tiny_extend_tokens=deferix_config.prefill_tiny_extend_tokens,
                     fixed_batch_ms=deferix_config.prefill_fixed_batch_ms,
                     marginal_ms_per_token=(
@@ -3580,6 +3581,8 @@ class Scheduler(
             chunk_end_align=self.prefill_chunk_end_align,
         )
         composition_queue = self._prepare_prefill_composition_queue()
+        if getattr(self, "_deferix_prefill_replay_waiting", False):
+            return None, running_batch
 
         if self.chunked_req is not None:
             self.chunked_req.init_next_round_input()
@@ -3794,6 +3797,7 @@ class Scheduler(
 
     def _prepare_prefill_composition_queue(self) -> List[Req]:
         """Choose an admission queue before any request acquires resources."""
+        self._deferix_prefill_replay_waiting = False
         policy = self.prefill_composition_policy
         if policy is None or policy.settings.mode == "baseline":
             return self.waiting_queue
@@ -3815,6 +3819,8 @@ class Scheduler(
             if self.ps.attn_tp_rank == 0:
                 log_prefill_composition_decision(decision)
             if decision.replay:
+                self._deferix_prefill_replay_waiting = (
+                    policy.settings.hold_continuations and not decision.replay_ready)
                 return list(decision.selected_requests) if decision.replay_ready else []
             return list(decision.selected_requests)
 

@@ -784,14 +784,16 @@ class UnifiedRadixCache(BasePrefixCache):
             self.req_to_token_pool, "_convreplay_runtime_manager", None
         )
         if runtime is not None:
-            runtime.register_tree_spans_for_request(self, req, token_ids)
-            on_insert = getattr(runtime, "on_full_factor_insert_result", None)
-            if on_insert is not None and insert_result is not None:
-                try:
+            try:
+                kwargs = ({"insert_result": insert_result}
+                          if getattr(runtime, "_tree_state_events", None) is not None else {})
+                runtime.register_tree_spans_for_request(self, req, token_ids, **kwargs)
+                on_insert = getattr(runtime, "on_full_factor_insert_result", None)
+                if on_insert is not None and insert_result is not None:
                     on_insert(self, req, token_ids, insert_result)
-                finally:
-                    if hasattr(insert_result, "_convreplay_native_endpoints"):
-                        del insert_result._convreplay_native_endpoints
+            finally:
+                if hasattr(insert_result, "_convreplay_native_endpoints"):
+                    del insert_result._convreplay_native_endpoints
 
     def insert(self, params: InsertParams) -> InsertResult:
         if self.disable:

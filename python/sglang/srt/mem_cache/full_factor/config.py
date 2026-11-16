@@ -23,6 +23,7 @@ class DeferixConfig:
     natural_state_capacity: int = 64
     tree_node_promote: bool = False
     tree_node_state_spacing: int = 0
+    tree_state_management: str = "legacy"
     factor_eviction: str = "lru"
     factor_lfu_halving_restores: int = 1024
     factor_reclaim_log: bool = False
@@ -41,6 +42,7 @@ class DeferixConfig:
     shared_lru_reclaim: bool = False
     prefill_batch_policy: str = "baseline"
     prefill_batch_replay_path: str | None = None
+    prefill_batch_replay_hold_continuations: bool = False
     prefill_tiny_extend_tokens: int = 256
     prefill_fixed_batch_ms: float = 19.34
     prefill_marginal_ms_per_token: float = 0.020292
@@ -50,6 +52,10 @@ class DeferixConfig:
     profile: str = "selected-v1"
 
     def __post_init__(self):
+        if type(self.prefill_batch_replay_hold_continuations) is not bool:
+            raise ValueError("Replay continuation hold must be boolean")
+        if self.prefill_batch_replay_hold_continuations and self.prefill_batch_policy != "replay":
+            raise ValueError("Replay continuation hold requires replay policy")
         if type(self.cold_branch_coverage) is not bool:
             raise ValueError("Cold branch coverage must be boolean")
         if type(self.reclaim_change_journal) is not bool:
@@ -90,6 +96,11 @@ class DeferixConfig:
             raise ValueError("Tree-node State spacing must be a nonnegative integer")
         if self.tree_node_state_spacing and self.state_planner != "tree_node":
             raise ValueError("Tree-node State spacing requires tree-node State planning")
+        if self.tree_state_management not in ("legacy", "events"):
+            raise ValueError("Unsupported tree State management")
+        if self.tree_state_management == "events" and (
+                self.state_planner != "tree_node" or self.cold_branch_coverage):
+            raise ValueError("Tree events require tree-node placement without demand valuation")
         if self.factor_eviction not in ("lru", "lfu"):
             raise ValueError("Unsupported Factor eviction order")
         if self.factor_eviction == "lfu" and self.reclaim_selection != "tree_lru_tail":

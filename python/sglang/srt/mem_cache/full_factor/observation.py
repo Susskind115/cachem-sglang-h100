@@ -163,9 +163,11 @@ class DeferixObserver:
     def _snapshot(self):
         runtime, planner = self.runtime, self.runtime._online_planner
         result = dict(
-            families=len(planner.families), refreshes=planner.refresh_count,
-            deferred=planner.deferred_count, generation=planner.generation,
-            async_stats=dict(planner.async_stats), states=len(runtime._states),
+            families=len(planner.families) if planner is not None else 0,
+            refreshes=planner.refresh_count if planner is not None else 0,
+            deferred=planner.deferred_count if planner is not None else 0,
+            generation=planner.generation if planner is not None else runtime._tree_state_events.generation,
+            async_stats=dict(planner.async_stats) if planner is not None else {}, states=len(runtime._states),
             factor_records=len(runtime._factors),
             factor_pages=runtime.shared_factor_pool.page_capacity - runtime.shared_factor_pool.available_pages,
             restores=runtime.restore_count, restored_requests=runtime.restored_requests,

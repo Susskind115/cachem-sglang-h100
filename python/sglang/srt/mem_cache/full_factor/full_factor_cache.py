@@ -479,6 +479,9 @@ class FullFactorCache:
 
     def _promote(self, route, identity, rid, temporal, conv):
         runtime = self.runtime
+        events = getattr(runtime, "_tree_state_events", None)
+        if events is not None:
+            return events.promote(self, route, identity, rid, temporal, conv)
         transition = runtime._get_state_transition()
         ticket = transition.reserve(route, identity, rid)
         if ticket is None:
@@ -520,6 +523,10 @@ class FullFactorCache:
         return _token_prefix_identity(prefix)
 
     def _restore_identity(self, record, position, *, source="restore"):
+        if getattr(self.runtime, "_tree_state_events", None) is not None:
+            from sglang.srt.mem_cache.convreplay_native_prefix import NativePrefix
+
+            return NativePrefix.from_tokens(record.tokens, position, record._extra_key)
         tokens = record.tokens
         if type(tokens) is not tuple:
             return _token_prefix_identity(tokens[:position])
@@ -609,12 +616,15 @@ class FullFactorCache:
                 return identities[position]
 
             transition = runtime._get_state_transition()
-            for route, ticket in transition.entries.items():
+            tree_events = getattr(runtime, "_tree_state_events", None)
+            entries = (tree_events.restore_entries(self, record, endpoint) if tree_events is not None
+                       else transition.entries.items())
+            for route, ticket in entries:
                 position = route[1]
                 if (
                     source < position <= endpoint
                     and self._state_is_ready(ticket)
-                    and ticket.identity == identity(position)
+                    and (tree_events is not None or ticket.identity == identity(position))
                 ):
                     runtime._wait_state_ready(*route)
                     source = position

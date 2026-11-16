@@ -17,6 +17,7 @@ LIFE_STATE_RID = re.compile(r"life_state_\d+")
 class PrefillCompositionSettings:
     mode: str = "baseline"
     replay_path: str | None = None
+    hold_continuations: bool = False
     tiny_extend_tokens: int = 256
     fixed_batch_ms: float = 19.34
     marginal_ms_per_token: float = 0.020292

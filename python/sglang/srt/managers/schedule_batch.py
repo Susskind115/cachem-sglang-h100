@@ -1455,7 +1455,8 @@ class Req(ReqDllmMixin):
                 len(self.prefix_indices), match_result.full_kv_hit_length
             )
             if convreplay_runtime is not None:
-                if convreplay_runtime._online_planner is not None:
+                if (convreplay_runtime._online_planner is not None
+                        or getattr(convreplay_runtime, "_tree_state_events", None) is not None):
                     matched_custom = getattr(self.sampling_params, "custom_params", None)
                     if isinstance(matched_custom, dict) and match_result.convreplay_restore_accepted:
                         endpoint = matched_custom.get("convreplay_restore_endpoint")

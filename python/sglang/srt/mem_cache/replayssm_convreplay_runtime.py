@@ -369,7 +369,7 @@ class ReplaySSMConvReplayRuntimeManager:
 
     def on_full_factor_request_match(self, tree_cache, request, result):
         config = getattr(self, "_deferix_config", None)
-        if config is not None and config.tree_node_state_spacing:
+        if config is not None and (config.tree_node_state_spacing or self._tree_events_enabled()):
             # Tree-node spacing reads this request's State neighbourhood later.
             request._convreplay_tree_cache = tree_cache
         store = getattr(self, "_full_factor_store", None)
@@ -391,7 +391,7 @@ class ReplaySSMConvReplayRuntimeManager:
         custom = getattr(request.sampling_params, "custom_params", None)
         if not isinstance(custom, dict):
             return
-        if self._online_planner is not None:
+        if self._online_planner is not None or self._tree_events_enabled():
             self._register_tree_states_for_request(
                 tree_cache, request, token_ids, insert_result=insert_result
             )
@@ -665,11 +665,11 @@ class ReplaySSMConvReplayRuntimeManager:
                 server_args,
                 "enable_convreplay_online_planner",
                 False,
-            )
+            ) and not self._tree_events_enabled()
             else None
         )
         self._group_access = {}
-        if self._deferix_config is not None:
+        if self._deferix_config is not None and self._online_planner is not None:
             self._online_planner._deferix_runtime = self
             self._online_planner.use_native_sequence_identity = True
             self._online_planner.use_ready_prefix_inheritance = True
@@ -1616,10 +1616,25 @@ class ReplaySSMConvReplayRuntimeManager:
         config = getattr(self, "_deferix_config", None)
         return config is not None and config.tree_state_planning
 
+    def _tree_events_enabled(self) -> bool:
+        return getattr(getattr(self, "_deferix_config", None), "tree_state_management", "legacy") == "events"
+
+    def _get_tree_state_events(self):
+        if not self._tree_events_enabled():
+            return None
+        events = getattr(self, "_tree_state_events", None)
+        if events is None:
+            from sglang.srt.mem_cache.full_factor.tree_state_events import TreeStateEvents
+
+            events = self._tree_state_events = TreeStateEvents(self)
+        return events
+
     def _tree_state_label(self) -> str:
         return "tree-node" if self._deferix_config.state_planner == "tree_node" else "natural-tree"
 
     def _get_natural_tree_state_planner(self):
+        if self._tree_events_enabled():
+            return self._get_tree_state_events()
         if getattr(self, "_natural_tree_state_planner", None) is None:
             if not self._tree_state_planning():
                 return None
@@ -1642,6 +1657,8 @@ class ReplaySSMConvReplayRuntimeManager:
 
     def _observe_tree_node_request(self, request, event) -> None:
         """Propose at most one lattice State for this forward: fork, else track."""
+        if self._tree_events_enabled():
+            return self._get_tree_state_events().plan_forward(request)
         from sglang.srt.mem_cache.full_factor.tree_node_state_lru import (
             select_tree_node_candidate,
         )
@@ -1809,8 +1826,9 @@ class ReplaySSMConvReplayRuntimeManager:
     def _touch_natural_tree_state(self, route, *, exact=False) -> None:
         planner = getattr(self, "_natural_tree_state_planner", None)
         if planner is not None:
-            self._shared_lru_tick += 1
-            self._state_shared_lru_ticks[tuple(route)] = self._shared_lru_tick
+            if getattr(self, "_tree_state_events", None) is None:
+                self._shared_lru_tick += 1
+                self._state_shared_lru_ticks[tuple(route)] = self._shared_lru_tick
             planner.touch(route)
             self._use_value_state(route=tuple(route), exact=exact)
 
@@ -1823,11 +1841,14 @@ class ReplaySSMConvReplayRuntimeManager:
         config = self._value_eviction_config()
         if config is None:
             return
-        states, _ = tree.convreplay_value_view(key, endpoint=route[1], ready=self.has_source_state)
+        events = getattr(self, "_tree_state_events", None)
+        states, _ = (events.value_view(route) if events is not None else
+                     tree.convreplay_value_view(key, endpoint=route[1], ready=self.has_source_state))
         prior = config.value_state_prior * config.value_replay_us * (
             route[1] - max(states, default=0))
         self._state_values[route] = [self.value_level, prior]
-        self._state_value_keys[route] = key
+        if events is None:
+            self._state_value_keys[route] = key
 
     def _use_value_state(self, *, route, exact) -> None:
         """Credit one use with its saving against the next best restore.
@@ -1843,8 +1864,9 @@ class ReplaySSMConvReplayRuntimeManager:
         if config is None or entry is None or tree is None:
             return
         endpoint = route[1]
-        states, factor_end = tree.convreplay_value_view(
-            self._state_value_keys[route], endpoint=endpoint, ready=self.has_source_state)
+        events = getattr(self, "_tree_state_events", None)
+        states, factor_end = (events.value_view(route) if events is not None else
+            tree.convreplay_value_view(self._state_value_keys[route], endpoint=endpoint, ready=self.has_source_state))
         if exact:
             covered = self.align_restore_endpoint(factor_end)
             above = max((depth for depth in states if depth <= covered), default=0)
@@ -1876,6 +1898,13 @@ class ReplaySSMConvReplayRuntimeManager:
         if candidate is None or candidate[0] >= below:
             return False
         priority, route = candidate
+        events = getattr(self, "_tree_state_events", None)
+        if events is not None:
+            if not events.evict(route):
+                return False
+            self.raise_value_level(priority)
+            self._tree_node_capture_stats["value_state_evictions"] += 1
+            return True
         transition = self._state_transition
         ticket = transition.entries[route]
         desired = self._natural_tree_state_planner.evict_resident(route)
@@ -1963,6 +1992,8 @@ class ReplaySSMConvReplayRuntimeManager:
         return min(candidates, key=lambda item: (item[0], item[1]), default=None)
 
     def _log_shared_lru_reclaim_shadow(self, cache, required_pages):
+        if getattr(self, "_tree_state_events", None) is not None:
+            return
         state = self._shared_lru_state_candidate()
         factor = self._shared_lru_factor_candidate(cache)
         if state is None and factor is None:
@@ -2260,7 +2291,7 @@ class ReplaySSMConvReplayRuntimeManager:
 
     def _get_state_transition(self):
         if (
-            self._online_planner is None
+            (self._online_planner is None and not self._tree_events_enabled())
             or getattr(self, "materialized_state_pool", None) is None
         ):
             return None
@@ -2268,7 +2299,8 @@ class ReplaySSMConvReplayRuntimeManager:
             self._state_transition = StatePlanTransition(
                 self.materialized_state_pool,
                 getattr(self, "_full_factor_shared_budget", 0)
-                or self._online_planner.budget_state_equivalents,
+                or (self._deferix_config.natural_state_capacity if self._tree_events_enabled()
+                    else self._online_planner.budget_state_equivalents),
                 detach=self._detach_state_install,
                 release=self._release_state_install,
                 # Fixed Full quotas exclude Factors from the State-only budget.
@@ -2290,7 +2322,7 @@ class ReplaySSMConvReplayRuntimeManager:
                 reclaim=self._reclaim_state_capacity,
             )
             self._state_transition._deferix_observer = getattr(self, "_deferix_observer", None)
-            if self._online_planner.enable_factors:
+            if self._online_planner is not None and self._online_planner.enable_factors:
                 self._factor_transition = FactorPlanTransition(
                     self._factors,
                     detach=self._detach_factor_install,
@@ -2608,7 +2640,9 @@ class ReplaySSMConvReplayRuntimeManager:
                 probe.request(request, prefix, end, len(tokens), groups, custom, event,
                               self._runtime_plan_catalog.plans, transition)
             legacy_used = False
-            for route, identity in tuple(sorted(transition.desired.items())):
+            targets = (native.prepare_targets(request) if self._tree_events_enabled()
+                       else tuple(sorted(transition.desired.items())))
+            for route, identity in targets:
                 group, boundary = route
                 observation = probe.route(route, used, legacy_used) if probe is not None else None
                 if group not in groups:
@@ -2984,6 +3018,11 @@ class ReplaySSMConvReplayRuntimeManager:
         if isinstance(warmup_custom, dict) and warmup_custom.get(
             "convreplay_disable_online_observation"
         ):
+            return False
+        if self._tree_events_enabled():
+            if not isinstance(warmup_custom, dict):
+                request.sampling_params.custom_params = {}
+            self._get_tree_state_events().prepare_request(request, match_result)
             return False
         if not getattr(request, "_convreplay_online_observed", False):
             evidence = None

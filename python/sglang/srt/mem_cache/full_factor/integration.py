@@ -27,7 +27,7 @@ def create_store(runtime, config):
         setattr(store, flag, True)
     store.use_reclaim_snapshot_reuse = False
     store.group_rows_key_rebind = False
-    store.use_native_state = False
+    store.use_native_state = config.tree_state_management == "events"
     adapter = ColdTailValueAdapter(
         store, cold_enabled=True, cold_strength=config.cold_strength,
         cold_branch_coverage=config.cold_branch_coverage,
@@ -76,12 +76,13 @@ def initialize_runtime(runtime):
         raise ValueError("Selected Deferix requires the uint32 identity producer at startup")
     if runtime.shared_factor_pool is None or runtime._full_factor_token_capacity <= 0:
         raise ValueError("Deferix requires the configured Full Factor pool")
-    if runtime._online_planner.enable_factors:
+    if runtime._online_planner is not None and runtime._online_planner.enable_factors:
         raise ValueError("Deferix requires State-only online planning")
     store = create_store(runtime, config)
     runtime._full_factor_store = store
-    core = runtime._online_planner._unified_planner
-    core.config = replace(core.config, max_local_budget_state_equivalents=config.local_state_cap)
+    if runtime._online_planner is not None:
+        core = runtime._online_planner._unified_planner
+        core.config = replace(core.config, max_local_budget_state_equivalents=config.local_state_cap)
     runtime.state_planner = config.state_planner
     runtime.candidate_maintenance = (
         config.state_planner if config.tree_state_planning else "lazy"
@@ -96,7 +97,9 @@ def initialize_runtime(runtime):
         effective_source=str(source), effective_source_sha256=baseline_sha,
     )
     runtime._deferix_observer = None
-    if config.state_planner == "tree_node":
+    if config.tree_state_management == "events":
+        runtime._get_tree_state_events()
+    elif config.state_planner == "tree_node":
         from .tree_node_state_lru import TreeNodeStateLRU
 
         runtime._natural_tree_state_planner = TreeNodeStateLRU(

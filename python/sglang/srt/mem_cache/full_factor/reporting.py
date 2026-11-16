@@ -104,11 +104,12 @@ def memory_snapshot(runtime) -> dict:
         live_state_payload_bytes=occupied * slot_bytes,
         peak_state_payload_bytes=peak * slot_bytes,
         arena=asdict(arena.report()), kv_token_capacity=kv.size,
-        local_state_cap=planner._unified_planner.config.max_local_budget_state_equivalents,
+        local_state_cap=planner._unified_planner.config.max_local_budget_state_equivalents if planner is not None else None,
         planned_states_per_family={group: list(plan.selected_lattice_states)
                                    for group, plan in runtime._runtime_plan_catalog.plans.items()},
-        runtime_families=len(planner.families), full_factor=store.report(),
-        allocator=planner.global_allocator, asynchronous=planner.async_planning,
+        runtime_families=len(planner.families) if planner is not None else 0, full_factor=store.report(),
+        allocator=planner.global_allocator if planner is not None else "tree_events",
+        asynchronous=planner.async_planning if planner is not None else False,
         disable_overlap=args.disable_overlap_schedule,
         kv_tree_reclaim_calls=dict(observer.kv_reclaim_calls),
     )
@@ -119,7 +120,7 @@ def memory_snapshot(runtime) -> dict:
         raw_view_shape=list(factors.conv_inputs.shape), ownership=asdict(factors.memory_report()),
         allocation_policy="Shared physical budget; existing State planner and Factor reclaimer",
         total_state_equivalents=budget, state_handle_capacity=pool.capacity,
-        state_planning_budget=planner.budget_state_equivalents,
+        state_planning_budget=planner.budget_state_equivalents if planner is not None else budget,
         capacity_snapshot=runtime.shared_storage.snapshot(),
     )
     result["budget_accounting"] = dict(
@@ -145,7 +146,8 @@ def memory_snapshot(runtime) -> dict:
         stats=dict(getattr(graph, "gdn_graph_stats", None) or {}),
     )
     executor = getattr(runtime, "_async_worker", None)
-    mode = getattr(runtime, "_planner_execution", "async" if planner.async_planning else "sync")
+    mode = (getattr(runtime, "_planner_execution", "async" if planner.async_planning else "sync")
+            if planner is not None else "tree_events")
     result["planner_execution"] = dict(
         mode=mode, snapshot_protocol="versioned_snapshot",
         local_executor=getattr(executor, "execution_mode", "async") if executor is not None else None,
@@ -156,10 +158,11 @@ def memory_snapshot(runtime) -> dict:
     replay = dict(
         state_capture=args.convreplay_state_capture, buckets=list(graph.capture_num_tokens),
         graph_max_tokens=graph.max_num_tokens, ar=ar, ar_disabled=comm.disabled,
-        async_planner=planner.async_planning, ab_enabled=planner._ab_planner is not None,
+        async_planner=planner.async_planning if planner is not None else False,
+        ab_enabled=planner is not None and planner._ab_planner is not None,
         factor_reclaim_context=result["full_factor"]["reclaim_context"],
         linear_state_prior=asdict(prior), planner_execution=mode,
-        snapshot_planning=planner.async_planning,
+        snapshot_planning=planner.async_planning if planner is not None else False,
     )
     # Launcher-only options are absent unless the migrated runtime exposes them.
     for name in ("candidate_maintenance", "state_planner", "audited"):
