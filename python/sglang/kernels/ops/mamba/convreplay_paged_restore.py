@@ -93,20 +93,27 @@ def paged_kv_kernel(
     B2: tl.constexpr = 16,
     B3: tl.constexpr = 1,
     BASE_AT_OFFSET: tl.constexpr = False,
+    TRANSPOSE_TILE: tl.constexpr = False,
 ):
     head_layer = tl.program_id(1)
     layer, head = head_layer // H, head_layer % H
     t = tl.program_id(0) * BT + tl.arange(0, BT)
     d = tl.arange(0, BD)
+    if TRANSPOSE_TILE:
+        tile_t, tile_d = t[None, :], d[:, None]
+        tile_shape: tl.constexpr = (BD, BT)
+    else:
+        tile_t, tile_d = t[:, None], d[None, :]
+        tile_shape: tl.constexpr = (BT, BD)
     offset = tl.load(Meta + 2 * P + 2)
     length = tl.load(Meta + 2 * P + 3)
-    valid = (t[:, None] < T) & (t[:, None] < length) & (d[None, :] < D)
-    token = offset + t[:, None]
-    channel_v = H * D + head * D + d[None, :]
-    value = tl.load(Bias + layer * C + channel_v, d[None, :] < D, other=0).to(
+    valid = (tile_t < T) & (tile_t < length) & (tile_d < D)
+    token = offset + tile_t
+    channel_v = H * D + head * D + tile_d
+    value = tl.load(Bias + layer * C + channel_v, tile_d < D, other=0).to(
         tl.float32
     )
-    value = tl.broadcast_to(value, (BT, BD))
+    value = tl.broadcast_to(value, tile_shape)
     for tap in tl.static_range(WINDOW + 1):
         x = _read_input(
             X, Meta, layer, channel_v, token - WINDOW + tap, valid, P, C, LAYERS,
@@ -114,23 +121,23 @@ def paged_kv_kernel(
         )
         w = tl.load(
             Weights + (layer * C + channel_v) * (WINDOW + 1) + tap,
-            d[None, :] < D,
+            tile_d < D,
             other=0,
         ).to(tl.float32)
         # The existing conv rounds the BF16 product before FP32 accumulation.
         value += (x * w).to(tl.bfloat16).to(tl.float32)
     value = value / (1 + tl.exp(-value))
     tl.store(
-        V + ((layer.to(tl.int64) * T + t[:, None]) * H + head) * D + d[None, :],
+        V + ((layer.to(tl.int64) * T + tile_t) * H + head) * D + tile_d,
         tl.where(valid, value, 0),
-        (t[:, None] < T) & (d[None, :] < D),
+        (tile_t < T) & (tile_d < D),
     )
     if head % 2 == 0:
-        channel_k = H // 2 * D + head // 2 * D + d[None, :]
-        key = tl.load(Bias + layer * C + channel_k, d[None, :] < D, other=0).to(
+        channel_k = H // 2 * D + head // 2 * D + tile_d
+        key = tl.load(Bias + layer * C + channel_k, tile_d < D, other=0).to(
             tl.float32
         )
-        key = tl.broadcast_to(key, (BT, BD))
+        key = tl.broadcast_to(key, tile_shape)
         for tap in tl.static_range(WINDOW + 1):
             x = _read_input(
                 X,
@@ -147,16 +154,16 @@ def paged_kv_kernel(
             )
             w = tl.load(
                 Weights + (layer * C + channel_k) * (WINDOW + 1) + tap,
-                d[None, :] < D,
+                tile_d < D,
                 other=0,
             ).to(tl.float32)
             key += (x * w).to(tl.bfloat16).to(tl.float32)
         key = key / (1 + tl.exp(-key))
         # Keep normalization in the existing kernel to preserve reduction order.
         tl.store(
-            K + ((layer.to(tl.int64) * T + t[:, None]) * (H // 2) + head // 2) * D + d[None, :],
+            K + ((layer.to(tl.int64) * T + tile_t) * (H // 2) + head // 2) * D + tile_d,
             tl.where(valid, key, 0),
-            (t[:, None] < T) & (d[None, :] < D),
+            (tile_t < T) & (tile_d < D),
         )
     if G0 == 0:
         G0 = LAYERS * H * 16

@@ -130,6 +130,9 @@ class _PagedGraph:
             B2=self.pool.factor_beta.stride(2),
             B3=self.pool.factor_beta.stride(3),
             BASE_AT_OFFSET=self.span_base,
+            # Page columns are contiguous in token order. This tile orientation
+            # lowers the live address/value register footprint on paged reads.
+            TRANSPOSE_TILE=True,
             num_warps=4,
         )
         g = chunk_local_cumsum(self.g, chunk_size=64)
