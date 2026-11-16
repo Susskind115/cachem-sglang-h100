@@ -85,6 +85,36 @@ class ReplaySSMConvReplayPageId:
     page_index: int
     generation: int
 
+    # Not a dataclass field: preserve equality, repr and the four-field wire schema.
+    _cached_key_hash = None
+
+    def __post_init__(self) -> None:
+        self._cache_key_hash()
+
+    def _cache_key_hash(self) -> None:
+        object.__setattr__(self, "_cached_key_hash", None)
+        fields = (self.namespace, self.source_token_length, self.page_index, self.generation)
+        if type(self.namespace) is str and all(type(value) is int for value in fields[1:]):
+            object.__setattr__(self, "_cached_key_hash", hash(fields))
+
+    def __hash__(self) -> int:
+        cached = self._cached_key_hash
+        if cached is not None:
+            return cached
+        return hash((self.namespace, self.source_token_length, self.page_index, self.generation))
+
+    def __getstate__(self):
+        state = self.__dict__.copy()
+        state.pop("_cached_key_hash", None)
+        return state
+
+    def __setstate__(self, state):
+        for name, value in state.items():
+            if name != "_cached_key_hash":
+                object.__setattr__(self, name, value)
+        # String hashing is process-salted; never transport a cached hash value.
+        ReplaySSMConvReplayPageId._cache_key_hash(self)
+
 
 @dataclass(frozen=True)
 class ReplaySSMConvReplayFactorRef:
