@@ -24,6 +24,7 @@ class DeferixConfig:
     tree_node_promote: bool = False
     tree_node_state_spacing: int = 0
     tree_state_management: str = "legacy"
+    prefill_stream_before_cache: bool = False
     factor_eviction: str = "lru"
     factor_lfu_halving_restores: int = 1024
     factor_reclaim_log: bool = False
@@ -52,6 +53,10 @@ class DeferixConfig:
     profile: str = "selected-v1"
 
     def __post_init__(self):
+        if type(self.prefill_stream_before_cache) is not bool:
+            raise ValueError("Prefill stream-before-cache must be boolean")
+        if self.prefill_stream_before_cache and self.tree_state_management != "events":
+            raise ValueError("Prefill stream-before-cache requires tree events")
         if type(self.prefill_batch_replay_hold_continuations) is not bool:
             raise ValueError("Replay continuation hold must be boolean")
         if self.prefill_batch_replay_hold_continuations and self.prefill_batch_policy != "replay":

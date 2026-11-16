@@ -189,12 +189,44 @@ class SchedulerBatchResultProcessor:
                     elem = elem.copy()
                 req.customized_info[k].append(elem)
 
+    def _can_stream_prefill_before_cache(self, batch: ScheduleBatch) -> bool:
+        runtime = getattr(
+            self.tree_cache.req_to_token_pool, "_convreplay_runtime_manager", None
+        )
+        config = getattr(runtime, "_deferix_config", None)
+        if not getattr(config, "prefill_stream_before_cache", False):
+            return False
+        # Cache visibility is unchanged at the next admission on this scheduler
+        # thread. Keep overlap, disaggregation and specialized outputs on the
+        # original ordering until their ownership contracts are validated.
+        return (
+            self.is_generation
+            and not self.enable_overlap
+            and not self.enable_overlap_mlx
+            and self.disaggregation_mode == DisaggregationMode.NULL
+            and batch.spec_algorithm.is_none()
+            and not get_memory().enable_hisparse
+            and not batch.return_logprob
+            and not batch.return_hidden_states
+            and not batch.decoding_reqs
+            and all(
+                req.session is None
+                and req.grammar is None
+                and not req.return_sampling_mask
+                and not req.finished()
+                and not req.is_retracted
+                and req.inflight_middle_chunks <= 0
+                for req in batch.reqs
+            )
+        )
+
     def process_batch_result_prefill(
         self,
         batch: ScheduleBatch,
         result: Union[GenerationBatchResult, EmbeddingBatchResult],
     ):
         skip_stream_req = None
+        deferred_cache = [] if self._can_stream_prefill_before_cache(batch) else None
         self.token_to_kv_pool_allocator.free_group_begin()
 
         if self.is_generation:
@@ -273,10 +305,18 @@ class SchedulerBatchResultProcessor:
                     if req.finished():
                         self._maybe_collect_routed_experts(req)
                         self._maybe_collect_indexer_topk(req)
-                        release_kv_cache(req, self.tree_cache)
+                        if deferred_cache is None:
+                            release_kv_cache(req, self.tree_cache)
+                        else:
+                            deferred_cache.append((release_kv_cache, req))
+                        # Completion means the response is ready, not that its
+                        # cache resources have already been recycled.
                         req.time_stats.set_completion_time()
                     elif not batch.decoding_reqs or req not in batch.decoding_reqs:
-                        maybe_cache_unfinished_req(req, self.tree_cache)
+                        if deferred_cache is None:
+                            maybe_cache_unfinished_req(req, self.tree_cache)
+                        else:
+                            deferred_cache.append((maybe_cache_unfinished_req, req))
                         if get_memory().enable_hisparse:
                             self.hisparse_coordinator.admit_request_into_staging(req)
 
@@ -361,10 +401,24 @@ class SchedulerBatchResultProcessor:
                     req.inflight_middle_chunks -= 1
                     req.time_stats.set_last_chunked_prefill_finish_time()
 
-        self.token_to_kv_pool_allocator.free_group_end()
-        self.output_streamer.stream_output(
-            batch.reqs, batch.return_logprob, skip_stream_req
-        )
+        if deferred_cache is None:
+            self.token_to_kv_pool_allocator.free_group_end()
+            self.output_streamer.stream_output(
+                batch.reqs, batch.return_logprob, skip_stream_req
+            )
+        else:
+            try:
+                # Send the actual token payload before cache publication. All
+                # cache actions still run in request order before we return.
+                self.output_streamer.stream_output(
+                    batch.reqs, batch.return_logprob, skip_stream_req
+                )
+            finally:
+                try:
+                    for action, req in deferred_cache:
+                        action(req, self.tree_cache)
+                finally:
+                    self.token_to_kv_pool_allocator.free_group_end()
 
         can_run_cuda_graph = result.can_run_cuda_graph
         self.metrics_reporter.report_prefill_stats(
