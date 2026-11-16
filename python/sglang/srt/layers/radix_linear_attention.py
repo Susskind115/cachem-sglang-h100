@@ -90,7 +90,7 @@ class RadixLinearAttention(nn.Module):
         ):
             backend = get_attn_backend().linear_attn_backend
             manager = getattr(backend, "convreplay_runtime_manager", None)
-            if getattr(manager, "_deferix_config", None) is not None:
+            if getattr(manager, "_deferix_config", None) is not None and not getattr(manager, "is_kda", False):
                 manager._full_factor_store.capture_layer(
                     mixed_qkv, a, b, self.A_log, self.dt_bias,
                     backend.req_to_token_pool.mamba2_layer_index(self.layer_id),

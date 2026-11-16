@@ -351,7 +351,8 @@ class KimiDeltaAttention(nn.Module):
 
         # Compute beta, forget_gate, and g_proj_states
         beta = self.b_proj(hidden_states)[0]
-        forget_gate = self.f_b_proj(self.f_a_proj(hidden_states)[0])[0]
+        f_a = self.f_a_proj(hidden_states)[0]
+        forget_gate = self.f_b_proj(f_a)[0]
         g_proj_states = self.g_b_proj(self.g_a_proj(hidden_states)[0])[0]
 
         return (
@@ -359,6 +360,7 @@ class KimiDeltaAttention(nn.Module):
             beta,
             forget_gate,
             g_proj_states,
+            f_a,
         )
 
     def forward_qkvbfg_fused(self, hidden_states: torch.Tensor):
@@ -381,6 +383,7 @@ class KimiDeltaAttention(nn.Module):
             beta,
             forget_gate,
             g_proj_states,
+            fg_a_states.view(-1, 2, self.head_dim)[:, 0],
         )
 
     def forward(
@@ -391,13 +394,21 @@ class KimiDeltaAttention(nn.Module):
         zero_allocator: BumpAllocator,
     ) -> None:
         if self.do_fuse_qkvbfg:
-            mixed_qkv, beta, forget_gate, g_proj_states = self.forward_qkvbfg_fused(
+            mixed_qkv, beta, forget_gate, g_proj_states, f_a = self.forward_qkvbfg_fused(
                 hidden_states
             )
         else:
-            mixed_qkv, beta, forget_gate, g_proj_states = self.forward_qkvbfg(
+            mixed_qkv, beta, forget_gate, g_proj_states, f_a = self.forward_qkvbfg(
                 hidden_states
             )
+
+        if forward_batch.forward_mode.is_extend():
+            from sglang.srt.model_executor.forward_context import get_attn_backend
+
+            backend = get_attn_backend().linear_attn_backend
+            manager = getattr(backend, "convreplay_runtime_manager", None)
+            if getattr(manager, "kimi_backend", None) is not None:
+                manager.kimi_backend.capture(self, mixed_qkv, f_a, beta)
 
         # Prefill passes raw gates to chunk KDA; decode and target-verify kernels
         # apply the activation internally.

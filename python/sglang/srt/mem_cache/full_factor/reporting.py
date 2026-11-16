@@ -60,9 +60,9 @@ def memory_snapshot(runtime) -> dict:
     raw_token_bytes = spec.layers * spec.conv_dim * spec.conv_dtype.itemsize
     arena_bytes = nbytes(arena.backing)
     storage = arena.backing.untyped_storage().data_ptr()
-    assert config is not None and budget == 272
-    assert temporal_bytes == 128 * raw_token_bytes
-    assert arena_bytes == budget * temporal_bytes
+    assert config is not None and budget > 0
+    assert temporal_bytes <= arena.state_frames * arena.frame_bytes
+    assert arena_bytes == budget * arena.state_frames * arena.frame_bytes
     assert factors.conv_inputs.untyped_storage().data_ptr() == storage
     assert pool.temporal.untyped_storage().data_ptr() == storage
     assert store.raw is factors.conv_inputs
@@ -123,6 +123,9 @@ def memory_snapshot(runtime) -> dict:
         state_planning_budget=planner.budget_state_equivalents if planner is not None else budget,
         capacity_snapshot=runtime.shared_storage.snapshot(),
     )
+    result["quiescence"] = dict(state_readers=sum(pool._reader_refs),
+        factor_readers=sum(factors._reader_refs.values()), leases=len(store.leases),
+        pending=len(store.pending), continuations=len(store.continuations))
     result["budget_accounting"] = dict(
         state_temporal_bytes_per_slot=temporal_bytes, factor_raw_bytes_per_token=raw_token_bytes,
         state_to_factor_tokens=temporal_bytes // raw_token_bytes,
@@ -132,7 +135,8 @@ def memory_snapshot(runtime) -> dict:
         criterion="Shared State/Factor backing counted once; handle maxima are not reservations; gates/windows/graphs separate.",
     )
     lengths = sorted(store.direct_library.graphs)
-    result["long_restore"] = dict(mode="engine_paged", graph_lengths=lengths,
+    result["long_restore"] = dict(mode="engine_paged_kda_eager" if getattr(runtime, "is_kda", False)
+                                 else "engine_paged", graph_lengths=lengths,
                                   graph_count=len(lengths), max_tokens=max(lengths, default=0))
     graph, comm = runner.prefill_cuda_graph_runner, runner.tp_group.ca_comm
     ar = _describe_communicator(comm)

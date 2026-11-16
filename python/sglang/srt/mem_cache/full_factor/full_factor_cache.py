@@ -561,7 +561,7 @@ class FullFactorCache:
         runtime = self.runtime
         endpoints = batch.convreplay_restore_endpoints or []
         groups = batch.convreplay_restore_groups or [None] * len(endpoints)
-        cache = runtime.model_runner.req_to_token_pool.mamba_pool.mamba_cache
+        cache = runtime.active_cache
         transfer = runtime.materialized_state_pool.transfer_graph
         assert transfer is not None
         config = getattr(runtime, "_deferix_config", None)

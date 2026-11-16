@@ -110,6 +110,17 @@ class ReplaySSMConvReplayRuntimeManager:
     RouteKey = tuple[str, int]
     use_plan_identity_reuse = False
 
+    @property
+    def active_cache(self):
+        native = self.model_runner.req_to_token_pool.mamba_pool.mamba_cache
+        if not getattr(self, "is_kda", False):
+            return native
+        previous = getattr(self, "_canonical_active_cache", None)
+        if previous is None or previous[0] is not native:
+            canonical = replace(native, conv=[tensor.transpose(-1, -2) for tensor in native.conv])
+            self._canonical_active_cache = (native, canonical)
+        return self._canonical_active_cache[1]
+
     @staticmethod
     def _route_key(group: str | None, endpoint: int) -> tuple[str, int]:
         return (group or f"endpoint:{int(endpoint)}", int(endpoint))
@@ -554,6 +565,9 @@ class ReplaySSMConvReplayRuntimeManager:
 
     def __init__(self, model_runner) -> None:
         self.model_runner = model_runner
+        config = getattr(getattr(model_runner, "model_config", None), "hf_text_config", None)
+        self.is_kda = getattr(config, "model_type", None) == "kimi_linear"
+        self.kimi_backend = None
         self._state_transition = None
         self._factor_transition = None
         self._factor_tree_caches = {}
@@ -727,7 +741,7 @@ class ReplaySSMConvReplayRuntimeManager:
         if server_args is not None and getattr(
             server_args, "enable_convreplay_install_graph", False
         ):
-            cache = model_runner.req_to_token_pool.mamba_pool.mamba_cache
+            cache = self.active_cache
             layers, _slots, heads, head_dim, _columns = cache.temporal.shape
             conv_dim, conv_window = cache.conv[0].shape[-2:]
             spec = ReplaySSMConvReplayTensorSpec(
@@ -737,6 +751,7 @@ class ReplaySSMConvReplayRuntimeManager:
                 head_dim=int(head_dim),
                 conv_window=int(conv_window),
                 beta_dtype=torch.float32,
+                gate_dim=int(head_dim) if self.is_kda else None,
             )
             hot_frame_capacity = (
                 int(server_args.convreplay_factor_pool_pages)
@@ -778,7 +793,11 @@ class ReplaySSMConvReplayRuntimeManager:
             if getattr(server_args, "enable_convreplay_transfer_graph", False):
                 from sglang.srt.model_executor.convreplay_transfer_graph import ConvReplayTransferGraph
 
-                self.materialized_state_pool.transfer_graph = ConvReplayTransferGraph(cache.temporal, cache.conv[0])
+                if self.is_kda:
+                    from sglang.srt.mem_cache.full_factor.kimi_backend import KimiStateTransfer
+                    self.materialized_state_pool.transfer_graph = KimiStateTransfer(cache.temporal, cache.conv[0])
+                else:
+                    self.materialized_state_pool.transfer_graph = ConvReplayTransferGraph(cache.temporal, cache.conv[0])
             self.endpoint_catalog = ReplaySSMConvReplayEndpointCatalog(
                 pool=self.shared_factor_pool,
                 state_pool=self.materialized_state_pool,
@@ -842,6 +861,12 @@ class ReplaySSMConvReplayRuntimeManager:
             )
 
         if self._deferix_config is not None:
+            if self.is_kda:
+                if (self._deferix_config.state_planner != "tree_node"
+                        or self._deferix_config.tree_state_management != "events"):
+                    raise ValueError("Kimi Full Factor requires tree_node State planning and events")
+                from sglang.srt.mem_cache.full_factor.kimi_backend import KimiFactorBackend
+                self.kimi_backend = KimiFactorBackend(self)
             from sglang.srt.mem_cache.full_factor.integration import initialize_runtime
 
             initialize_runtime(self)
@@ -2847,7 +2872,7 @@ class ReplaySSMConvReplayRuntimeManager:
 
     def _capture_state_only_batch(self, forward_batch, *, prefix_only):
         transition = self._state_transition
-        cache = self.model_runner.req_to_token_pool.mamba_pool.mamba_cache
+        cache = self.active_cache
         pool = self.materialized_state_pool
         for ticket, slot, at_prefix in getattr(
             forward_batch, "convreplay_state_install_jobs", ()
@@ -3743,6 +3768,8 @@ class ReplaySSMConvReplayRuntimeManager:
 
     def _prewarm_state_restore_graphs(self) -> bool:
         """Prewarm the bounded restore contract during server startup."""
+        if getattr(self, "is_kda", False):
+            return False
         if self._restore_graph_canonical_warmed or self.shared_factor_pool is None:
             return False
         enabled = getattr(
@@ -3993,7 +4020,7 @@ class ReplaySSMConvReplayRuntimeManager:
     def _warm_staging(self, slot: torch.Tensor, state) -> None:
         if self._staging_warmed:
             return
-        cache = self.model_runner.req_to_token_pool.mamba_pool.mamba_cache
+        cache = self.active_cache
         temporal, conv = state
         target = torch.tensor(
             [0, int(slot.item())], dtype=torch.long, device=slot.device
@@ -4051,7 +4078,7 @@ class ReplaySSMConvReplayRuntimeManager:
         if groups is not None and len(groups) != forward_batch.batch_size:
             raise RuntimeError("ConvReplay restore groups are not row-aligned")
         slots = self._restore_slots(forward_batch)
-        cache = self.model_runner.req_to_token_pool.mamba_pool.mamba_cache
+        cache = self.active_cache
         transfer = getattr(self.materialized_state_pool, "transfer_graph", None)
         if forward_batch.batch_size > 8 or getattr(forward_batch, "convreplay_profile_restore", False):
             transfer = None
@@ -4244,7 +4271,7 @@ class ReplaySSMConvReplayRuntimeManager:
         if profile_gpu_started is not None:
             profile_gpu_started.record()
 
-        cache = self.model_runner.req_to_token_pool.mamba_pool.mamba_cache
+        cache = self.active_cache
         layers, _slots, heads, head_dim, _columns = cache.temporal.shape
         conv_dim, window = cache.conv[0].shape[-2:]
         spec = ReplaySSMConvReplayTensorSpec(
@@ -4506,7 +4533,7 @@ class ReplaySSMConvReplayRuntimeManager:
             )
             if profile_gpu_forward_finished is not None:
                 profile_gpu_forward_finished.record()
-            cache = self.model_runner.req_to_token_pool.mamba_pool.mamba_cache
+            cache = self.active_cache
             source = int(forward_batch.convreplay_capture_source)
             stop = int(forward_batch.convreplay_capture_stop)
             group = getattr(forward_batch, "convreplay_capture_group", None)
@@ -4619,7 +4646,7 @@ class ReplaySSMConvReplayRuntimeManager:
                 )
             self._wait_state_ready(compare_group, compare_endpoint)
             self._audit_factor_payload(compare_group, compare_endpoint)
-            cache = self.model_runner.req_to_token_pool.mamba_pool.mamba_cache
+            cache = self.active_cache
             slot = int(self._forward_slots(forward_batch)[0])
             state_delta = (
                 materialized[0].float() - cache.temporal[:, slot].float()
@@ -4658,7 +4685,7 @@ class ReplaySSMConvReplayRuntimeManager:
                 )
             return
         slots = self._capture_slots(forward_batch)
-        cache = self.model_runner.req_to_token_pool.mamba_pool.mamba_cache
+        cache = self.active_cache
         endpoint = int(endpoint)
         group = getattr(forward_batch, "convreplay_capture_group", None)
         route = self._route_key(group, endpoint)
@@ -4708,7 +4735,7 @@ class ReplaySSMConvReplayRuntimeManager:
         label = getattr(forward_batch, "convreplay_state_capture_audit_label", None)
         if label is None:
             return
-        cache = self.model_runner.req_to_token_pool.mamba_pool.mamba_cache
+        cache = self.active_cache
         queue_valid = getattr(
             forward_batch, "convreplay_state_capture_queue_valid", None
         )
@@ -4804,7 +4831,7 @@ class ReplaySSMConvReplayRuntimeManager:
                 "[E107H-DIAG] stage=publish_host_queue rids=%s used=%d cpu_ms=%.4f",
                 forward_batch.rids, used, (time.perf_counter() - started) * 1000,
             )
-        cache = self.model_runner.req_to_token_pool.mamba_pool.mamba_cache
+        cache = self.active_cache
         captured = 0
         for item_index, (group, boundary, slot) in enumerate(host):
             route = self._route_key(group, boundary)

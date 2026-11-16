@@ -507,6 +507,12 @@ class PagedFullFactorCache(FullFactorCache):
             return
         if not self.runtime.install_weights_complete:
             return
+        if getattr(self.runtime, "is_kda", False):
+            from .kimi_backend import KimiPagedRestoreLibrary
+
+            self.direct_library = KimiPagedRestoreLibrary(self.pool, self.runtime.kimi_backend)
+            self.direct_library.warm(8192)
+            return
         from sglang.srt.model_executor.gdn_convreplay_paged_restore import (
             PagedConvReplayRestoreLibrary,
         )

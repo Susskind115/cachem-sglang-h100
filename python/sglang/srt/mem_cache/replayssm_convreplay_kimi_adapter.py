@@ -165,16 +165,18 @@ class KimiKdaArmCAdapter:
         source_conv: torch.Tensor,
         weights: KimiKdaArmCLayerWeights,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Replay one captured layer and return its target temporal/conv State."""
+        """Return fresh target tensors; source States may have shared readers."""
         if self.payload is None:
             raise RuntimeError("Kimi Arm C adapter has no captured payload")
         raw = self.payload.conv_inputs[layer_index].t()
         token_length = raw.shape[0]
-        state = source_state.to(device=self.device).unsqueeze(0).contiguous()
+        state = source_state.to(device=self.device).unsqueeze(0).clone(
+            memory_format=torch.contiguous_format
+        )
         conv_state = (
             source_conv.to(device=self.device, dtype=raw.dtype)
             .unsqueeze(0)
-            .contiguous()
+            .clone(memory_format=torch.contiguous_format)
         )
         if tuple(state.shape[1:]) != (
             self.heads,

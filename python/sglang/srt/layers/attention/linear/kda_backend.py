@@ -350,6 +350,7 @@ class KDAAttnBackend(MambaAttnBackendBase):
 
     def __init__(self, model_runner: ModelRunner):
         super().__init__(model_runner)
+        self.convreplay_runtime_manager = getattr(model_runner, "_convreplay_runtime_manager", None)
         # Needed by the extra_buffer track path: _init_track_conv_indices reads
         # conv_states_shape[-1] as the conv window length (kernel_size - 1).
         # The KDA pool stores conv states as [kernel-1, dim] — transposed vs
@@ -654,7 +655,9 @@ class KDAAttnBackend(MambaAttnBackendBase):
         k = k.unflatten(-1, (-1, layer.head_k_dim)).unsqueeze(0)  # n (h d) -> 1 n h d
         v = v.unflatten(-1, (-1, layer.head_v_dim)).unsqueeze(0)  # n (h d) -> 1 n h d
 
-        track_ssm = self.forward_metadata.has_mamba_track_mask
+        capture_queue = (getattr(forward_batch, "convreplay_state_capture_queue_valid", None) is not None
+                         and (getattr(forward_batch, "convreplay_state_capture_queue_used", 0) or 0) > 0)
+        track_ssm = self.forward_metadata.has_mamba_track_mask or capture_queue
         core_attn_out = self.kernel_dispatcher.extend(
             q=q,
             k=k,
@@ -684,9 +687,18 @@ class KDAAttnBackend(MambaAttnBackendBase):
             # from the kernel's per-chunk states (h) / final states into the
             # ping-pong track slots (see _init_track_ssm_indices).
             core_attn_out, h = core_attn_out
-            self._track_mamba_state_extend(
-                forward_batch, h, ssm_states, self.forward_metadata
-            )
+            if self.forward_metadata.has_mamba_track_mask:
+                self._track_mamba_state_extend(
+                    forward_batch, h, ssm_states, self.forward_metadata
+                )
+            if capture_queue:
+                from sglang.kernels.ops.mamba.flattened_state_capture_triton import capture_flattened_state
+
+                capture_flattened_state(mixed_qkv.T, h, conv_states, ssm_states,
+                    forward_batch.convreplay_state_capture_queue_valid,
+                    forward_batch.convreplay_state_capture_queue_conv_end,
+                    forward_batch.convreplay_state_capture_queue_checkpoint_source,
+                    forward_batch.convreplay_state_capture_queue_dst_slot)
 
         return core_attn_out
 

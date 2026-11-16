@@ -237,6 +237,7 @@ class ReplaySSMConvReplayTensorSpec:
     conv_dtype: torch.dtype = torch.bfloat16
     gate_dtype: torch.dtype = torch.float32
     beta_dtype: torch.dtype = torch.bfloat16
+    gate_dim: int | None = None
 
     def __post_init__(self) -> None:
         if min(self.layers, self.conv_dim, self.heads_v, self.conv_window) < 1:
@@ -249,13 +250,19 @@ class ReplaySSMConvReplayTensorSpec:
             raise ValueError("ConvReplay gate payload must use FP32")
         if self.beta_dtype not in (torch.bfloat16, torch.float32):
             raise ValueError("ConvReplay beta payload must use BF16 or FP32")
+        if self.gate_dim is not None and (type(self.gate_dim) is not int or self.gate_dim < 1):
+            raise ValueError("ConvReplay gate dimension must be positive")
+
+    @property
+    def gate_channels(self) -> int:
+        return self.heads_v if self.gate_dim is None else self.gate_dim
 
     @property
     def component_shapes(self) -> dict[str, tuple[int, ...]]:
         return {
             "conv_inputs": (self.layers, self.conv_dim, self.page_tokens),
             "base_conv": (self.layers, self.conv_dim, self.conv_window),
-            "factor_g": (self.layers, self.heads_v, self.page_tokens),
+            "factor_g": (self.layers, self.gate_channels, self.page_tokens),
             "factor_beta": (self.layers, self.heads_v, self.page_tokens),
         }
 
@@ -841,7 +848,8 @@ class ReplaySSMConvReplayFactorPool:
         return ReplaySSMConvReplayMemoryReport(
             factor_chains=len(live),
             factor_pages=len(live_pages),
-            factor_state_equivalents=len(live_pages) / ARM_C_PAGES_PER_STATE,
+            factor_state_equivalents=len(live_pages) / getattr(
+                getattr(self, "_hot_arena", None), "state_frames", ARM_C_PAGES_PER_STATE),
             cache_refs=sum(self._cache_refs.values()),
             reader_refs=sum(self._reader_refs.values()),
             restore_once_chains=sum(ref.restore_count for ref in live),
@@ -1112,9 +1120,9 @@ class ReplaySSMConvReplayPhysicalFactorPool(ReplaySSMConvReplayFactorPool):
         if self._hot_arena is not None:
             return (
                 self.spec.layers
-                * self.spec.heads_v
                 * self.spec.page_tokens
-                * (self.spec.gate_dtype.itemsize + self.spec.beta_dtype.itemsize)
+                * (self.spec.gate_channels * self.spec.gate_dtype.itemsize
+                   + self.spec.heads_v * self.spec.beta_dtype.itemsize)
             )
         if self._conv_windows is None:
             return legacy
@@ -1144,7 +1152,7 @@ class ReplaySSMConvReplayPhysicalFactorPool(ReplaySSMConvReplayFactorPool):
                 self.spec.conv_dim,
                 self.spec.conv_window,
             ),
-            "factor_g": (self.spec.layers, self.spec.heads_v, token_length),
+            "factor_g": (self.spec.layers, self.spec.gate_channels, token_length),
             "factor_beta": (self.spec.layers, self.spec.heads_v, token_length),
         }
         supplied = {
@@ -1240,7 +1248,7 @@ class ReplaySSMConvReplayPhysicalFactorPool(ReplaySSMConvReplayFactorPool):
         expected = {
             "conv_inputs": (self.spec.conv_dim, token_length),
             "base_conv": (self.spec.conv_dim, self.spec.conv_window),
-            "factor_g": (self.spec.heads_v, token_length),
+            "factor_g": (self.spec.gate_channels, token_length),
             "factor_beta": (self.spec.heads_v, token_length),
         }
         supplied = {
