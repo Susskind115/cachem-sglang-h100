@@ -30,6 +30,16 @@ class ReplaySSMConvReplayHotStateStore:
         self.state_temporal = arena.state_temporal[:, :capacity]
         self.state_conv = [windows.windows.permute(1, 0, 2, 3)[:, :capacity]]
 
+    def reserve_available_state(self, free_slots) -> int | None:
+        """Reserve the same highest eligible typed slot without failed probes."""
+        available = self.arena.available_state_slot_mask
+        if not available:
+            return None
+        slot = max((slot for slot in free_slots if available & (1 << (slot - 1))), default=None)
+        if slot is not None and self.reserve_state(slot):
+            return slot
+        return None
+
     def reserve_state(self, slot_id: int) -> bool:
         if not 1 <= slot_id <= self.state_capacity:
             raise ValueError("Arm C hot State slot is out of range")

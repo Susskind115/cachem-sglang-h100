@@ -160,10 +160,14 @@ class ReplaySSMStateReplicaPool:
         if self.shared_store is None:
             slot = self._free_slots.pop()
         else:
-            for candidate in sorted(self._free_slots, reverse=True):
-                if self.shared_store.reserve_state(candidate):
-                    slot = candidate
-                    break
+            reserve_available = getattr(self.shared_store, "reserve_available_state", None)
+            if reserve_available is not None:
+                slot = reserve_available(self._free_slots)
+            else:
+                for candidate in sorted(self._free_slots, reverse=True):
+                    if self.shared_store.reserve_state(candidate):
+                        slot = candidate
+                        break
             if slot is None:
                 return None
             self._free_slots.remove(slot)

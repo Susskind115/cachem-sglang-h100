@@ -133,9 +133,12 @@ class ConvReplaySharedStorage:
         """Count free typed slots with their complete frame group and window."""
         # Neither legacy pool exposes per-slot availability publicly. Keep this
         # read-only dependency here, without changing their allocation contracts.
+        available = self.arena.available_state_slot_mask
+        if not available:
+            return 0
         window_slots = set(self.windows._free_slots)
         return sum(
-            slot - 1 in window_slots and self.arena.state_slot_available(slot - 1)
+            bool(available & (1 << (slot - 1))) and slot - 1 in window_slots
             for slot in self.states._free_slots
         )
 
