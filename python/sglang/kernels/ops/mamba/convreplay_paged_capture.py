@@ -25,6 +25,28 @@ def capture_raw_kernel(
 
 
 @triton.jit(do_not_specialize=["layer"])
+def capture_raw_tiled_kernel(
+    Raw, Slots, Out, layer,
+    R: tl.constexpr, C: tl.constexpr, PAGES: tl.constexpr,
+    R0: tl.constexpr, R1: tl.constexpr,
+    S0: tl.constexpr, S1: tl.constexpr, S2: tl.constexpr, S3: tl.constexpr,
+    BT: tl.constexpr, BC: tl.constexpr, TRANSPOSE: tl.constexpr = False,
+):
+    token = tl.program_id(0).to(tl.int64) * BT + tl.arange(0, BT)
+    channel = tl.program_id(1).to(tl.int64) * BC + tl.arange(0, BC)
+    slot = tl.load(Slots + token, mask=token < R, other=-1)
+    valid = (token[:, None] < R) & (channel[None, :] < C)
+    valid = valid & (slot[:, None] >= 0) & (slot[:, None] // 16 < PAGES)
+    raw_address = token[:, None] * R0 + channel[None, :] * R1
+    address = paged_element_offset(slot[:, None] // 16, layer, channel[None, :],
+                                   slot[:, None] % 16, S0, S1, S2, S3)
+    if TRANSPOSE:
+        raw_address, address, valid = tl.trans(raw_address), tl.trans(address), tl.trans(valid)
+    value = tl.load(Raw + raw_address, mask=valid, other=0)
+    tl.store(Out + address, value, mask=valid)
+
+
+@triton.jit(do_not_specialize=["layer"])
 def capture_gates_kernel(
     A, B, Al, Dt, Slots, G, Beta, layer,
     R: tl.constexpr, H: tl.constexpr, PAGES: tl.constexpr,
@@ -95,12 +117,18 @@ def capture_paged_layer(pool, raw, a, b, al, dt, layer, raw_token_slots, gate_to
         raise ValueError("Unsupported capture input dtype")
     if tokens == 0:
         return
-    capture_raw_kernel[(triton.cdiv(tokens * spec.conv_dim, 256),)](
+    tiled = tokens >= 128 and raw.stride(1) == 1
+    raw_kernel = capture_raw_tiled_kernel if tiled else capture_raw_kernel
+    channels = 64 if tokens >= 512 else 32
+    grid = ((triton.cdiv(tokens, 16), triton.cdiv(spec.conv_dim, channels)) if tiled
+            else (triton.cdiv(tokens * spec.conv_dim, 256),))
+    tile_args = dict(BT=16, BC=channels, TRANSPOSE=True) if tiled else dict(BLOCK=256)
+    raw_kernel[grid](
         raw, raw_token_slots, pool.conv_inputs, layer,
         R=tokens, C=spec.conv_dim, PAGES=pool.conv_inputs.shape[0],
         R0=raw.stride(0), R1=raw.stride(1),
         S0=pool.conv_inputs.stride(0), S1=pool.conv_inputs.stride(1),
-        S2=pool.conv_inputs.stride(2), S3=pool.conv_inputs.stride(3), BLOCK=256,
+        S2=pool.conv_inputs.stride(2), S3=pool.conv_inputs.stride(3), **tile_args,
     )
     capture_gates_kernel[(triton.cdiv(tokens * spec.heads_v, 256),)](
         a, b, al, dt, gate_token_slots, pool.factor_g, pool.factor_beta, layer,
