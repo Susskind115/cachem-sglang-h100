@@ -38,7 +38,7 @@ class _KdaPagedGraph:
                                 device=pool.device, dtype=torch.float32)
         self.raw_gate = torch.empty((tokens, spec.heads_v * spec.head_dim),
                                     device=pool.device, dtype=torch.bfloat16)
-        self.indices = torch.zeros(1, device=pool.device, dtype=torch.int64)
+        self.indices = torch.arange(spec.layers, device=pool.device, dtype=torch.int64)
         # Use the same varlen autotune key as native KDA. A separate fixed-
         # length key can choose a different cumsum reduction layout after
         # long-prefill warmup and change the reconstructed FP32 State.
@@ -71,15 +71,26 @@ class _KdaPagedGraph:
             **{f"G{i}": stride for i, stride in enumerate(pool.factor_g.stride())},
             **{f"B{i}": stride for i, stride in enumerate(pool.factor_beta.stride())})
         self.beta.sigmoid_()
-        for layer in range(spec.layers):
-            self._run_layer(layer)
+        # Captured inputs make layers independent during State recovery. Keep
+        # each layer's native gate reduction, then use the existing batch axis
+        # for intra-chunk work and recurrent State updates across all layers.
+        # The small-grid choice remains based on the original per-layer span.
+        g = torch.cat([self._gate_layer(layer) for layer in range(spec.layers)], dim=0)
+        k = l2norm_fwd(self.k)
+        w, u, _, kg, _, _ = chunk_kda_fwd_intra(
+            q=k, k=k, v=self.v, gk=g, beta=self.beta,
+            scale=spec.head_dim**-0.5, chunk_size=64,
+            fuse_diagonal=self.small_grid, fuse_recompute=self.small_grid)
+        chunk_gated_delta_rule_fwd_h(k=kg, w=w, u=u, gk=g,
+            initial_state=self.state, initial_state_indices=self.indices,
+            save_new_value=False, use_exp2=True)
         endpoint_window_kernel[(triton.cdiv(spec.conv_dim * spec.conv_window, 256), spec.layers)](
             pool.conv_inputs, self.metadata, self.conv, P=p, LAYERS=spec.layers,
             C=spec.conv_dim, WINDOW=spec.conv_window, T=t, BLOCK=256,
             **{f"X{i}": stride for i, stride in enumerate(pool.conv_inputs.stride())},
             BASE_AT_OFFSET=True)
 
-    def _run_layer(self, layer):
+    def _gate_layer(self, layer):
         spec, t = self.pool.spec, self.tokens
         weights = self.backend.weights[layer]
         torch.bmm(self.fa[layer].t().unsqueeze(0),
@@ -88,19 +99,9 @@ class _KdaPagedGraph:
         mask_kda_gate_kernel[(triton.cdiv(self.raw_gate.numel(), 256),)](
             self.raw_gate, self.metadata, P=self.pages, T=t,
             C=spec.heads_v * spec.head_dim)
-        g = kda_gate_chunk_cumsum(self.raw_gate.view(1, t, spec.heads_v, spec.head_dim),
+        return kda_gate_chunk_cumsum(self.raw_gate.view(1, t, spec.heads_v, spec.head_dim),
             A_log=weights.A_log, dt_bias=weights.dt_bias, chunk_size=64, scale=RCP_LN2,
             cu_seqlens=self.gate_cu_seqlens, chunk_indices=self.gate_chunk_indices)
-        k = l2norm_fwd(self.k[layer].unsqueeze(0))
-        # Preserve the native per-layer small-grid choice. Padding is in whole
-        # 64-token chunks with zero decay/update, so it cannot change the State.
-        w, u, _, kg, _, _ = chunk_kda_fwd_intra(
-            q=k, k=k, v=self.v[layer].unsqueeze(0), gk=g,
-            beta=self.beta[layer].unsqueeze(0), scale=spec.head_dim**-0.5,
-            chunk_size=64, fuse_diagonal=self.small_grid, fuse_recompute=self.small_grid)
-        chunk_gated_delta_rule_fwd_h(k=kg, w=w, u=u, gk=g,
-            initial_state=self.state[layer].unsqueeze(0), initial_state_indices=self.indices,
-            save_new_value=False, use_exp2=True)
 
     def replay(self, source, base, slots, gates, length):
         # All supported spans contain >=64 tokens, so their endpoint Conv reads
