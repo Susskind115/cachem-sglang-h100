@@ -1960,8 +1960,17 @@ def is_multimodal_breakable_cuda_graph_supported(model_architectures: List[str])
     )
 
 
-def is_mla_breakable_cuda_graph_supported(model_architectures: List[str]):
-    """Whether an MLA arch may keep prefill breakable CUDA graph enabled."""
+def is_mla_breakable_cuda_graph_supported(
+    model_architectures: List[str], attention_backend: Optional[str] = None
+):
+    """Whether capture/replay keep an absorbed MLA path for this configuration."""
+    # Kimi Linear's Triton/FlashInfer dispatch pins MLA inside BCG. Attention itself
+    # remains an eager graph break, consuming freshly built prefix/State
+    # metadata on each replay. Other backends retain the conservative guard.
+    if "KimiLinearForCausalLM" in model_architectures and attention_backend in (
+        "triton", "flashinfer"
+    ):
+        return True
     return any(
         arch in mla_breakable_cuda_graph_supported_model_archs
         for arch in model_architectures

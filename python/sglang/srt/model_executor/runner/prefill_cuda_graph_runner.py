@@ -77,6 +77,7 @@ from sglang.srt.model_executor.cuda_graph_buffer_registry import (
     build_prefill_registry,
 )
 from sglang.srt.model_executor.cuda_graph_config import Backend
+from sglang.srt.configs.model_config import is_mla_breakable_cuda_graph_supported
 from sglang.srt.model_executor.forward_batch_info import (
     CaptureHiddenMode,
     ForwardBatch,
@@ -482,6 +483,10 @@ class PrefillCudaGraphRunner(BaseCudaGraphRunner):
         # never captured and the MHA-prefix restrictions below don't apply.
         self.mla_pinned_under_bcg = (
             self.model_runner.model_config.is_mla_breakable_cuda_graph_supported
+            or is_mla_breakable_cuda_graph_supported(
+                self.model_runner.model_config.hf_config.architectures,
+                self.model_runner.server_args.attention_backend,
+            )
         )
         self.moe_layers = self.model_runner.moe_layers
         self.moe_fusions = self.model_runner.moe_fusions
