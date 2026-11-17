@@ -1,9 +1,8 @@
 """Kimi KDA payload/State adapters over the shared Full Factor ownership model."""
 
 import torch
-import triton
 
-from sglang.kernels.ops.mamba.convreplay_paged_capture import capture_raw_kernel
+from sglang.kernels.ops.mamba.convreplay_paged_capture import capture_paged_values
 from sglang.srt.mem_cache.replayssm_convreplay_kimi_adapter import (
     KimiKdaArmCAdapter, KimiKdaArmCLayerWeights,
 )
@@ -60,11 +59,7 @@ class KimiFactorBackend:
                 (f_a, store.gate_slots, store.g), (beta, store.gate_slots, store.beta)):
             if source.dtype != torch.bfloat16 or source.device != store.pool.device:
                 raise ValueError("Kimi Factor producers must be local BF16 tensors")
-            channels = source.shape[1]
-            capture_raw_kernel[(triton.cdiv(tokens * channels, 256),)](
-                source, slots, destination, layer, R=tokens, C=channels,
-                PAGES=destination.shape[0], R0=source.stride(0), R1=source.stride(1),
-                **{f"S{i}": stride for i, stride in enumerate(destination.stride())}, BLOCK=256)
+            capture_paged_values(source, slots, destination, layer)
 
 
 class KimiPagedRestoreLibrary:

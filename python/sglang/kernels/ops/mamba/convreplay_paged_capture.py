@@ -73,6 +73,28 @@ def capture_gates_kernel(
     tl.store(Beta + beta_address, betav, mask=valid)
 
 
+def capture_paged_values(raw, slots, destination, layer):
+    """Scatter validated [tokens, channels] producers into leased page storage.
+
+    Callers validate device/dtype/layout and own slot residency and ordering.
+    The tiled transpose is independent of the recurrent model's gate semantics.
+    """
+    tokens, channels = raw.shape
+    if tokens == 0:
+        return
+    tiled = tokens >= 128 and raw.stride(1) == 1
+    raw_kernel = capture_raw_tiled_kernel if tiled else capture_raw_kernel
+    width = 64 if tokens >= 512 else 32
+    grid = ((triton.cdiv(tokens, 16), triton.cdiv(channels, width)) if tiled
+            else (triton.cdiv(tokens * channels, 256),))
+    tile_args = dict(BT=16, BC=width, TRANSPOSE=True) if tiled else dict(BLOCK=256)
+    raw_kernel[grid](
+        raw, slots, destination, layer, R=tokens, C=channels,
+        PAGES=destination.shape[0], R0=raw.stride(0), R1=raw.stride(1),
+        **{f"S{i}": stride for i, stride in enumerate(destination.stride())}, **tile_args,
+    )
+
+
 def capture_paged_layer(pool, raw, a, b, al, dt, layer, raw_token_slots, gate_token_slots):
     """Write one layer without allocating or staging a layer payload.
 
@@ -117,19 +139,7 @@ def capture_paged_layer(pool, raw, a, b, al, dt, layer, raw_token_slots, gate_to
         raise ValueError("Unsupported capture input dtype")
     if tokens == 0:
         return
-    tiled = tokens >= 128 and raw.stride(1) == 1
-    raw_kernel = capture_raw_tiled_kernel if tiled else capture_raw_kernel
-    channels = 64 if tokens >= 512 else 32
-    grid = ((triton.cdiv(tokens, 16), triton.cdiv(spec.conv_dim, channels)) if tiled
-            else (triton.cdiv(tokens * spec.conv_dim, 256),))
-    tile_args = dict(BT=16, BC=channels, TRANSPOSE=True) if tiled else dict(BLOCK=256)
-    raw_kernel[grid](
-        raw, raw_token_slots, pool.conv_inputs, layer,
-        R=tokens, C=spec.conv_dim, PAGES=pool.conv_inputs.shape[0],
-        R0=raw.stride(0), R1=raw.stride(1),
-        S0=pool.conv_inputs.stride(0), S1=pool.conv_inputs.stride(1),
-        S2=pool.conv_inputs.stride(2), S3=pool.conv_inputs.stride(3), **tile_args,
-    )
+    capture_paged_values(raw, raw_token_slots, pool.conv_inputs, layer)
     capture_gates_kernel[(triton.cdiv(tokens * spec.heads_v, 256),)](
         a, b, al, dt, gate_token_slots, pool.factor_g, pool.factor_beta, layer,
         R=tokens, H=spec.heads_v,
