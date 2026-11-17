@@ -507,25 +507,20 @@ class PagedFullFactorCache(FullFactorCache):
             return
         if not self.runtime.install_weights_complete:
             return
+        started = time.perf_counter()
+        before = torch.cuda.memory_allocated(self.raw.device)
         if getattr(self.runtime, "is_kda", False):
             from .kimi_backend import KimiPagedRestoreLibrary
 
             self.direct_library = KimiPagedRestoreLibrary(self.pool, self.runtime.kimi_backend)
-            self.direct_library.warm(8192)
-            return
-        from sglang.srt.model_executor.gdn_convreplay_paged_restore import (
-            PagedConvReplayRestoreLibrary,
-        )
-
-        started = time.perf_counter()
-        before = torch.cuda.memory_allocated(self.raw.device)
-        weights, bias = self.runtime._grouped_install_weights()
-        self.direct_library = PagedConvReplayRestoreLibrary(
-            self.pool,
-            weights,
-            bias,
-            max_tokens=8192,
-        )
+        else:
+            from sglang.srt.model_executor.gdn_convreplay_paged_restore import (
+                PagedConvReplayRestoreLibrary,
+            )
+            weights, bias = self.runtime._grouped_install_weights()
+            self.direct_library = PagedConvReplayRestoreLibrary(
+                self.pool, weights, bias, max_tokens=8192,
+            )
         self.direct_library.warm(8192)
         self.stats["direct_warm_ms"] = (time.perf_counter() - started) * 1000
         self.stats["direct_graph_torch_bytes"] = (

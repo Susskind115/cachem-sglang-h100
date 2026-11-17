@@ -4,9 +4,12 @@ import torch
 
 from sglang.kernels.ops.mamba.convreplay_paged_capture import capture_paged_values
 from sglang.srt.mem_cache.replayssm_convreplay_kimi_adapter import (
-    KimiKdaArmCAdapter, KimiKdaArmCLayerWeights,
+    KimiKdaArmCLayerWeights,
 )
 from sglang.srt.model_executor.convreplay_transfer_graph import ConvReplayTransferGraph
+from sglang.srt.model_executor.kda_convreplay_paged_restore import (
+    PagedKdaRestoreLibrary as KimiPagedRestoreLibrary,
+)
 
 
 class KimiStateTransfer:
@@ -60,41 +63,3 @@ class KimiFactorBackend:
             if source.dtype != torch.bfloat16 or source.device != store.pool.device:
                 raise ValueError("Kimi Factor producers must be local BF16 tensors")
             capture_paged_values(source, slots, destination, layer)
-
-
-class KimiPagedRestoreLibrary:
-    """Functional paged KDA replay using the existing validated Arm C adapter.
-
-    The first Kimi implementation uses eager replay. Page ownership, READY
-    checks, source selection, and retirement stay in Full Factor/runtime.
-    """
-
-    def __init__(self, pool, backend):
-        self.pool, self.backend = pool, backend
-        self.graphs = {}
-
-    def warm(self, max_tokens):
-        if len(self.backend.weights) != self.pool.spec.layers:
-            raise RuntimeError("Kimi Factor replay weights are not registered for every layer")
-
-    def restore_span(self, temporal, conv, ref, offset, length):
-        if not 0 <= offset < offset + length <= ref.token_length:
-            raise ValueError("Kimi Factor restore is outside the leased span")
-        if offset % 64 or length % 64:
-            raise ValueError("Kimi tree-node replay requires 64-token State boundaries")
-        payload = self.pool.gather(ref, token_length=offset + length)
-        spec = self.pool.spec
-        adapter = KimiKdaArmCAdapter(layers=spec.layers, conv_dim=spec.conv_dim,
-            heads=spec.heads_v, head_dim=spec.head_dim, conv_window=spec.conv_window,
-            device=self.pool.device)
-        adapter.capture(token_length=length,
-            conv_inputs=payload.conv_inputs[..., offset:offset+length], base_conv=conv,
-            factor_f_a=payload.factor_g[..., offset:offset+length].to(torch.bfloat16),
-            factor_beta=payload.factor_beta[..., offset:offset+length].to(torch.bfloat16))
-        states, windows = [], []
-        for layer in range(spec.layers):
-            state, window = adapter.replay_layer(layer_index=layer,
-                source_state=temporal[layer], source_conv=conv[layer], weights=self.backend.weights[layer])
-            states.append(state)
-            windows.append(window)
-        return torch.stack(states), torch.stack(windows)
