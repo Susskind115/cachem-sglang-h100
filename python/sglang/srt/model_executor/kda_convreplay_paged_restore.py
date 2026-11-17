@@ -39,6 +39,12 @@ class _KdaPagedGraph:
         self.raw_gate = torch.empty((tokens, spec.heads_v * spec.head_dim),
                                     device=pool.device, dtype=torch.bfloat16)
         self.indices = torch.zeros(1, device=pool.device, dtype=torch.int64)
+        # Use the same varlen autotune key as native KDA. A separate fixed-
+        # length key can choose a different cumsum reduction layout after
+        # long-prefill warmup and change the reconstructed FP32 State.
+        self.gate_cu_seqlens = torch.tensor([0, tokens], device=pool.device, dtype=torch.int32)
+        chunks = torch.arange(tokens // 64, device=pool.device, dtype=torch.int32)
+        self.gate_chunk_indices = torch.stack((torch.zeros_like(chunks), chunks), dim=1)
         self.metadata = torch.tensor([0] * (2 * self.pages) + [
             self.state.data_ptr(), self.conv.data_ptr(), 0, 0, self.state.stride(0)],
             device=pool.device, dtype=torch.int64)
@@ -83,7 +89,8 @@ class _KdaPagedGraph:
             self.raw_gate, self.metadata, P=self.pages, T=t,
             C=spec.heads_v * spec.head_dim)
         g = kda_gate_chunk_cumsum(self.raw_gate.view(1, t, spec.heads_v, spec.head_dim),
-            A_log=weights.A_log, dt_bias=weights.dt_bias, chunk_size=64, scale=RCP_LN2)
+            A_log=weights.A_log, dt_bias=weights.dt_bias, chunk_size=64, scale=RCP_LN2,
+            cu_seqlens=self.gate_cu_seqlens, chunk_indices=self.gate_chunk_indices)
         k = l2norm_fwd(self.k[layer].unsqueeze(0))
         # Preserve the native per-layer small-grid choice. Padding is in whole
         # 64-token chunks with zero decay/update, so it cannot change the State.
