@@ -40,7 +40,7 @@ else:
         for BK in [32, 64]
         for num_warps in [1, 2, 4]
     ],
-    key=["H", "K", "BC", "V", "FUSE_RECOMPUTE", "FUSE_DIAGONAL"],
+    key=["H", "K", "BC", "V", "FUSE_RECOMPUTE", "FUSE_DIAGONAL", "OUTPUT_QK"],
     **autotune_cache_kwargs,
 )
 @triton.jit(do_not_specialize=["T"])
@@ -71,6 +71,7 @@ def chunk_kda_fwd_kernel_inter_solve_fused(
     USE_SAFE_GATE: tl.constexpr,
     FUSE_RECOMPUTE: tl.constexpr,
     FUSE_DIAGONAL: tl.constexpr,
+    OUTPUT_QK: tl.constexpr = True,
 ):
     """
     Fused kernel: compute inter-subchunk Akk + solve_tril in one pass.
@@ -297,9 +298,10 @@ def chunk_kda_fwd_kernel_inter_solve_fused(
         p_Aqk10 = tl.make_block_ptr(
             Aqk, (T, BT), (H * BT, 1), (i_tc1, 0), (BC, BC), (1, 0)
         )
-        tl.store(
-            p_Aqk10, (b_Aqk10 * scale).to(Aqk.dtype.element_ty), boundary_check=(0, 1)
-        )
+        if OUTPUT_QK:
+            tl.store(
+                p_Aqk10, (b_Aqk10 * scale).to(Aqk.dtype.element_ty), boundary_check=(0, 1)
+            )
 
         p_b1 = tl.make_block_ptr(
             beta + bos * H + i_h, (T,), (H,), (i_tc1,), (BC,), (0,)
@@ -313,12 +315,13 @@ def chunk_kda_fwd_kernel_inter_solve_fused(
         p_Aqk21 = tl.make_block_ptr(
             Aqk, (T, BT), (H * BT, 1), (i_tc2, BC), (BC, BC), (1, 0)
         )
-        tl.store(
-            p_Aqk20, (b_Aqk20 * scale).to(Aqk.dtype.element_ty), boundary_check=(0, 1)
-        )
-        tl.store(
-            p_Aqk21, (b_Aqk21 * scale).to(Aqk.dtype.element_ty), boundary_check=(0, 1)
-        )
+        if OUTPUT_QK:
+            tl.store(
+                p_Aqk20, (b_Aqk20 * scale).to(Aqk.dtype.element_ty), boundary_check=(0, 1)
+            )
+            tl.store(
+                p_Aqk21, (b_Aqk21 * scale).to(Aqk.dtype.element_ty), boundary_check=(0, 1)
+            )
 
         p_b2 = tl.make_block_ptr(
             beta + bos * H + i_h, (T,), (H,), (i_tc2,), (BC,), (0,)
@@ -336,15 +339,16 @@ def chunk_kda_fwd_kernel_inter_solve_fused(
         p_Aqk32 = tl.make_block_ptr(
             Aqk, (T, BT), (H * BT, 1), (i_tc3, 2 * BC), (BC, BC), (1, 0)
         )
-        tl.store(
-            p_Aqk30, (b_Aqk30 * scale).to(Aqk.dtype.element_ty), boundary_check=(0, 1)
-        )
-        tl.store(
-            p_Aqk31, (b_Aqk31 * scale).to(Aqk.dtype.element_ty), boundary_check=(0, 1)
-        )
-        tl.store(
-            p_Aqk32, (b_Aqk32 * scale).to(Aqk.dtype.element_ty), boundary_check=(0, 1)
-        )
+        if OUTPUT_QK:
+            tl.store(
+                p_Aqk30, (b_Aqk30 * scale).to(Aqk.dtype.element_ty), boundary_check=(0, 1)
+            )
+            tl.store(
+                p_Aqk31, (b_Aqk31 * scale).to(Aqk.dtype.element_ty), boundary_check=(0, 1)
+            )
+            tl.store(
+                p_Aqk32, (b_Aqk32 * scale).to(Aqk.dtype.element_ty), boundary_check=(0, 1)
+            )
 
         p_b3 = tl.make_block_ptr(
             beta + bos * H + i_h, (T,), (H,), (i_tc3,), (BC,), (0,)
@@ -379,18 +383,19 @@ def chunk_kda_fwd_kernel_inter_solve_fused(
         p_Aqk_d3 = tl.make_block_ptr(
             Aqk, (T, BT), (H * BT, 1), (i_tc3, 3 * BC), (BC, BC), (1, 0)
         )
-        tl.store(
-            p_Aqk_d0, (b_Aqk_d0 * scale).to(Aqk.dtype.element_ty), boundary_check=(0, 1)
-        )
-        tl.store(
-            p_Aqk_d1, (b_Aqk_d1 * scale).to(Aqk.dtype.element_ty), boundary_check=(0, 1)
-        )
-        tl.store(
-            p_Aqk_d2, (b_Aqk_d2 * scale).to(Aqk.dtype.element_ty), boundary_check=(0, 1)
-        )
-        tl.store(
-            p_Aqk_d3, (b_Aqk_d3 * scale).to(Aqk.dtype.element_ty), boundary_check=(0, 1)
-        )
+        if OUTPUT_QK:
+            tl.store(
+                p_Aqk_d0, (b_Aqk_d0 * scale).to(Aqk.dtype.element_ty), boundary_check=(0, 1)
+            )
+            tl.store(
+                p_Aqk_d1, (b_Aqk_d1 * scale).to(Aqk.dtype.element_ty), boundary_check=(0, 1)
+            )
+            tl.store(
+                p_Aqk_d2, (b_Aqk_d2 * scale).to(Aqk.dtype.element_ty), boundary_check=(0, 1)
+            )
+            tl.store(
+                p_Aqk_d3, (b_Aqk_d3 * scale).to(Aqk.dtype.element_ty), boundary_check=(0, 1)
+            )
 
         p_bd0 = tl.make_block_ptr(
             beta + bos * H + i_h, (T,), (H,), (i_tc0,), (BC,), (0,)
@@ -920,7 +925,15 @@ def chunk_kda_fwd_intra(
     safe_gate: bool = False,
     fuse_recompute: bool = False,
     fuse_diagonal: bool = False,
+    output_qk: bool = True,
 ):
+    """Compute KDA intra terms, optionally omitting unused attention QK output.
+
+    Fixed-length fused recovery may set output_qk=False; constexpr store
+    guards remove the unused Q load/dot chain without changing Akk.
+    """
+    if not output_qk and (cu_seqlens is not None or not fuse_diagonal or not fuse_recompute):
+        raise ValueError("Omitting QK requires the fixed-length fused KDA path")
     B, T, H, K = k.shape
     V = v.shape[-1]
     BT = chunk_size
@@ -930,7 +943,9 @@ def chunk_kda_fwd_intra(
     NT = triton.cdiv(T, BT) if cu_seqlens is None else len(chunk_indices)
     NC = triton.cdiv(BT, BC)
 
-    if fuse_diagonal:
+    if not output_qk:
+        Aqk = None
+    elif fuse_diagonal:
         Aqk = torch.zeros(B, T, H, BT, device=k.device, dtype=k.dtype)
     else:
         Aqk = torch.empty(B, T, H, BT, device=k.device, dtype=k.dtype)
@@ -986,7 +1001,7 @@ def chunk_kda_fwd_intra(
             k=k,
             g=gk,
             beta=beta,
-            Aqk=Aqk,
+            Aqk=Aqk if output_qk else k,
             Akkd=Akkd,
             Akk=k,  # unused placeholder when FUSE_RECOMPUTE=True (dead branch)
             scale=scale,
@@ -1005,6 +1020,7 @@ def chunk_kda_fwd_intra(
             USE_SAFE_GATE=safe_gate,
             FUSE_RECOMPUTE=True,
             FUSE_DIAGONAL=fuse_diagonal,
+            OUTPUT_QK=output_qk,
         )
         return w, u, None, kg, Aqk, None
 
@@ -1015,7 +1031,7 @@ def chunk_kda_fwd_intra(
         k=k,
         g=gk,
         beta=beta,
-        Aqk=Aqk,
+        Aqk=Aqk if output_qk else k,
         Akkd=Akkd,
         Akk=Akk,
         scale=scale,
@@ -1035,6 +1051,7 @@ def chunk_kda_fwd_intra(
         USE_SAFE_GATE=safe_gate,
         FUSE_RECOMPUTE=False,
         FUSE_DIAGONAL=fuse_diagonal,
+        OUTPUT_QK=output_qk,
     )
 
     from sglang.kernels.ops.attention.fla.kda import (

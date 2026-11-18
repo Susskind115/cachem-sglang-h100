@@ -80,7 +80,8 @@ class _KdaPagedGraph:
         w, u, _, kg, _, _ = chunk_kda_fwd_intra(
             q=k, k=k, v=self.v, gk=g, beta=self.beta,
             scale=spec.head_dim**-0.5, chunk_size=64,
-            fuse_diagonal=self.small_grid, fuse_recompute=self.small_grid)
+            fuse_diagonal=self.small_grid, fuse_recompute=self.small_grid,
+            output_qk=not self.small_grid)
         chunk_gated_delta_rule_fwd_h(k=kg, w=w, u=u, gk=g,
             initial_state=self.state, initial_state_indices=self.indices,
             save_new_value=False, use_exp2=True)
