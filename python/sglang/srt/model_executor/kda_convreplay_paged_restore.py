@@ -183,6 +183,9 @@ class PagedKdaRestoreLibrary:
             raise ValueError("KDA restore warm length must be within [1, 8192]")
         for bucket in KDA_RESTORE_BUCKETS:
             self._graph(bucket)
+            # A short tail of a long span retains the original span's
+            # non-small-grid arithmetic. Warm that key before serving too.
+            self._graph(bucket, small_grid=False)
             if bucket >= max_tokens:
                 break
 
