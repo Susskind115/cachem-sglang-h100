@@ -36,15 +36,20 @@ class _KdaPagedGraph:
                               device=pool.device, dtype=torch.bfloat16)
         self.beta = torch.empty((spec.layers, tokens, spec.heads_v),
                                 device=pool.device, dtype=torch.float32)
-        self.raw_gate = torch.empty((tokens, spec.heads_v * spec.head_dim),
+        self.raw_gate = torch.empty((spec.layers, tokens, spec.heads_v * spec.head_dim),
                                     device=pool.device, dtype=torch.bfloat16)
+        layer_weights = [backend.weights[layer] for layer in range(spec.layers)]
+        self.gate_log = torch.stack([w.A_log.reshape(-1) for w in layer_weights])
+        self.gate_bias = torch.stack([w.dt_bias.reshape(-1) for w in layer_weights])
         self.indices = torch.arange(spec.layers, device=pool.device, dtype=torch.int64)
         # Use the same varlen autotune key as native KDA. A separate fixed-
         # length key can choose a different cumsum reduction layout after
         # long-prefill warmup and change the reconstructed FP32 State.
-        self.gate_cu_seqlens = torch.tensor([0, tokens], device=pool.device, dtype=torch.int32)
+        self.gate_cu_seqlens = torch.arange(spec.layers + 1, device=pool.device, dtype=torch.int32) * tokens
         chunks = torch.arange(tokens // 64, device=pool.device, dtype=torch.int32)
-        self.gate_chunk_indices = torch.stack((torch.zeros_like(chunks), chunks), dim=1)
+        layer_ids = torch.arange(spec.layers, device=pool.device, dtype=torch.int32)
+        self.gate_chunk_indices = torch.stack((layer_ids.repeat_interleave(len(chunks)),
+                                              chunks.repeat(spec.layers)), dim=1)
         self.metadata = torch.tensor([0] * (2 * self.pages) + [
             self.state.data_ptr(), self.conv.data_ptr(), 0, 0, self.state.stride(0)],
             device=pool.device, dtype=torch.int64)
@@ -71,11 +76,23 @@ class _KdaPagedGraph:
             **{f"G{i}": stride for i, stride in enumerate(pool.factor_g.stride())},
             **{f"B{i}": stride for i, stride in enumerate(pool.factor_beta.stride())})
         self.beta.sigmoid_()
-        # Captured inputs make layers independent during State recovery. Keep
-        # each layer's native gate reduction, then use the existing batch axis
-        # for intra-chunk work and recurrent State updates across all layers.
+        # Pack layers as independent sequences for the native gate reduction.
+        # Its H/S/BT/varlen autotune key stays the same as ordinary KDA.
         # The small-grid choice remains based on the original per-layer span.
-        g = torch.cat([self._gate_layer(layer) for layer in range(spec.layers)], dim=0)
+        # Keep the native single-layer GEMM rounding. Batched GEMM can choose
+        # a different reduction algorithm at small token counts.
+        for layer in range(spec.layers):
+            torch.bmm(self.fa[layer].t().unsqueeze(0),
+                      self.backend.weights[layer].f_b_weight.t().unsqueeze(0),
+                      out=self.raw_gate[layer].unsqueeze(0))
+        mask_kda_gate_kernel[(triton.cdiv(self.raw_gate.numel(), 256),)](
+            self.raw_gate, self.metadata, P=p, T=t, C=spec.heads_v * spec.head_dim,
+            LAYERS=spec.layers)
+        g = kda_gate_chunk_cumsum(
+            self.raw_gate.view(1, spec.layers * t, spec.heads_v, spec.head_dim),
+            A_log=self.gate_log, dt_bias=self.gate_bias, chunk_size=64, scale=RCP_LN2,
+            cu_seqlens=self.gate_cu_seqlens, chunk_indices=self.gate_chunk_indices,
+            params_per_sequence=True).view(spec.layers, t, spec.heads_v, spec.head_dim)
         k = l2norm_fwd(self.k)
         w, u, _, kg, _, _ = chunk_kda_fwd_intra(
             q=k, k=k, v=self.v, gk=g, beta=self.beta,
@@ -90,19 +107,6 @@ class _KdaPagedGraph:
             C=spec.conv_dim, WINDOW=spec.conv_window, T=t, BLOCK=256,
             **{f"X{i}": stride for i, stride in enumerate(pool.conv_inputs.stride())},
             BASE_AT_OFFSET=True)
-
-    def _gate_layer(self, layer):
-        spec, t = self.pool.spec, self.tokens
-        weights = self.backend.weights[layer]
-        torch.bmm(self.fa[layer].t().unsqueeze(0),
-                  weights.f_b_weight.unsqueeze(0).transpose(-1, -2),
-                  out=self.raw_gate.unsqueeze(0))
-        mask_kda_gate_kernel[(triton.cdiv(self.raw_gate.numel(), 256),)](
-            self.raw_gate, self.metadata, P=self.pages, T=t,
-            C=spec.heads_v * spec.head_dim)
-        return kda_gate_chunk_cumsum(self.raw_gate.view(1, t, spec.heads_v, spec.head_dim),
-            A_log=weights.A_log, dt_bias=weights.dt_bias, chunk_size=64, scale=RCP_LN2,
-            cu_seqlens=self.gate_cu_seqlens, chunk_indices=self.gate_chunk_indices)
 
     def replay(self, source, base, slots, gates, length):
         # All supported spans contain >=64 tokens, so their endpoint Conv reads

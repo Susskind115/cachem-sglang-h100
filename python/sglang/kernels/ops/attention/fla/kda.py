@@ -950,9 +950,11 @@ def kda_gate_chunk_cumsum_vector_kernel(
     HAS_SCALE: tl.constexpr,
     IS_VARLEN: tl.constexpr,
     USE_LOWER_BOUND: tl.constexpr,
+    PARAMS_PER_SEQUENCE: tl.constexpr = False,
 ):
     i_s, i_t, i_bh = tl.program_id(0), tl.program_id(1), tl.program_id(2)
     i_b, i_h = i_bh // H, i_bh % H
+    param_row = i_b
     if IS_VARLEN:
         i_n, i_t = (
             tl.load(chunk_indices + i_t * 2).to(tl.int32),
@@ -963,6 +965,7 @@ def kda_gate_chunk_cumsum_vector_kernel(
             tl.load(cu_seqlens + i_n + 1).to(tl.int32),
         )
         T = eos - bos
+        param_row = i_n
     else:
         bos, eos = i_b * T, i_b * T + T
 
@@ -984,6 +987,11 @@ def kda_gate_chunk_cumsum_vector_kernel(
     )
     # [BT, BS]
     b_s = tl.load(p_s, boundary_check=(0, 1)).to(tl.float32)
+
+    if PARAMS_PER_SEQUENCE:
+        A_log += param_row * H
+        if HAS_BIAS:
+            dt_bias += param_row * H * S
 
     if HAS_BIAS:
         p_b = tl.make_block_ptr(
@@ -1023,6 +1031,7 @@ def kda_gate_chunk_cumsum(
     output_dtype: Optional[torch.dtype] = torch.float,
     chunk_indices: Optional[torch.LongTensor] = None,
     lower_bound: Optional[float] = None,
+    params_per_sequence: bool = False,
 ) -> torch.Tensor:
     """
     Fused KDA gate activation + chunk-local cumulative sum.
@@ -1041,6 +1050,7 @@ def kda_gate_chunk_cumsum(
         output_dtype: Output dtype (default float32).
         chunk_indices: Pre-computed chunk indices for varlen mode.
         lower_bound: If set, use safe gate: lower_bound * sigmoid(exp(A_log) * g).
+        params_per_sequence: Parameters have a leading sequence dimension.
 
     Returns:
         Cumulative-summed gated tensor of shape [B, T, H, K].
@@ -1051,6 +1061,12 @@ def kda_gate_chunk_cumsum(
         ), "Only batch size 1 is supported when cu_seqlens are provided"
     assert len(g.shape) == 4
     B, T, H, S = g.shape
+    if params_per_sequence:
+        sequences = cu_seqlens.numel() - 1 if cu_seqlens is not None else B
+        if (A_log.numel() != sequences * H or not A_log.is_contiguous()
+                or (dt_bias is not None and (
+                    dt_bias.numel() != sequences * H * S or not dt_bias.is_contiguous()))):
+            raise ValueError("KDA per-sequence gate parameters do not match the batch")
     BT = chunk_size
     if chunk_indices is None and cu_seqlens is not None:
         chunk_indices = prepare_chunk_indices(cu_seqlens, BT)
@@ -1077,6 +1093,7 @@ def kda_gate_chunk_cumsum(
         H=H,
         S=S,
         BT=BT,
+        PARAMS_PER_SEQUENCE=params_per_sequence,
     )
     return g
 

@@ -74,8 +74,10 @@ def paged_kda_gates_kernel(
 
 @triton.jit
 def mask_kda_gate_kernel(Gate, Meta, P: tl.constexpr, T: tl.constexpr,
-                         C: tl.constexpr, BLOCK: tl.constexpr = 256):
+                         C: tl.constexpr, BLOCK: tl.constexpr = 256,
+                         LAYERS: tl.constexpr = 1):
     index = tl.program_id(0).to(tl.int64) * BLOCK + tl.arange(0, BLOCK)
     length = tl.load(Meta + 2 * P + 3)
     # Raw forget gate -inf activates to log-decay 0: padded chunks are identity.
-    tl.store(Gate + index, -float("inf"), (index < T * C) & (index // C >= length))
+    tl.store(Gate + index, -float("inf"),
+             (index < LAYERS * T * C) & ((index // C) % T >= length))
