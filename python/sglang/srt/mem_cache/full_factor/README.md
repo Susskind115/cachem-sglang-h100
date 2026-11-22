@@ -164,3 +164,66 @@ pickle tests, real CPU lifecycle/valuation regressions, and isolated pre-U5/curr
 state comparisons. U6/U7 add solver/spawn, explicit factory, capture dispatch,
 reporting and observation tests. GPU numerical and serving validation remains
 the E3 stage. These structural changes are not a performance optimization claim.
+
+## Optional State and suffix capture
+
+`factor_capture_policy="full"` retains the original store. The experimental
+`"state_suffix"` policy requires tree-node State events, tree-LRU-tail reclaim,
+reference reclaim context, Factor LFU and shared-pool Value competition.
+`factor_suffix_ratio` is in `(0, 1]`, initially `0.25` for experiments.
+
+For a request first extending from zero, the policy freezes one anchor from
+the complete prompt length. `factor_suffix_max_tokens` optionally caps the
+initial retained tail before State alignment (zero selects the ratio alone).
+With `factor_suffix_reclaim_for_novel=false`, a page-aligned missing range
+starting at or beyond the matched Full-KV depth can use free frames. If there
+are too few frames, capture of that range is deferred. Observed prefix gaps
+remain eligible for pressure reclaim. The default value is true. It rounds `length * (1 - ratio)` upward on the
+legal State/64-token lattice, provided the omitted prefix exceeds one State's
+physical Factor-frame equivalent and a usable suffix remains. Short requests
+keep source-zero capture. The State candidate uses normal reservation, capture,
+native-tree publication and READY checks; a proposed anchor is not a hit.
+
+`suffix_capture_policy.py` owns the geometry; `suffix_factor_cache.py` handles
+interval capture and request leases. Persistent ownership remains one record
+per native radix edge. Existing leaf selection, tail trim, LFU and Value rules
+remain in use. There are no fixed-size block owners or per-block indices.
+
+A hit starts at a matching READY State (or zero) and ends at the first Factor
+gap, bounded by Full-KV coverage. The remaining forward captures only missing
+intervals within the request's retained range. It never refills an intentionally
+omitted head merely because that head is absent. Existing pages and reader
+leases are preserved. A retired State can make a suffix unreachable without
+deleting that suffix; it can reconnect through a later State or repaired gap.
+State exact-hit valuation queries actual continuous coverage with that State
+excluded, rather than treating an isolated suffix as source-zero coverage.
+Suffix owners register invalidation dependencies only. They do not advertise
+the legacy zero-source logical-span marker to native matching; that would
+recompute ancestor depths before a validator that always rejects this route.
+
+Tests and benchmark evidence remain outside this package in
+`codex_coding/src` and `codex_coding/results/v0.1.20.68/state_suffix_v1`.
+This mode is optional and does not imply performance or full-model numerical
+certification on arbitrary workloads. Default placement/eviction is unchanged.
+
+## Deferix research baseline v0.1.20.68
+
+The local Git tag `deferix-standard-min-v0.1.20.68` identifies the selected
+implementation. The Qwen35 TP4 serving profile uses `fcfs-prefix` scheduling
+and the following explicit Deferix settings.
+
+| Setting | Standard value |
+| --- | --- |
+| State placement and management | `tree_node`, `events` |
+| Factor capture and estimator | `state_suffix`, `adaptive_min` |
+| Initial tail ratio / fixed token cap | `0.25` / `0` |
+| Reclaim for entirely novel suffix ranges | `false` |
+| Factor reclaim and order | `tree_lru_tail`, `reference`, tail headroom 8, LFU |
+| Shared eviction / tree State capacity | `value` / `512` |
+| Prefill batch policy / stream before cache | `baseline` / `true` |
+
+Adaptive placement uses the smaller of the learned fraction of the request
+and the learned absolute tail length for cold requests requiring an estimate.
+The loadable JSON and calibration tables are in the research workspace under
+`codex_coding/results/v0.1.20.68/deferix_standard_min/`. The Qwen35 workload
+contracts specify their Full-KV capacity separately.

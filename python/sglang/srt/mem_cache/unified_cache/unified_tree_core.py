@@ -797,7 +797,7 @@ class UnifiedTreeCore(UnifiedTreeCoreInterface):
         return self.peek_prefix(PrefixPeekParams(key=key)).device_match_length
 
     def _match_prefix_helper(
-        self, key: RadixKey, *, restore_endpoint: Optional[int] = None
+        self, key: RadixKey, *, restore_endpoint: Optional[int] = None, matched_path=None
     ) -> tuple[
         list[torch.Tensor],
         UnifiedTreeNode,
@@ -871,6 +871,8 @@ class UnifiedTreeCore(UnifiedTreeCoreInterface):
             nonlocal best_match_node
             nonlocal best_match_device_value_len, best_match_device_node
             nonlocal full_device_contiguous, full_device_depth
+            if matched_path is not None:
+                matched_path.append((node, matched_length - len(node.key), matched_length))
             matched = _all_valid(validators, node)
             if restore_endpoint is not None:
                 nonlocal hybrid_node, hybrid_device_node, hybrid_device_value_len

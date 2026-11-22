@@ -96,6 +96,17 @@ class TreeStateEvents:
             chunk=int(self.runtime.model_runner.server_args.mamba_cache_chunk_size),
             resident_at=resident_at,
         )
+        store = getattr(self.runtime, "_full_factor_store", None)
+        choose_anchor = getattr(store, "capture_anchor", None)
+        if choose_anchor is not None:
+            if getattr(store, "tail_estimator", None) is not None:
+                anchor = store.adaptive_anchor(request, endpoint, kind)
+            else:
+                anchor = choose_anchor(request)
+            chunk = int(self.runtime.model_runner.server_args.mamba_cache_chunk_size)
+            if (prefix < anchor <= end and (anchor - prefix) % chunk == 0
+                    and not resident_at(anchor)):
+                endpoint, kind = anchor, "factor_suffix"
         if kind is not None and self.runtime._deferix_config.tree_node_state_spacing:
             endpoint, kind = self.runtime._space_tree_node_candidate(
                 request, tokens=request.origin_input_ids, prefix=prefix, endpoint=endpoint,
@@ -215,6 +226,10 @@ class TreeStateEvents:
                     factor_end = max(factor_end, depth)
             depth -= len(node.key)
             node = node.parent
+        store = getattr(self.runtime, "_full_factor_store", None)
+        if getattr(store, "sparse_factor_routes", False):
+            factor_end = store.coverage_to(tree, self.runtime._state_tree_nodes[route],
+                                          route[1], exclude=route)
         return tuple(reversed(states)), factor_end
 
     def restore_entries(self, store, record, endpoint):

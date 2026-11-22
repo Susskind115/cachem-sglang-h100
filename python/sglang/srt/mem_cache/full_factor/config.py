@@ -49,10 +49,37 @@ class DeferixConfig:
     prefill_marginal_ms_per_token: float = 0.020292
     prefill_split_min_saving_ms: float = 10.0
     accepted_plan_install: str = "async"
+    factor_capture_policy: str = "full"
+    factor_suffix_ratio: float = 0.25
+    factor_suffix_estimator: str = "static"
+    factor_suffix_max_tokens: int = 0
+    factor_suffix_reclaim_for_novel: bool = True
     accepted_plan_sync_wait_ms: float = 50.0
     profile: str = "selected-v1"
 
     def __post_init__(self):
+        if self.factor_suffix_estimator not in ("static", "adaptive_min", "adaptive_max"):
+            raise ValueError("Unknown suffix tail estimator")
+        if self.factor_suffix_estimator != "static" and (
+                self.factor_capture_policy != "state_suffix" or self.factor_suffix_max_tokens):
+            raise ValueError("Adaptive tails require state_suffix with no fixed cap")
+        if type(self.factor_suffix_reclaim_for_novel) is not bool:
+            raise ValueError("Factor suffix reclaim-for-novel must be boolean")
+        if type(self.factor_suffix_max_tokens) is not int or (
+                self.factor_suffix_max_tokens != 0 and self.factor_suffix_max_tokens < 64):
+            raise ValueError("Factor suffix cap must be zero or at least 64 tokens")
+        if self.factor_capture_policy not in ("full", "state_suffix"):
+            raise ValueError("Unknown Factor capture policy")
+        if (isinstance(self.factor_suffix_ratio, bool)
+                or not isinstance(self.factor_suffix_ratio, (int, float))
+                or not math.isfinite(self.factor_suffix_ratio)
+                or not 0 < self.factor_suffix_ratio <= 1):
+            raise ValueError("Factor suffix ratio must be in (0, 1]")
+        if self.factor_capture_policy == "state_suffix" and (
+                self.state_planner != "tree_node" or self.tree_state_management != "events"
+                or self.reclaim_selection != "tree_lru_tail" or self.reclaim_context != "reference"
+                or self.shared_pool_eviction != "value" or self.factor_eviction != "lfu"):
+            raise ValueError("State suffix capture requires the tree event/value profile")
         if type(self.prefill_stream_before_cache) is not bool:
             raise ValueError("Prefill stream-before-cache must be boolean")
         if self.prefill_stream_before_cache and self.tree_state_management != "events":

@@ -1003,6 +1003,33 @@ class ReplaySSMConvReplayPhysicalFactorPool(ReplaySSMConvReplayFactorPool):
     def capacity_bytes(self) -> int:
         return self.page_capacity * self.stored_bytes_per_page
 
+    def reserve_interval(self, descriptor):
+        """Capture an aligned interval; restore requires an external State/window."""
+        if descriptor.source.token_length % ARM_C_PAGE_TOKENS:
+            raise ValueError("Interval capture source must be page-aligned")
+        key = descriptor.source, descriptor.stop
+        existing = self._refs.get(key)
+        if existing is not None and existing.lifecycle != ReplaySSMConvReplayLifecycle.RETIRED:
+            raise ValueError("Interval capture identity is already live")
+        counter_key = descriptor.source.namespace, descriptor.source.token_length
+        generation = self._generation_counters.get(counter_key, 0) + 1
+        ref = descriptor.ref(generation, lifecycle=ReplaySSMConvReplayLifecycle.CAPTURED)
+        self._notify_mutation("reserve_interval", ref.pages, key)
+        try:
+            allocation = self._allocate_page_slots(len(ref.pages))
+            page_slots, gate_slots = ((allocation, allocation) if self._hot_arena is None else allocation)
+            for page, slot, gate in zip(ref.pages, page_slots, gate_slots, strict=True):
+                self._generations[page] = generation
+                self._cache_refs[page], self._reader_refs[page] = 1, 0
+                self._page_slots[page], self._gate_slots[page] = slot, gate
+        except Exception:
+            self._rollback_allocated_pages(ref.pages)
+            raise
+        self._available_pages -= len(ref.pages)
+        self._generation_counters[counter_key] = generation
+        self._refs[key] = ref
+        return ref
+
     def reserve_prefix(
         self,
         descriptor: ReplaySSMConvReplayFactorDescriptor,

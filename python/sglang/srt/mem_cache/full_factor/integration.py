@@ -23,7 +23,11 @@ def create_store(runtime, config):
     from .factor_coverage_view import IncrementalCoverageIndex
     from .native_information_full_factor import NativeInformationFullFactorCache
 
-    store = NativeInformationFullFactorCache.__new__(NativeInformationFullFactorCache)
+    store_type = NativeInformationFullFactorCache
+    if config.factor_capture_policy == "state_suffix":
+        from .suffix_factor_cache import SuffixFactorCache
+        store_type = SuffixFactorCache
+    store = store_type.__new__(store_type)
     store.runtime = runtime
     for flag in STORE_FLAGS:
         setattr(store, flag, True)

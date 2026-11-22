@@ -464,7 +464,17 @@ class UnifiedRadixCache(BasePrefixCache):
             return result
         if self.disable:
             return self.tree_core.empty_match_result
-        result = self.tree_core.match_prefix(params)
+        runtime = getattr(self.req_to_token_pool, "_convreplay_runtime_manager", None)
+        store = getattr(runtime, "_full_factor_store", None)
+        if params.req is not None and getattr(store, "sparse_factor_routes", False):
+            return store.match_request(self, params)
+        return self._match_prefix_runtime(params)
+
+    def _match_prefix_runtime(self, params: MatchPrefixParams) -> MatchResult:
+        """Native matching/finalization, also used by interval Factor routes."""
+        return self._finalize_native_match(params, self.tree_core.match_prefix(params))
+
+    def _finalize_native_match(self, params, result):
         # Apply the walk's actions (e.g. a pending write-through relocation on
         # a split) before the finalizers, which can evict or raise.
         self._apply_cache_actions(result.cache_actions)
