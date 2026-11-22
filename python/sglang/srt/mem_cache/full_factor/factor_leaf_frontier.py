@@ -1,19 +1,29 @@
-"""Scope-local structural Factor leaves; physical eligibility is never cached.
+"""Event-maintained structural Factor leaves; eligibility is never cached.
 
 records() returns canonical-order leaves, or None outside a supported scope.
 Reader-blocked and zero-yield leaves remain members. Unknown events and failed
 proofs drop the index; its next use performs a full structural enumeration.
+With a standalone store, ownership events maintain the index across scopes.
 """
 
 
 class FactorLeafFrontier:
-    def __init__(self, reuse):
+    def __init__(self, reuse=None, *, store=None):
+        if (reuse is None) == (store is None):
+            raise ValueError("Provide either a reuse scope or a standalone store")
         self.reuse = reuse
-        self.store = reuse.store
+        self.store = reuse.store if reuse is not None else store
         self.clear()
 
     def count(self, name, amount=1):
-        self.reuse.count("frontier_" + name, amount)
+        if self.reuse is not None:
+            self.reuse.count("frontier_" + name, amount)
+        else:
+            self.store.reclaim_fact_stats["frontier_" + name] += amount
+
+    @property
+    def active(self):
+        return self.reuse is None or self.reuse.active
 
     def clear(self):
         self._members = {}
@@ -35,7 +45,7 @@ class FactorLeafFrontier:
             self._leaves[node_id] = item[0]
         else:
             old = self._leaves.pop(node_id, None)
-            if old is not None:
+            if old is not None and self.reuse is not None:
                 self.store.candidates.discard(old.group)
 
     def _adjust(self, node, delta):
@@ -66,13 +76,14 @@ class FactorLeafFrontier:
                 or item[2] is not record.node.parent or item[3] != record.group):
             raise ValueError("frontier_record")
 
-    def records(self):
+    def records(self, *, canonical_order=True):
         """Return structural leaves, including physically blocked members.
 
         This is also the diagnostic interface for a full _factor_leaf oracle.
-        The caller still needs the full snapshot/proof before trusting reuse.
+        Scoped valuation callers still need their snapshot/proof. A standalone
+        selector consumes ownership events and checks physical eligibility live.
         """
-        if not self.reuse.active:
+        if not self.active:
             return None
         if self._built and (self._version != self.store._ownership_version
                             or len(self._members) != len(self.store._node_records)):
@@ -105,13 +116,14 @@ class FactorLeafFrontier:
         except (AttributeError, KeyError, TypeError, ValueError):
             self.invalidate("stale_leaf")
             return None
-        result = tuple(self._leaves[node_id] for node_id in
-                       sorted(self._leaves, key=self._order.__getitem__))
+        result = (tuple(self._leaves[node_id] for node_id in
+                        sorted(self._leaves, key=self._order.__getitem__))
+                  if canonical_order else tuple(self._leaves.values()))
         self.count("records_visited", len(result))
         return result
 
     def event(self, event, *args):
-        if not self.reuse.active or not self._built:
+        if not self.active or not self._built:
             return
         self.count("events")
         self.count("event_" + event)
@@ -141,7 +153,8 @@ class FactorLeafFrontier:
                 record, = args
                 self.check_record(record)
                 item = self._members.pop(record.node_id)
-                self.store.candidates.discard(item[3])
+                if self.reuse is not None:
+                    self.store.candidates.discard(item[3])
                 self._leaves.pop(record.node_id, None)
                 self._order.pop(record.node_id, None)
                 self._adjust(item[2], -1)

@@ -196,6 +196,7 @@ class CacheAwarePolicy(Enum):
     """Scheduling policies that are aware of the tree cache."""
 
     LPM = "lpm"  # longest prefix match
+    FCFS_PREFIX = "fcfs-prefix"  # arrival order with cold-prefix grouping
     DFS_WEIGHT = "dfs-weight"  # depth-first search weighting
 
 
@@ -232,6 +233,10 @@ class SchedulePolicy:
     def calc_priority(
         self, waiting_queue: List[Req], running_batch: Optional[ScheduleBatch] = None
     ) -> None:
+        if self.policy == CacheAwarePolicy.FCFS_PREFIX:
+            # Undo the previous pass's temporary cold-consumer deferral. The
+            # scheduler records queue entry even when timing logs are disabled.
+            waiting_queue.sort(key=lambda r: r.time_stats.wait_queue_entry_time)
         policy = self._determine_active_policy(waiting_queue)
 
         # Populate req.num_matched_prefix_tokens at schedule time. Cache-aware policies
@@ -261,6 +266,10 @@ class SchedulePolicy:
                 SchedulePolicy._sort_by_longest_prefix(
                     waiting_queue, temporary_deprioritized
                 )
+            elif policy == CacheAwarePolicy.FCFS_PREFIX:
+                # Keep one early producer ahead of its still-cold consumers,
+                # but do not let longer cached prefixes outrank older producers.
+                waiting_queue.sort(key=lambda r: r.rid in temporary_deprioritized)
             elif policy == CacheAwarePolicy.DFS_WEIGHT:
                 SchedulePolicy._sort_by_dfs_weight(waiting_queue, self.tree_cache)
             else:
@@ -283,7 +292,10 @@ class SchedulePolicy:
                 raise ValueError(f"Unknown CacheAgnostic Policy: {policy=}")
 
     def _determine_active_policy(self, waiting_queue: List[Req]) -> Policy:
-        if self.policy == CacheAwarePolicy.LPM and len(waiting_queue) > 128:
+        if (
+            self.policy in (CacheAwarePolicy.LPM, CacheAwarePolicy.FCFS_PREFIX)
+            and len(waiting_queue) > 128
+        ):
             # Turn off the expensive prefix matching and sorting when the #queue is large.
             return CacheAgnosticPolicy.FCFS
         return self.policy

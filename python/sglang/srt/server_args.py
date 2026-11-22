@@ -827,6 +827,7 @@ class ServerArgs:
             help="The scheduling policy of the requests.",
             choices=[
                 "lpm",
+                "fcfs-prefix",
                 "random",
                 "fcfs",
                 "dfs-weight",

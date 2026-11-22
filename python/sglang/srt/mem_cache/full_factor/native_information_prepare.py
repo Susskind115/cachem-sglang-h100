@@ -181,8 +181,7 @@ class NativeInformationPrepareMixin:
             self.records[group], self.pending[req.rid] = record, record
             self.record_reserved(record)
             fresh = span[prefix:]
-            mapping.extend(fresh)
-            gates.extend(fresh.gate_slot(i) for i in range(len(fresh)))
+            fresh.append_addresses(mapping, gates)
             custom["convreplay_kv_keep_end"] = len(tokens)
             req.sampling_params.custom_params = custom
             self.stats["captured_tokens"] += extend

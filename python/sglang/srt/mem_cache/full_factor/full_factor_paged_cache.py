@@ -53,6 +53,26 @@ class PagedTokenSpan(Sequence):
         position = self.offset + index
         return self.pool.gate_slot(self.ref.pages[position // 16]) * 16 + position % 16
 
+    def append_addresses(self, raw_slots, gate_slots):
+        """Append both maps for a live capture span in one synchronous call.
+
+        Capture preparation owns the ref throughout this call. Resolve each
+        page once per address space, preserving partial first/last pages and
+        distinct shared-arena raw versus gate locations. General iteration
+        and scalar access keep their existing per-access validation behavior.
+        """
+        position = self.offset
+        end = position + self.length
+        while position < end:
+            page_index, offset = divmod(position, 16)
+            width = min(16 - offset, end - position)
+            page = self.ref.pages[page_index]
+            raw = self.pool.page_slot(page) * 16 + offset
+            gate = self.pool.gate_slot(page) * 16 + offset
+            raw_slots.extend(range(raw, raw + width))
+            gate_slots.extend(range(gate, gate + width))
+            position += width
+
 
 class _FreeTokens(Sequence):
     """Compatibility count, not a second allocator or a physical address list."""
@@ -424,8 +444,7 @@ class PagedFullFactorCache(FullFactorCache):
             self.records[group], self.pending[req.rid] = record, record
             self.record_reserved(record)
             fresh = span[prefix:]
-            mapping.extend(fresh)
-            gates.extend(fresh.gate_slot(i) for i in range(len(fresh)))
+            fresh.append_addresses(mapping, gates)
             custom["convreplay_kv_keep_end"] = len(tokens)
             req.sampling_params.custom_params = custom
             self.stats["captured_tokens"] += extend

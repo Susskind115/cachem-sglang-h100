@@ -107,7 +107,8 @@ class TreeFullFactorCache(PagedFullFactorCache):
         self.tree_lru_reclaim = tree_lru_reclaim
         self.tree_lru_tail_reclaim = tree_lru_tail_reclaim
         self.tree_lru_stats = dict.fromkeys((
-            "calls", "candidates", "selected", "zero_yield_selected", "scan_ms",
+            "calls", "ranked_candidates", "eligibility_checks", "selected",
+            "zero_yield_selected", "scan_ms",
         ), 0)
         self.candidates = CandidateTable(
             selection_mode=(
@@ -133,6 +134,11 @@ class TreeFullFactorCache(PagedFullFactorCache):
             from sglang.srt.mem_cache.full_factor.reclaim_static_facts import ReclaimStaticFacts
 
             self._reclaim_static_facts = ReclaimStaticFacts(self)
+        self._tree_lru_frontier = None
+        if tree_lru_reclaim or tree_lru_tail_reclaim:
+            from .factor_leaf_frontier import FactorLeafFrontier
+
+            self._tree_lru_frontier = FactorLeafFrontier(store=self)
 
     def state_reclaim_scope(self):
         if self.use_event_coverage and self.reclaim_context != "reference" and (
@@ -428,6 +434,8 @@ class TreeFullFactorCache(PagedFullFactorCache):
         if self.use_lightweight_split_publish and self._reclaim_static_facts is not None:
             self._reclaim_static_facts.event(event, *args)
         try:
+            if self._tree_lru_frontier is not None:
+                self._tree_lru_frontier.event(event, *args)
             if self._source_mapped_detail:
                 self._source_mapped_event_counts[event] += 1
             self._lightweight_withdraw_event(event, *args)
@@ -444,6 +452,8 @@ class TreeFullFactorCache(PagedFullFactorCache):
             if frame is not None and event == "settled":
                 frame.event(event, *args)
         except BaseException:
+            if self._tree_lru_frontier is not None:
+                self._tree_lru_frontier.invalidate("event_exception")
             if self._reclaim_candidate_reuse is not None:
                 self._reclaim_candidate_reuse.invalidate_leaves()
             if self.use_lightweight_split_publish and self._reclaim_static_facts is not None:
@@ -1007,11 +1017,16 @@ class TreeFullFactorCache(PagedFullFactorCache):
     def _select_tree_lru_record(self):
         started = time.perf_counter()
         self.tree_lru_stats["calls"] += 1
-        candidates = [
-            record for record in self._node_records.values()
-            if record.valid and self._factor_leaf(record)
-            and self.pool.can_retire_shared(record.ref)
-        ]
+        # Structural membership follows publication/split/withdraw events.
+        # Reader eligibility, LFU decay and recency remain live on every call.
+        # All ranking keys end in the unique group, so iteration order cannot
+        # change the chosen victim; the valuation frontier keeps its old order.
+        leaves = (self._tree_lru_frontier.records(canonical_order=False)
+                  if self._tree_lru_frontier is not None else None)
+        if leaves is None:
+            leaves = (record for record in self._node_records.values()
+                      if record.valid and self._factor_leaf(record))
+        candidates = [record for record in leaves if record.valid]
         lfu = self._factor_lfu_config() is not None
 
         def recency(record):
@@ -1028,8 +1043,16 @@ class TreeFullFactorCache(PagedFullFactorCache):
                 return ticks[record.group], record.group
             return record.last_used, record.group
 
-        selected = min(candidates, key=recency, default=None)
-        self.tree_lru_stats["candidates"] += len(candidates)
+        # Ranking is cheap and independent of physical eligibility. The first
+        # eligible record in this order is exactly the previous min over all
+        # eligible leaves; later records cannot win and need no page walk.
+        self.tree_lru_stats["ranked_candidates"] += len(candidates)
+        selected = None
+        for record in sorted(candidates, key=recency):
+            self.tree_lru_stats["eligibility_checks"] += 1
+            if self.pool.can_retire_shared(record.ref):
+                selected = record
+                break
         if selected is not None:
             self.tree_lru_stats["selected"] += 1
             self.tree_lru_stats["zero_yield_selected"] += (
@@ -1353,6 +1376,8 @@ class TreeFullFactorCache(PagedFullFactorCache):
         return result
 
     def _clear_runtime(self):
+        if self._tree_lru_frontier is not None:
+            self._tree_lru_frontier.clear()
         if self._reclaim_candidate_reuse is not None:
             self._reclaim_candidate_reuse.invalidate_leaves()
         if self._reclaim_static_facts is not None:
