@@ -56,8 +56,13 @@ class DeferixConfig:
     factor_suffix_reclaim_for_novel: bool = True
     accepted_plan_sync_wait_ms: float = 50.0
     profile: str = "selected-v1"
+    fcfs_prefix_lookup: str = "baseline"
 
     def __post_init__(self):
+        if self.fcfs_prefix_lookup not in ("baseline", "shadow", "light"):
+            raise ValueError("Unknown fcfs-prefix lookup")
+        if self.fcfs_prefix_lookup != "baseline" and self.factor_capture_policy != "state_suffix":
+            raise ValueError("Light fcfs-prefix lookup requires State/suffix routes")
         if self.factor_suffix_estimator not in ("static", "adaptive_min", "adaptive_max"):
             raise ValueError("Unknown suffix tail estimator")
         if self.factor_suffix_estimator != "static" and (

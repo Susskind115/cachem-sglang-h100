@@ -194,6 +194,44 @@ class SuffixFactorCache(NativeInformationFullFactorCache):
             return source, source, state, ()
         return source, stop, state, tuple(r for r in records if r.span_start < stop)
 
+    def peek_waiting_coverage(self, tree, key, *, hot_above=None):
+        """Device-only Full/Mamba coverage, optionally stopping at a hot witness.
+
+        In the suffix store, split copies Factor ownership to the matching
+        left edge. Physical and source States stay at their original endpoint.
+        """
+        core = tree.tree_core
+        node = core.root_node
+        mamba_valid = core.components_by_type[ComponentType.MAMBA].create_match_validator(
+            match_device_only=True)
+        start = coverage = cursor = 0
+        while len(key):
+            child = node.children.get(key.child_key(1))
+            if child is None or child.component_data[ComponentType.FULL].value is None:
+                break
+            matched = child.key.match(key)
+            end = start + matched
+            complete = matched == len(child.key)
+            record = self._node_records.get(child.id)
+            if (cursor == start and record is not None and record.valid
+                    and record.span_start <= start < record.span_stop):
+                cursor = end
+                coverage = max(coverage, cursor // 64 * 64)
+            if complete and mamba_valid(child):
+                coverage = end
+                # Only a physical, aligned Deferix source can restart a suffix
+                # beyond a Factor gap. A native Mamba hit is independently hot.
+                if end % 64 == 0 and cursor < end and any(
+                    b.endpoint == end and self.runtime.has_source_state(b)
+                    for b in child.component_data[ComponentType.MAMBA].metadata.get(
+                        "convreplay_source_states", {}).values()
+                ):
+                    cursor = end
+            if (hot_above is not None and coverage > hot_above) or not complete:
+                break
+            start, node, key = end, child, key[matched:]
+        return coverage
+
     def coverage_to(self, tree, node, endpoint, *, exclude=None):
         path, end = [], self._depth(node)
         while node.parent is not None:

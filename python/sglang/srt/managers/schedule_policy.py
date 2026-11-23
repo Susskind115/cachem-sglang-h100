@@ -227,8 +227,62 @@ class SchedulePolicy:
         self.schedule_low_priority_values_first = schedule_low_priority_values_first
         self.priority_sign = 1 if schedule_low_priority_values_first else -1
 
+        runtime = getattr(getattr(tree_cache, "req_to_token_pool", None),
+                          "_convreplay_runtime_manager", None)
+        self.prefix_lookup = "baseline"
+        self.suffix_store = getattr(runtime, "_full_factor_store", None)
+        mode = getattr(getattr(runtime, "_deferix_config", None), "fcfs_prefix_lookup", "baseline")
+        if (mode != "baseline" and self.policy == CacheAwarePolicy.FCFS_PREFIX
+                and getattr(self.suffix_store, "sparse_factor_routes", False)
+                and tree_cache.page_size == 1 and not tree_cache.tree_core.is_eagle
+                and not tree_cache.tree_core.enable_hicache and not tree_cache.enable_session_radix_cache
+                and not tree_cache.swa_reprefill_tail_tokens()
+                and len(tree_cache.tree_core.components) == 2
+                and IN_BATCH_PREFIX_CACHING_DEPRIORITIZE_THRESHOLD > 0
+                and not envs.SGLANG_RADIX_FORCE_MISS.get()):
+            self.prefix_lookup = mode
+
         # It is used to find the matching prefix for in-batch prefix caching.
         self.waiting_queue_radix_tree = RadixCache.create_simulated()
+
+    def remember_prefix_group(self, req):
+        if self.prefix_lookup == "baseline":
+            return
+        width = IN_BATCH_PREFIX_CACHING_DEPRIORITIZE_THRESHOLD
+        prefix = req.origin_input_ids[:width]
+        if len(prefix) < width:
+            prefix = prefix + req.output_ids[:width - len(prefix)]
+        req._fcfs_prefix_group = (req.extra_key, tuple(prefix)) if len(prefix) == width else None
+
+    def _peek_waiting(self, req, hot_above=None):
+        ids = req.origin_input_ids
+        if req.output_ids:
+            ids = ids + req.output_ids
+        return self.suffix_store.peek_waiting_coverage(
+            self.tree_cache, RadixKey(ids, req.extra_key), hot_above=hot_above)
+
+    def waiting_match_length(self, req):
+        if self.prefix_lookup == "light" and getattr(req, "_fcfs_lookup_used", False):
+            length = len(req.origin_input_ids) + len(req.output_ids)
+            return min(req._compute_max_prefix_len(length), self._peek_waiting(req))
+        return req.num_matched_prefix_tokens
+
+    def _cold_prefix_deferrals(self, queue):
+        seen, deferred = set(), set()
+        for req in queue:
+            if not hasattr(req, "_fcfs_prefix_group"):
+                self.remember_prefix_group(req)
+            group = req._fcfs_prefix_group
+            req._fcfs_lookup_used = True
+            if group is None:
+                continue
+            threshold = IN_BATCH_PREFIX_CACHING_CHECK_THRESHOLD
+            if self._peek_waiting(req, threshold) <= threshold:
+                if group in seen:
+                    deferred.add(req.rid)
+                else:
+                    seen.add(group)
+        return deferred
 
     def calc_priority(
         self, waiting_queue: List[Req], running_batch: Optional[ScheduleBatch] = None
@@ -259,9 +313,19 @@ class SchedulePolicy:
             return
 
         if isinstance(policy, CacheAwarePolicy):
-            temporary_deprioritized = self._compute_prefix_matches(
-                waiting_queue, policy
-            )
+            if policy == CacheAwarePolicy.FCFS_PREFIX and self.prefix_lookup != "baseline":
+                temporary_deprioritized = self._cold_prefix_deferrals(waiting_queue)
+                stats = self.suffix_store.stats
+                stats["fcfs_lookup_passes"] = stats.get("fcfs_lookup_passes", 0) + 1
+                stats["fcfs_lookup_requests"] = stats.get("fcfs_lookup_requests", 0) + len(waiting_queue)
+                if self.prefix_lookup == "shadow":
+                    reference = self._compute_prefix_matches(waiting_queue, policy)
+                    # Both use the same stable partition of this FIFO snapshot.
+                    if reference != temporary_deprioritized:
+                        raise RuntimeError(f"fcfs-prefix shadow mismatch: {reference ^ temporary_deprioritized}")
+                    temporary_deprioritized = reference
+            else:
+                temporary_deprioritized = self._compute_prefix_matches(waiting_queue, policy)
             if policy == CacheAwarePolicy.LPM:
                 SchedulePolicy._sort_by_longest_prefix(
                     waiting_queue, temporary_deprioritized
