@@ -55,6 +55,7 @@ class SuffixFactorCache(NativeInformationFullFactorCache):
     def __init__(self, runtime, *args, **kwargs):
         super().__init__(runtime, *args, **kwargs)
         config = getattr(runtime, "_deferix_config", None)
+        self.use_capture_anchor = getattr(config, "suffix_capture_lookup", "baseline") == "admission"
         mode = getattr(config, "factor_suffix_estimator", "static")
         self.tail_estimator = None if mode == "static" else AdaptiveSuffixTail(mode, config.factor_suffix_ratio)
 
@@ -252,6 +253,7 @@ class SuffixFactorCache(NativeInformationFullFactorCache):
         if tree.tree_core.enable_hicache or tree.tree_core.is_eagle or params.key.is_bigram:
             raise ValueError("Suffix Factors require regular device-only radix keys")
         if params.cow_mamba:
+            request._suffix_capture_path = None
             self.release(request.rid)
             custom = request.sampling_params.custom_params
             if isinstance(custom, dict):
@@ -284,14 +286,17 @@ class SuffixFactorCache(NativeInformationFullFactorCache):
             if accepted and params.cow_mamba:
                 self.release(request.rid)
             raise
-        if params.cow_mamba:
-            request._suffix_capture_path = None
-            if (generation == self._ownership_version
-                    and self._information_standard_input(request)
-                    and (key.token_ids is request.origin_input_ids
-                         or key.token_ids is request.full_untruncated_fill_ids)):
-                # Beyond a native divergence there can be no matching owner.
-                # A query-limit match only covers the part actually inspected.
+        if (params.cow_mamba and self._information_standard_input(request)
+                and (key.token_ids is request.origin_input_ids
+                     or key.token_ids is request.full_untruncated_fill_ids)):
+            if self.use_capture_anchor:
+                # The adder pins the returned device node. Its absolute depth
+                # survives edge splits, even when the replay stop is shallower.
+                depth = full if accepted else hybrid_end
+                if chosen.last_device_node == device.id:
+                    request._suffix_capture_path = (
+                        request.origin_input_ids, request.extra_key, device.id, depth)
+            elif generation == self._ownership_version:
                 limit = len(request.origin_input_ids) if full < len(key) else full
                 request._suffix_capture_path = (request.origin_input_ids, request.extra_key,
                                                 generation, limit, full, path)
@@ -386,6 +391,50 @@ class SuffixFactorCache(NativeInformationFullFactorCache):
             self.stats["restore_groups"] += 1
         self.stats["restore_ms"] += (time.perf_counter() - started) * 1000
 
+    def _capture_from_admission(self, tree, req, saved, start, stop):
+        if (saved is None or saved[0] is not req.origin_input_ids
+                or saved[1] != req.extra_key or saved[2] != req.last_node):
+            return self._walk(tree, self._key(req.origin_input_ids, req.extra_key, stop))
+
+        depth = saved[3]
+        anchor = tree.tree_core.node_by_id(req.last_node)
+        # A subsequent match can split an edge. Read the current parent links
+        # only for the portion overlapping capture; owners are read in prepare.
+        path = []
+        end, node = depth, anchor
+        while end > start:
+            begin = end - len(node.key)
+            if begin < stop:
+                path.append((node, begin, end))
+            node, end = node.parent, begin
+        path.reverse()
+        if stop <= depth:
+            return path, stop
+        rest = self._key(req.origin_input_ids, req.extra_key, stop)[depth:]
+        tail, matched = self._walk(tree, rest, node=anchor, start=depth)
+        path.extend(tail)
+        return path, matched
+
+    def _legacy_capture_path(self, tree, req, saved, stop):
+        if (saved is not None and saved[0] is req.origin_input_ids and saved[1] == req.extra_key
+                and saved[2] == self._ownership_version):
+            matched, path = saved[4:]
+            if stop > saved[3]:
+                # Admission can cap a key one token before the prompt end.
+                # Continue at the last matched native edge when still live.
+                node = path[-1][0] if path else tree.tree_core.root_node
+                owner = self._node_records.get(node.id)
+                if node is tree.tree_core.root_node or (
+                        owner is not None and owner.node is node and owner.span_stop == matched):
+                    rest = self._key(req.origin_input_ids, req.extra_key, stop)[matched:]
+                    tail, matched = self._walk(tree, rest, node=node, start=matched)
+                    path = [*path, *tail]
+                else:
+                    path, matched = self._walk(tree, self._key(req.origin_input_ids, req.extra_key, stop))
+        else:
+            path, matched = self._walk(tree, self._key(req.origin_input_ids, req.extra_key, stop))
+        return path, matched
+
     def prepare(self, requests):
         started = time.perf_counter()
         mapping, gates = [], []
@@ -411,23 +460,10 @@ class SuffixFactorCache(NativeInformationFullFactorCache):
                 mapping.extend(raw)
                 gates.extend(gate)
                 continue
-            if (saved is not None and saved[0] is req.origin_input_ids and saved[1] == req.extra_key
-                    and saved[2] == self._ownership_version):
-                matched, path = saved[4:]
-                if stop > saved[3]:
-                    # Admission can cap a key one token before the prompt end.
-                    # Continue at the last matched native edge when still live.
-                    node = path[-1][0] if path else tree.tree_core.root_node
-                    owner = self._node_records.get(node.id)
-                    if node is tree.tree_core.root_node or (
-                            owner is not None and owner.node is node and owner.span_stop == matched):
-                        rest = self._key(req.origin_input_ids, req.extra_key, stop)[matched:]
-                        tail, matched = self._walk(tree, rest, node=node, start=matched)
-                        path = [*path, *tail]
-                    else:
-                        path, matched = self._walk(tree, self._key(req.origin_input_ids, req.extra_key, stop))
+            if self.use_capture_anchor:
+                path, matched = self._capture_from_admission(tree, req, saved, start, stop)
             else:
-                path, matched = self._walk(tree, self._key(req.origin_input_ids, req.extra_key, stop))
+                path, matched = self._legacy_capture_path(tree, req, saved, stop)
             existing = [self._node_records[node.id] for node, lo, hi in path
                         if node.id in self._node_records and lo < min(stop, matched) and start < hi]
             retained, refs = [], []

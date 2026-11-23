@@ -58,8 +58,13 @@ class DeferixConfig:
     profile: str = "selected-v1"
     fcfs_prefix_lookup: str = "baseline"
     batch_protected_insert: bool = False
+    suffix_capture_lookup: str = "baseline"
 
     def __post_init__(self):
+        if self.suffix_capture_lookup not in ("baseline", "admission"):
+            raise ValueError("Unknown suffix capture lookup")
+        if self.suffix_capture_lookup == "admission" and self.factor_capture_policy != "state_suffix":
+            raise ValueError("Admission capture lookup requires the suffix store")
         if type(self.batch_protected_insert) is not bool:
             raise ValueError("batch_protected_insert must be boolean")
         if self.fcfs_prefix_lookup not in ("baseline", "shadow", "light"):
