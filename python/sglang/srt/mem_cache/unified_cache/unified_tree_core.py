@@ -46,6 +46,7 @@ from sglang.srt.mem_cache.hicache_storage import (
     PoolTransferResult,
 )
 from sglang.srt.mem_cache.radix_cache import RadixKey
+from sglang.srt.mem_cache.token_prefix_match import match_token_prefix
 from sglang.srt.mem_cache.unified_cache.cache_action import (
     BackupKV,
     CacheAction,
@@ -804,6 +805,52 @@ class UnifiedTreeCore(UnifiedTreeCoreInterface):
         """Compatibility wrapper for callers that only need coverage length."""
         return self.peek_prefix(PrefixPeekParams(key=key)).device_match_length
 
+    def _match_device_suffix_path(self, key, path):
+        """Collect contiguous Full KV, then find the deepest usable hybrid endpoint."""
+        node = self.root_node
+        tokens = key.token_ids
+        limit = len(key)
+        end = 0
+        values = []
+        action = None
+        reason = "query_limit"
+        while end < limit:
+            first = tokens[end]
+            child = node.children.get(first if key.extra_key is None else (key.extra_key, first))
+            if child is None:
+                reason = "token_divergence" if node is not self.root_node and node.children else "tree_end"
+                break
+            if child.evicted:
+                reason = "evicted"
+                break
+            edge = child.key
+            length = len(edge)
+            size = min(length, limit - end)
+            window = tokens[end:end + size]
+            if size == length and edge.token_ids == window:
+                matched = length
+            else:
+                matched = match_token_prefix(edge.token_ids, window, size)
+            start = end
+            end += matched
+            node = child
+            if matched < length:
+                reason = "query_limit" if end == limit else "token_divergence"
+                node, action = self._split_node(edge, child, matched)
+            path.append((node, start, end))
+            values.append(node.component_data[BASE_COMPONENT_TYPE].value)
+            if matched < length:
+                break
+
+        valid = self.components_by_type[ComponentType.MAMBA].create_match_validator(match_device_only=True)
+        for count in range(len(path), 0, -1):
+            best = path[count - 1][0]
+            if valid(best):
+                break
+        else:
+            best, count = self.root_node, 0
+        return values, best, best, count, end, action, False, PrefixMatchEvidence(end, reason)
+
     def _match_prefix_helper(
         self, key: RadixKey, *, restore_endpoint: Optional[int] = None, matched_path=None
     ) -> tuple[
@@ -816,6 +863,11 @@ class UnifiedTreeCore(UnifiedTreeCoreInterface):
         bool,
         PrefixMatchEvidence,
     ]:
+        if (matched_path is not None and restore_endpoint is None and self.page_size == 1
+                and not self.enable_hicache and not key.is_bigram
+                and self.component_types == (ComponentType.FULL, ComponentType.MAMBA)):
+            return self._match_device_suffix_path(key, matched_path)
+
         # Non-HiCache mode has only device-resident matches, so the scheduler
         # device anchor follows the best match. In HiCache mode, host-backed
         # nodes can also match, so we separately track the best device-resident
