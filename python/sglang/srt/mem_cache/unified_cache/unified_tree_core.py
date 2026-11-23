@@ -444,6 +444,14 @@ class UnifiedTreeCore(UnifiedTreeCoreInterface):
             self.components_by_type.values()
         )
 
+        runtime = getattr(params.req_to_token_pool, "_convreplay_runtime_manager", None)
+        self._batch_protected_insert = (
+            getattr(getattr(runtime, "_deferix_config", None), "batch_protected_insert", False)
+            and self.page_size == 1 and not self.is_eagle
+            and all(type(c).update_component_on_insert_overlap
+                    is TreeComponent.update_component_on_insert_overlap for c in self.components)
+        )
+
         self.enable_kv_cache_events = params.enable_kv_cache_events
         self.kv_event_queue = []
 
@@ -1141,7 +1149,44 @@ class UnifiedTreeCore(UnifiedTreeCoreInterface):
             params=params,
             priority=priority,
         )
+        if (self._batch_protected_insert and not self.enable_hicache and not key.is_bigram
+                and params.prev_prefix_len > 0):
+            self._advance_protected_edges(self._ongoing_insert_walk_state)
         return self._advance_insert()
+
+    def _advance_protected_edges(self, state: _InsertWalkState) -> None:
+        """Visit complete protected edges with no overlap actions, slicing inputs once."""
+        key = state.key
+        tokens = key.token_ids
+        limit = min(len(key), state.params.prev_prefix_len)
+        boundary = state.params.mamba_prefix_len
+        if boundary is not None and not state.params.mamba_value_attached:
+            # Let the ordinary walk perform the split/commit at this boundary.
+            limit = min(limit, boundary - 1)
+
+        node = state.node
+        offset = 0
+        while offset < limit:
+            first = tokens[offset]
+            child = node.children.get(first if key.extra_key is None else (key.extra_key, first))
+            if child is None or child.evicted:
+                break
+            edge = child.key
+            end = offset + len(edge)
+            if end > limit or edge.is_bigram or edge.limit is not None:
+                break
+            if type(tokens) is not type(edge.token_ids) or tokens[offset:end] != edge.token_ids:
+                break
+            self._touch_node(child)
+            child.priority = max(child.priority, state.priority)
+            self._inc_hit_count_and_check(child, state.params.chunked)
+            node, offset = child, end
+
+        if offset:
+            state.node = node
+            state.total_prefix_length = offset
+            state.key = key[offset:]
+            state.value = state.value[offset:]
 
     def resume_insert(self) -> InsertStepResult:
         """Continue the suspended insert after its step actions were executed."""

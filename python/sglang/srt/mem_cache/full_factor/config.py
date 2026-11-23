@@ -57,8 +57,11 @@ class DeferixConfig:
     accepted_plan_sync_wait_ms: float = 50.0
     profile: str = "selected-v1"
     fcfs_prefix_lookup: str = "baseline"
+    batch_protected_insert: bool = False
 
     def __post_init__(self):
+        if type(self.batch_protected_insert) is not bool:
+            raise ValueError("batch_protected_insert must be boolean")
         if self.fcfs_prefix_lookup not in ("baseline", "shadow", "light"):
             raise ValueError("Unknown fcfs-prefix lookup")
         if self.fcfs_prefix_lookup != "baseline" and self.factor_capture_policy != "state_suffix":
