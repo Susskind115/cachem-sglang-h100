@@ -211,7 +211,8 @@ class TreeStateEvents:
         binding = bindings.get(ticket.route[0]) if bindings is not None else None
         return binding is not None and binding.generation == ticket.ref.generation
 
-    def value_view(self, route):
+    def value_view(self, route, *, include_factor=True):
+        """Return READY ancestors and, when requested, alternative Factor coverage."""
         node = self.runtime._state_tree_nodes[route]
         tree = self.runtime._state_tree_caches[route]
         depth, states, factor_end = route[1], [], 0
@@ -222,12 +223,12 @@ class TreeStateEvents:
             else:
                 if depth < route[1] and tree._has_ready_convreplay_state(node, self.runtime.has_source_state):
                     states.append(depth)
-                if "convreplay_logical_span" in node.component_data[ComponentType.MAMBA].metadata:
+                if include_factor and "convreplay_logical_span" in node.component_data[ComponentType.MAMBA].metadata:
                     factor_end = max(factor_end, depth)
             depth -= len(node.key)
             node = node.parent
         store = getattr(self.runtime, "_full_factor_store", None)
-        if getattr(store, "sparse_factor_routes", False):
+        if include_factor and getattr(store, "sparse_factor_routes", False):
             factor_end = store.coverage_to(tree, self.runtime._state_tree_nodes[route],
                                           route[1], exclude=route)
         return tuple(reversed(states)), factor_end

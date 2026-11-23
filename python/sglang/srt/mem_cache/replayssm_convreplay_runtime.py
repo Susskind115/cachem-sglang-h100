@@ -1867,7 +1867,7 @@ class ReplaySSMConvReplayRuntimeManager:
         if config is None:
             return
         events = getattr(self, "_tree_state_events", None)
-        states, _ = (events.value_view(route) if events is not None else
+        states, _ = (events.value_view(route, include_factor=False) if events is not None else
                      tree.convreplay_value_view(key, endpoint=route[1], ready=self.has_source_state))
         prior = config.value_state_prior * config.value_replay_us * (
             route[1] - max(states, default=0))
@@ -1890,7 +1890,7 @@ class ReplaySSMConvReplayRuntimeManager:
             return
         endpoint = route[1]
         events = getattr(self, "_tree_state_events", None)
-        states, factor_end = (events.value_view(route) if events is not None else
+        states, factor_end = (events.value_view(route, include_factor=exact) if events is not None else
             tree.convreplay_value_view(self._state_value_keys[route], endpoint=endpoint, ready=self.has_source_state))
         if exact:
             covered = self.align_restore_endpoint(factor_end)
